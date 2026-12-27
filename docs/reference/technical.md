@@ -159,8 +159,9 @@ NVD, PWR, PCIEGEN, DISP and HUB. It has no HOST control and reports no clock in 
 domain 5.
 
 HUB (control 4 on Turing, 8 on Blackwell) runs at a fixed frequency in the TU104 table, and
-the RTX 5090 lists an offset range of 0 for it. Druta shows the row, but it stays locked
-until the check at P0 sees a clock follow it.
+the RTX 5090 lists an offset range of 0 for it. PWR (control 5 on Blackwell) has the same
+range of 0, but it does have a voltage-frequency curve. Druta shows both rows, and they stay
+locked until the check at P0 sees a clock follow them.
 
 On the same RTX 5090, held at 2880 MHz core in P0, a request of -45 MHz gave these
 programmed clocks. All returned when the request was restored:

@@ -140,7 +140,7 @@ TEST(clkdom_layout_follows_the_architecture) {
     } rows[] = {
         {4, "turing", 0x10C, {0, 1, 2, 3, 5, 9}}, {6, "turing", 0x10C, {0, 1, 2, 3, 4, 5, 9}},
         {7, "turing", 0x10C, {1, 2, 3, 5, 9}},    {8, "turing", 0x10C, {1, 2, 3, 5, 9}},
-        {10, "blackwell", 0x114, {1, 2, 3, 4, 8}},
+        {10, "blackwell", 0x114, {1, 2, 3, 4, 5, 8}},
     };
     for (const auto& row : rows) {
         Bench bench(row.architecture);
@@ -199,7 +199,7 @@ TEST(clkdom_labels_name_only_what_was_measured) {
         const char* label;
     } rows[] = {
         {6, 1, "XBAR"}, {6, 9, "HOST"}, {6, 4, "HUB"}, {6, 6, "domain 6"}, {4, 4, "domain 4"}, {7, 1, "Crossbar"}, {7, 0, "domain 0"},
-        {7, 9, "HOST?"}, {8, 9, "HOST?"}, {10, 3, "SYSCLK"}, {10, 4, "VIDEO"}, {10, 0, "control 0"},
+        {7, 9, "HOST?"}, {8, 9, "HOST?"}, {10, 3, "SYSCLK"}, {10, 4, "VIDEO"}, {10, 5, "PWR"}, {10, 0, "control 0"},
     };
     for (const auto& row : rows) {
         Bench bench(row.architecture);
@@ -373,6 +373,16 @@ TEST(clkdom_rail_capability_stays_with_the_named_control) {
     const auto unknown = capability(1, 4);
     CHECK_EQ(std::string(unknown.reason), "no understood rail-offset control record answered");
     CHECK_EQ(std::string(capability(2, {}).reason), "unknown rail offset index");
+}
+
+TEST(clkdom_blackwell_pwr_and_hub_take_no_rail_request) {
+    Bench bench(10);
+    dc_gpu* gpu = bench.card.open();
+    for (const std::int64_t control : {4, 5, 8}) {  // VIDEO, PWR, HUB
+        auto out = sized<dc_rail_offset_capability>();
+        CHECK(dc_gpu_rail_offset_capability(gpu, 1, 1, control, &out) == DC_OK);
+        CHECK_EQ(out.available != 0, control == 4);
+    }
 }
 
 TEST(clkdom_failed_discovery_is_retried_a_bounded_number_of_times) {
