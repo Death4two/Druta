@@ -20,6 +20,7 @@ struct Fake {
     int ticks = 0, reads_since_set = 0;
     bool intermediate = false, lag_only = false, near_mirror = false;
     bool rises = false, only_sibling = false, split = false, noisy_second = false;
+    bool jitter = false, ignored = false, late = false;
 } f;
 dc_gpu* const gpu = reinterpret_cast<dc_gpu*>(&f);
 dc_status DC_CALL lock(dc_gpu*) { ++f.locks; return DC_OK; }
@@ -43,9 +44,14 @@ dc_status DC_CALL classify(const uint32_t*, size_t, int32_t, uint32_t, int32_t, 
         std::strcpy(row.kind,"freq"); std::strcpy(row.grade,"confirmed");
         if (i == 0 && f.public_mem) std::strcpy(row.name,"MEM");
         const int delta = f.rises ? 12000-f.offset : f.split && i ? 12000-f.offset : f.offset-12000;
-        row.prog_khz = 1800000 + (((i==0 && !f.only_sibling) || f.split || (i && f.only_sibling) || (f.co_move && !(f.inconsistent && f.sets>=3))) ? delta : 0);
+        row.prog_khz = 1800000 + (((i==0 && !f.only_sibling && !f.ignored) || f.split || (i && f.only_sibling) || (f.co_move && !(f.inconsistent && f.sets>=3))) ? delta : 0);
         row.meas_khz = f.stuck ? 1700000 : row.prog_khz - (f.mirror ? 0 : (f.ticks%2 ? 4000 : 2000));
         if (f.near_mirror) row.meas_khz=row.prog_khz-1;
+        if (f.jitter && i==0) {  // a live counter swinging +-9 MHz, as on an RTX 5090
+            const int swing[] = {0, 9000, -7000, 4000, -9000};
+            const int seen = f.ignored ? (f.offset!=12000 ? -20000 : 0) : f.late && f.sets<=2 ? 0 : f.offset-12000;
+            row.meas_khz = static_cast<uint32_t>(1700000 + seen + swing[f.ticks%5]);
+        }
         if (f.noisy_second && i && f.sets>=2) row.meas_khz = 1700000 + 60000*(f.ticks%3);  // lost in noise in trial two
         if (f.sets && f.reads_since_set==1 && i==0 && (f.intermediate || f.lag_only))
             row.meas_khz = f.intermediate ? 1785000u : (f.offset!=12000 ? 1800000u : 1755000u);
@@ -117,6 +123,10 @@ int main() {
     CHECK(!r.verified && !r.opposite && r.restored && f.sets==2);
     // RTX 5090, SYS request: a counter that is noisy in one trial does not hide the clock that moved in both.
     f=Fake{}; f.co_move=true; f.noisy_second=true; r=run(a,p); CHECK(r.verified && r.coupled && !r.opposite && f.sets==4);
+    f=Fake{}; f.jitter=true; CHECK(run(a,p).verified && f.sets==2);
+    f=Fake{}; f.jitter=true; f.ignored=true; r=run(a,p);  // the target held still: jitter alone unlocks nothing
+    CHECK(r.completed && !r.verified && r.restored && f.sets==2);
+    f=Fake{}; f.jitter=true; f.late=true; CHECK(run(a,p).verified && f.sets==4 && f.offset==12000);
     f=Fake{}; f.change_source=true; CHECK(!run(a,p).verified);
     f=Fake{}; f.change_source=true; f.public_mem=true; CHECK(run(a,p).verified);
     f=Fake{}; f.accept=false; CHECK(!run(a,p).attempted && f.sets==0);

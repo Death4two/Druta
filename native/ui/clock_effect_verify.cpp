@@ -262,11 +262,24 @@ struct Signature {
     std::set<std::string> groups, independent_groups, programmed_groups;
     std::map<std::string,double> moving;
     std::map<std::string,std::string> group_of;  // moving counter -> group
+    std::map<std::string,double> noise;
     bool coherent=true, anchors=true, fell=false, rose=false;
 };
 Signature interpret(ClockEffectResult& r) {
     Signature sig;
     std::vector<std::string> evidence;
+    // What the driver programmed, per group: 0 when it held still, absent without a programmed reading.
+    std::map<std::string,double> programmed;
+    for (const auto& kv : r.phases.front().front().counters_khz) {
+        const auto& key=kv.first;
+        Range a{}, b{}, c{};
+        if (!starts(key,"private.") || key.back()!='A' || !comparable(r,key) || !range(r.phases[0],key,a) ||
+            !range(r.phases[1],key,b) || !range(r.phases[2],key,c)) continue;
+        const double delta=b.median-a.median;
+        const bool moved=std::max(std::min(a.low,c.low)-b.high,b.low-std::max(a.high,c.high))>
+            std::max({1000.0,a.width(),b.width(),c.width()});
+        programmed[r.phases.front().front().groups.at(key)]=moved ? delta : 0.0;
+    }
     for (const auto& kv : r.phases.front().front().counters_khz) {
         const auto& key = kv.first;
         Range a{}, b{}, c{};
@@ -280,6 +293,17 @@ Signature interpret(ClockEffectResult& r) {
         change.reversible = std::max(down, up) > noise && std::abs(c.median-a.median) <= std::max({1500.0,a.width(),c.width()});
         const bool comparable_readings=comparable(r,key);
         change.independent = comparable_readings && independent(r, key);
+        sig.noise[key]=noise;
+        // Live counters of a gated or busy clock jitter by many MHz (about 10 on an RTX 5090). Such a counter can only
+        // confirm what the driver programmed for its group: it neither proves nor disproves a move on its own.
+        const auto& names=r.phases.front().front().groups;
+        const auto name=names.find(key);
+        const auto target=name==names.end() ? programmed.end() : programmed.find(name->second);
+        if (change.independent && noise>2000.0 && target!=programmed.end()) {
+            const double limit=std::max(5000.0,std::abs(target->second)*0.35);
+            change.reversible = target->second!=0.0 && std::max(down,up)>0.0 &&
+                std::abs(change.delta_khz-target->second)<=limit && std::abs(c.median-a.median)<=limit;
+        }
         if (change.reversible && comparable_readings && !starts(key,"telemetry.")) {
             const auto& aliases = r.phases.front().front().groups;
             auto group = aliases.find(key);
@@ -426,7 +450,15 @@ ClockEffectResult verify_clock_effect(const ClockEffectApi& a, dc_gpu* gpu, cons
             phase(a, gpu, start, start.original_khz, cycle_result.phases[2], &cycle_result.transitions[1]);
             return interpret(cycle_result);
         };
-        const auto first = cycle(r);
+        auto first = cycle(r);
+        if (first.independent_groups.empty() && !first.programmed_groups.empty() && first.coherent && first.anchors) {
+            // The driver moved its target; a jittering counter may just have missed its window. Look once more.
+            ClockEffectResult again;
+            first = cycle(again);
+            again.attempted = r.attempted;
+            again.restored = r.restored;
+            r = std::move(again);
+        }
         if ((first.groups.size()>1 || first.rose) && !first.independent_groups.empty() && first.coherent && first.anchors) {
             ClockEffectResult second;
             Signature repeat;
@@ -446,7 +478,7 @@ ClockEffectResult verify_clock_effect(const ClockEffectApi& a, dc_gpu* gpu, cons
             for (const auto& [key, delta] : first.moving) {
                 const auto it = repeat.moving.find(key);
                 if (it==repeat.moving.end()) continue;
-                same = same && std::abs(it->second-delta)<=std::max(4000.0,0.25*std::abs(delta));
+                same = same && std::abs(it->second-delta)<=std::max({4000.0,0.25*std::abs(delta),first.noise.at(key)+repeat.noise.at(key)});
                 matched.insert(first.group_of.at(key));
             }
             same = same && std::includes(matched.begin(),matched.end(),first.groups.begin(),first.groups.end());
