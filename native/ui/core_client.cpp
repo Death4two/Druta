@@ -44,6 +44,12 @@
 
 namespace druta::ui {
 namespace {
+// Clock-check groups are lowercase aliases ("sys"); a clock without a name keeps its private domain number.
+std::string clock_group_label(std::string group) {
+    if (group.rfind("private.", 0) == 0) return "private clock " + group.substr(8);
+    for (char& c : group) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    return group;
+}
 size_t index(ControlId id) { return static_cast<size_t>(id); }
 
 struct BoardPowerBounds {
@@ -1714,10 +1720,10 @@ class Client final : public IBackend {
             if (!complete) record->second.verified = false;
             if (record->second.verified) for (const auto& group : check.physical_groups) {
                 if (!record->second.observed.empty()) record->second.observed += ", ";
-                record->second.observed += group;
+                record->second.observed += clock_group_label(group);
             }
-            if (record->second.verified && check.coupled) record->second.observed += " (coupled)";
-            if (record->second.verified && check.opposite) record->second.observed += " (opposite direction)";
+            if (record->second.verified && check.opposite) record->second.observed += " rising when this is lowered";
+            else if (record->second.verified && check.coupled) record->second.observed += " moving together";
             if (record->second.verified && !check.coupled) {
                 for (uint32_t domain = 0; domain < DC_PRIV_DOMAINS; ++domain) {
                     const auto key = "private." + std::to_string(domain) + ".B";

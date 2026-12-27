@@ -64,11 +64,12 @@ constexpr GradedName kPascalNames[] = {{16, "XBAR2CLK", kGradeLikely}, {17, "SYS
 
 // RTX 5080 / 580.97: its own table, so TU102's HOSTCLK is never put on Blackwell's empty domain 5.
 // SYSCLK: CLK_DOMAINS INFO on an RTX 5090 names control 3 as SYS, and that control moved domain 2 and the SYS counter
-// together, -45 MHz and back.
+// together, -45 MHz and back. HUBCLK, DISP and PWR: that same INFO lists API clock-domain bits 3, 6 and 19, and
+// nvapi64_impl.dll 617.42 (0x18017A560) translates those bits to private domains 3, 6 and 20.
 constexpr GradedName kBlackwellNames[] = {
     {0, "GPC", kGradeConfirmed}, {4, "MEM", kGradeConfirmed},  {1, "XBAR", kGradeConfirmed},
     {2, "SYSCLK", kGradeConfirmed}, {21, "VIDEO", kGradeConfirmed}, {31, "PCIe link gen", kGradeLikely},
-    {3, "HUBCLK", kGradeLikely},  // API clock-domain bit 3, as on TU102
+    {3, "HUBCLK", kGradeConfirmed}, {6, "DISP", kGradeConfirmed}, {20, "PWR", kGradeConfirmed},
 };
 
 // RTX 3070 Ti beside GPU-Z 2.71.

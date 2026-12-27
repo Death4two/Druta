@@ -96,6 +96,8 @@ std::string alias(const std::string& name) {
     if (name == "VIDEO" || name == "Video") return "video";
     if (name == "XBAR" || name == "Crossbar" || name == "xbar") return "xbar";
     if (name == "SYSCLK" || name == "SYS" || name == "sys") return "sys";
+    if (name == "PWR") return "pwr";
+    if (name == "DISP") return "disp";
     return {};
 }
 void counter(ClockEffectSample& s, const std::string& key, uint32_t khz, const std::string& group = {}) {
@@ -330,7 +332,7 @@ Signature interpret(ClockEffectResult& r) {
         r.changes.push_back(std::move(change));
     }
     // A lower request can raise clocks: on an RTX 5090 the XBAR request left XBAR at its ratio to the core clock and
-    // SYS, VIDEO and one more clock rose together. Clocks moving both ways at once stay unexplained.
+    // SYS, VIDEO and PWR, which the driver lists as following XBAR, rose together. Clocks moving both ways at once stay unexplained.
     if (sig.fell && sig.rose) sig.coherent=false;
     for (const auto* key:{"nvml.graphics","nvml.memory"}) {
         Range x{}, y{}, z{};

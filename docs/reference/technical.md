@@ -167,12 +167,26 @@ programmed clocks. All returned when the request was restored:
 
 | Control | Result |
 | --- | --- |
-| 1 XBAR | XBAR unchanged at 2587 MHz; SYS +52, VIDEO +53, private domain 20 +22 |
+| 1 XBAR | XBAR unchanged at 2587 MHz; SYS +52, VIDEO +53, PWR (private domain 20) +22 |
 | 3 SYS | SYS -45, twice |
 | 4 VIDEO | VIDEO -45 |
 | 8 HUB | no change |
 
-Why the XBAR request raises the other clocks is not known.
+The clocks belong together in the driver, not in Druta's offsets. `nvapi64_impl.dll` 617.42
+copies each control entry on its own, with the frequency at `+0x114` and the voltages from
+`+0x118`, the fields Druta writes. The same card's propagation table (NVAPI `0xE826E4F0`,
+version `0x15798`, relations at `+0x8E8` with stride `0x150`) lists:
+
+| Relation | Type |
+| --- | --- |
+| GPC to XBAR | ratio 0.8999, so 2880 MHz core gives about 2590 MHz |
+| XBAR to SYS, VIDEO, PWR, DISP and HUB | type 2, argument 1 |
+| MCLK to XBAR, SYS, VIDEO and PCIEGEN | type 2, argument 1 |
+
+XBAR therefore follows the core and the others follow XBAR. The INFO table puts all of them
+on voltage rail 1 (MSVDD) and only GPC on rail 0, so argument 1 is probably that rail: a
+lower XBAR request makes the same XBAR clock need more voltage, and the others may then run
+faster. This voltage step was not measured.
 
 On the RTX 4080 SUPER only the programmed clocks showed the change. On the RTX 3070 Ti
 control 1 moved private domains 1, 2, 5 and 21 together. This is

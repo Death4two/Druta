@@ -580,6 +580,15 @@ TEST(clkdom_clock_names_are_earned_against_public_readings) {
     CHECK_EQ(pascal[15], "GPC2CLK confirmed 2");
     CHECK_EQ(pascal[16], "XBAR2CLK likely 2");
     CHECK_EQ(pascal[0], " unpopulated 1");
+    const std::vector<Clock> rtx5090{{0, 2880000, 0x11, 2882000, 0}, {1, 2587000, 0x11, 2590700, 0},
+                                     {2, 2430000, 0x11, 2156600, 0}, {3, 1080000, 0x11, 1079900, 0},
+                                     {4, 17001000, 0x13, 16985000, 0}, {6, 1620000, 0x11, 1619900, 0},
+                                     {20, 2160000, 0x11, 2159500, 0}, {21, 2317000, 0x11, 185200, 0}};
+    auto blackwell = names(payload(rtx5090), 2880, 17001, 10);
+    CHECK_EQ(blackwell[2], "SYSCLK confirmed 1");
+    CHECK_EQ(blackwell[3], "HUBCLK confirmed 1");
+    CHECK_EQ(blackwell[6], "DISP confirmed 1");
+    CHECK_EQ(blackwell[20], "PWR confirmed 1");
 }
 
 TEST(clkdom_clock_rows_carry_both_readings) {
