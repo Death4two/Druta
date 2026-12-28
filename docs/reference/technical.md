@@ -236,7 +236,7 @@ the TITAN RTX the MSVDD delta had no effect.
 
 | Route | Result |
 | --- | --- |
-| Offset `0x2080D01C` | Rows exist only for the nine controls above; HOST, L2 and UTILS have none. A HUB request of -45 MHz was stored and moved nothing on an RTX 5090. The PWR effect was not tried there |
+| Offset `0x2080D01C` | Rows exist only for the nine controls above; HOST, L2 and UTILS have none. Requests of -45 MHz on PWR and on HUB, one at a time at P0 on an RTX 5090, were stored and moved no clock (PWR 2197 MHz, HUB 540 MHz throughout) |
 | Direct frequency `0x2080D041` | The chip function is a stub that returns "not supported" on GB20x. It exists on AD10x |
 | Commands `0x2080D055`, `0x2080D069` | Their feature flags are not set for any chip in this firmware |
 | V/F, program, loop and ADC tables | They describe the nine listed controls; no HOST, L2 or UTILS row was seen. LACT issue 1159 reports that PWR curve writes are stored without effect |
