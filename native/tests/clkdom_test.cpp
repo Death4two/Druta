@@ -569,7 +569,8 @@ std::map<u32, std::string> names(const List& words, std::optional<u32> core, std
 }
 const std::vector<Clock> kTuring{{0, 1935000, 0x11, 1920000, 32}, {1, 1600500, 0x11, 1601000, 0},
                                  {2, 1695000, 0x11, 1695000, 0},  {4, 7000500, 0x13, 7000500, 32},
-                                 {6, 1080000, 0x01, 1080000, 32}, {31, 3, 0, 3, 32}};
+                                 {6, 1080000, 0x01, 1080000, 32}, {20, 540000, 0x01, 540000, 32},
+                                 {22, 108000, 0x01, 108000, 32},  {31, 3, 0, 3, 32}};
 const std::vector<Clock> kPascal{{4, 5005000, 0x13, 5005000, 32}, {15, 3796000, 0x11, 3795000, 32},
                                  {16, 3670000, 0x11, 3668000, 15}, {31, 3, 0, 3, 32}};
 
@@ -581,7 +582,10 @@ TEST(clkdom_clock_names_are_earned_against_public_readings) {
     CHECK_EQ(turing[1], "XBAR confirmed 1");
     CHECK_EQ(turing[2], "SYSCLK likely 1");
     CHECK_EQ(turing[4], "MEM confirmed 1");
-    CHECK_EQ(turing[6], " unnamed 1");
+    CHECK_EQ(turing[6], "DISP likely 1");
+    CHECK_EQ(turing[20], "PWR likely 1");
+    CHECK_EQ(turing[22], "UTILS likely 1");
+    CHECK_EQ(turing[5], " unpopulated 1");
     CHECK_EQ(turing[31], "PCIe link gen likely 1");
     auto blind = names(payload(kTuring), {}, 7000, {});  // neither a core reading nor an architecture
     CHECK_EQ(blind[0], "GPC likely 1");
@@ -599,6 +603,13 @@ TEST(clkdom_clock_names_are_earned_against_public_readings) {
     CHECK_EQ(blackwell[3], "HUBCLK confirmed 1");
     CHECK_EQ(blackwell[6], "DISP confirmed 1");
     CHECK_EQ(blackwell[20], "PWR confirmed 1");
+    for (const u32 empty : {5u, 22u}) CHECK(!blackwell.count(empty));  // nothing there on this card
+    auto idle = rtx5090;
+    idle.erase(idle.end() - 1);
+    idle.push_back({5, 1350000, 0x11, 1350000, 0});
+    blackwell = names(payload(idle), 2880, 17001, 10);
+    CHECK_EQ(blackwell[21], " unpopulated 1");  // a named clock keeps its row
+    CHECK_EQ(blackwell[5], " unnamed 1");       // an unexpected one gets a row
 }
 
 TEST(clkdom_clock_rows_carry_both_readings) {

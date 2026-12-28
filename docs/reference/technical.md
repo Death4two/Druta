@@ -83,11 +83,16 @@ zero on a running card is unpopulated.
 | 0 | GPC | zero |
 | 1 | XBAR | zero |
 | 2 | SYS | |
+| 3 | HUB (likely), fixed at 405 MHz | |
 | 4 | MEM | MEM |
+| 5 | HOST | |
+| 6 | DISP (likely), fixed at 1080 MHz | |
 | 15 | | GPC2CLK |
 | 16 | | XBAR2CLK (likely) |
 | 17 | | SYS2CLK (likely) |
+| 20 | PWR (likely), fixed at 540 MHz | |
 | 21 | VIDEO | zero |
+| 22 | UTILS (likely), fixed at 108 MHz | |
 | 31 | PCIe link generation | PCIe link generation |
 
 ## Clock offsets
@@ -153,6 +158,12 @@ HUB, NVD, PWR, DISP, PCIEGEN and HOST as 0 to 9, which agrees with every control
 above. That driver has no separate L2 cache clock. Its API domain bits put HUB at 3 and
 HOST at 5, the private domains shown as HUBCLK and HOSTCLK.
 
+**All clocks of RTX 20.** In `gsp_tu10x.bin` of the 617.42 package, the routine that lists the
+clocks of TU102 to TU117 checks for GPC, XBAR, SYS, HUB, MCLK, HOST, DISP, VIDEO, PWR, PCIEGEN
+and UTILS. It never adds L2. Of the ten controls, 1, 2, 3, 5 and 9 each moved their clock on a
+TITAN RTX. Controls 4 (HUB), 6 (PWR), 7 (DISP) and 8 (PCIEGEN) stored a request of +45 MHz and moved
+nothing. Druta offers HUB with a check at P0 and leaves out 6 to 8.
+
 On Blackwell the driver answers directly: `CLK_DOMAINS` INFO (`0x20809019`) holds the API
 domain bit of every control. An RTX 5090 with 617.42 lists 0 to 8 as GPC, XBAR, MCLK, SYS,
 NVD, PWR, PCIEGEN, DISP and HUB. It has no HOST control and reports no clock in private
@@ -162,8 +173,10 @@ HUB (control 4 on Turing, 8 on Blackwell) runs at a fixed frequency in the TU104
 the RTX 5090 lists an offset range of 0 for it. PWR (control 5 on Blackwell) has the same
 range of 0, but it does have a voltage-frequency curve. In
 [LACT issue 1159](https://github.com/ilya-zlobintsev/LACT/issues/1159) a +15 MHz PWR request
-was stored and the effective curve did not change. Druta shows both rows, and they stay
-locked until the check at P0 sees a clock follow them.
+was stored and the effective curve did not change. Druta reads this table from the card in use
+and hides a Blackwell row whose range is 0 to 0, unless a request is stored there. If the table
+cannot be read or carries no range at all, the row stays, locked until the check at P0 sees a
+clock follow it.
 
 On the same RTX 5090, held at 2880 MHz core in P0, a request of -45 MHz gave these
 programmed clocks. All returned when the request was restored:

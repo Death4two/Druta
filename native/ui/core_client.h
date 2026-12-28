@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 #include "backend.h"
+#include <drutacore/clock_bios.h>
 #include <drutacore/model_inputs.h>
 #include <drutacore/client_power_controller.h>
 #include "profile_history.h"
@@ -89,6 +90,7 @@ struct CoreApi {
     decltype(&dc_gpu_xbar_ratio_get) xbar_ratio = nullptr;
     decltype(&dc_gpu_xbar_ratio_set) xbar_ratio_set = nullptr;
     decltype(&dc_gpu_clkdom_is_blackwell) clkdom_blackwell = nullptr;
+    decltype(&dc_clock_bios_info) clock_info = nullptr;
     decltype(&dc_gpu_clkdom_pairing) clkdom_pairing = nullptr;
     decltype(&dc_gpu_rail_offset_capability) rail_cap = nullptr;
     decltype(&dc_gpu_rail_offset_read) rail_read = nullptr;

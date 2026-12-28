@@ -44,6 +44,7 @@ CoreApi core_api() {
     api.clkdom_offered = dc_gpu_clkdom_offset_slider_offered; api.clkdom_label = dc_gpu_clkdom_control_label;
     api.clkdom_requests = dc_gpu_clkdom_requests; api.clkdom_set = dc_gpu_clkdom_offset_set;
     api.xbar_ratio = dc_gpu_xbar_ratio_get; api.xbar_ratio_set = dc_gpu_xbar_ratio_set;
+    api.clock_info = dc_clock_bios_info;
     api.clkdom_blackwell = dc_gpu_clkdom_is_blackwell; api.clkdom_pairing = dc_gpu_clkdom_pairing;
     api.rail_cap = dc_gpu_rail_offset_capability; api.rail_read = dc_gpu_rail_offset_read;
     api.rail_set = dc_gpu_rail_offset_set; api.msvdd_reset = dc_gpu_msvdd_offset_reset;

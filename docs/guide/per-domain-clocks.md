@@ -60,8 +60,10 @@ request; whether XBAR follows is for you to see on the XBAR tile.
   so the XBAR offset and ratio are the L2 controls too. On an RTX 5090 the two clocks matched
   within 2 MHz under load.
 - **HOST** has no control: the driver does not list one.
-- **HUB** and **PWR** are listed, but are probably fixed by the driver. On cards tested so far
-  the request was stored and the clock did not move. **Verify at P0** checks yours.
+- **HUB** and **PWR** have no slider when the driver of your card allows an offset of 0 to 0 MHz
+  for them. On an RTX 5090 a request was stored and the clock did not move. Their speed is still
+  shown on the Monitor page. If another program left a request there, the row appears so that
+  you can reset it.
 
 ## Firmware clock controls
 

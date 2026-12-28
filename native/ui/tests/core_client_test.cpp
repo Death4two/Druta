@@ -14,6 +14,7 @@
 int failures = 0, checks = 0, boost_writes = 0;
 #include <cstring>
 #include <algorithm>
+#include <set>
 #include <tuple>
 using namespace druta::ui;
 namespace {
@@ -1581,6 +1582,47 @@ TEST_NOINLINE void clock_write_capability_tests(CoreApi api) {
     const auto no_export = row(reader->read(true), 5);
     CHECK(no_export.current == 0 && !no_export.writable && !no_export.stock_writable);
 }
+TEST_NOINLINE void fixed_clock_tests(CoreApi api) {
+    enum class Table { zeros, unreadable, untyped, ranges };
+    static Table table;
+    static int reads;
+    static int32_t blackwell;
+    api.clkdom_blackwell = [](dc_gpu*) -> int32_t { return blackwell; };
+    api.clock_info = [](dc_gpu*, dc_target*, uint8_t* payload, uint32_t capacity, dc_error*) -> dc_status {
+        ++reads;
+        CHECK(capacity == DC_CLOCK_BIOS_INFO_SIZE);
+        if (table == Table::unreadable) return DC_E_FAILED;
+        payload[4] = 0b100110;  // controls 1, 2 and 5
+        for (const unsigned control : {1u, 2u, 5u}) {
+            uint8_t* row = payload + DC_CLOCK_BIOS_INFO_HEADER + control * DC_CLOCK_BIOS_INFO_ROW;
+            row[0] = row[1] = table == Table::untyped ? 9 : 16;
+            if (table == Table::ranges && control != 5) row[0x28] = 200;  // 0 to 200 MHz
+        }
+        return DC_OK;
+    };
+    const auto shown = [&](Table answer, int32_t is_blackwell, int refreshes = 1) {
+        table = answer; blackwell = is_blackwell; reads = 0;
+        auto client = create_core_backend_for_test(api);
+        std::string error;
+        CHECK(client->open("0000:02:00.0", error));
+        std::set<uint32_t> out;
+        for (int i = 0; i < refreshes; ++i) {
+            if (i == 1) table = Table::ranges;
+            out.clear();
+            for (const auto& row : client->read(true).advanced_controls)
+                if (row.id.kind == AdvancedKind::clock_domain) out.insert(row.id.domain);
+        }
+        return out;
+    };
+    const std::set<uint32_t> all{1, 2, 5}, adjustable{1, 2};
+    CHECK(shown(Table::ranges, 1, 4) == adjustable && reads == 1);      // the card's own table hides control 5, read once
+    CHECK(shown(Table::unreadable, 1) == all && shown(Table::unreadable, 1, 2) == adjustable);  // a failed read is tried again
+    CHECK(shown(Table::zeros, 1) == all && shown(Table::untyped, 1) == all);  // no range anywhere: nothing is known
+    CHECK(shown(Table::ranges, 0) == all && reads == 0);
+    domain_raw[5] = 15000;                                              // a stored request can still be taken back
+    CHECK(shown(Table::ranges, 1) == all);
+    domain_raw[5] = 0;
+}
 TEST_NOINLINE void known_clock_pattern_tests(CoreApi api, const wchar_t* directory) {
     static bool match, setter, zero_mask;
     static int pattern_reads[DC_CLKDOM_SLOTS];
@@ -2643,6 +2685,7 @@ int main() {
     auto effect_api = advanced_api; with_effect_fixture(effect_api);
     clock_write_capability_tests(effect_api);
     known_clock_pattern_tests(effect_api, directory);
+    fixed_clock_tests(effect_api);
     clock_batch_tests(effect_api);
     clock_auto_p0_hold_tests(effect_api);
     xbar_ratio_tests(effect_api, directory);

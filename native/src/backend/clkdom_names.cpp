@@ -33,6 +33,10 @@ constexpr DomainId kPrivDomainId[] = {
     // Control 9, HOST in the TU104 clock table, moves domain 5.
     {3, "HUBCLK", kGradeLikely, kKindFreq},      {5, "HOSTCLK", kGradeConfirmed, kKindFreq},
     {21, "VIDEO", kGradeConfirmed, kKindFreq},
+    // NvAPI's own translation gives DISP, PWR and UTILS these slots, and gsp_tu10x.bin lists all three for TU10x.
+    // On a TITAN RTX they stood at 1080, 540 and 108 MHz.
+    {6, "DISP", kGradeLikely, kKindFreq},        {20, "PWR", kGradeLikely, kKindFreq},
+    {22, "UTILS", kGradeLikely, kKindFreq},
     {31, "PCIe link gen", kGradeLikely, kKindPcieGen},
 };
 
@@ -187,6 +191,12 @@ void classify_domain_names(std::vector<PrivDomainRow>& rows, std::optional<std::
     const bool blind = unknown && core == 0.0;
     const bool pascal_like = is_one_of(architecture, {4}) || (unknown && gpc_dom == 15u);
     const std::uint32_t arch = architecture.value_or(0);
+
+    // The fixed row list comes from TU102. Blackwell leaves the HOST and UTILS slots empty: list them only if they answer.
+    if (blackwell)
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const PrivDomainRow& r) {
+            return !r.prog_khz && !r.meas_khz && !lookup(kBlackwellNames, r.domain);
+        }), rows.end());
 
     for (PrivDomainRow& r : rows) {
         const std::uint32_t dom = r.domain;

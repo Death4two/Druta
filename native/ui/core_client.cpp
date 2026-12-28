@@ -425,6 +425,7 @@ class Client final : public IBackend {
         clear_tuning_inspection();
         verified_xoc_request_mw_.reset();
         offset_checks_.clear();
+        fixed_clocks_ = 0; fixed_clock_reads_ = 0;
         for (auto& row : last_.advanced_controls) {
             if (row.id.kind != AdvancedKind::clock_domain || row.clock_check == ClockCheck::recovery) continue;
             row.clock_check = ClockCheck::candidate;
@@ -444,6 +445,29 @@ class Client final : public IBackend {
     std::optional<uint32_t> clock_architecture_;
     bool clock_architecture_attempted_ = false, clock_step_measured_ = false, hold_architecture_attempted_ = false;
     uint32_t clock_step_khz_ = 0;
+    uint32_t fixed_clocks_ = 0;       // bit i: this card's driver allows control i an offset of 0 to 0 MHz
+    unsigned fixed_clock_reads_ = 0;  // attempts so far; the table does not change while the driver runs
+    void read_fixed_clocks() {
+        constexpr unsigned attempts = 3;
+        if (fixed_clock_reads_ >= attempts || !api_.clock_info || !api_.clkdom_blackwell || !api_.clkdom_blackwell(gpu_)) return;
+        ++fixed_clock_reads_;
+        std::vector<uint8_t> info(DC_CLOCK_BIOS_INFO_SIZE);
+        dc_target target{}; target.size = sizeof(target);
+        dc_error error{}; error.size = sizeof(error);
+        dc_clock_bios_rows table{}; table.size = sizeof(table);
+        if (api_.clock_info(gpu_, &target, info.data(), DC_CLOCK_BIOS_INFO_SIZE, &error) != DC_OK ||
+            dc_clock_bios_decode(info.data(), DC_CLOCK_BIOS_INFO_SIZE, &table, &error) != DC_OK) return;
+        uint32_t fixed = 0;
+        bool ranges = false;
+        for (uint32_t i = 0; i < DC_CLOCK_BIOS_INFO_CAPACITY; ++i) {
+            const auto& row = table.rows[i];
+            if (!(table.present & (1u << i)) || !row.typed) continue;
+            if (!row.minimum_mhz && !row.maximum_mhz) fixed |= 1u << i;
+            else ranges = true;
+        }
+        // Zeros mean something only in a table that also carries real ranges.
+        if (ranges) { fixed_clocks_ = fixed; fixed_clock_reads_ = attempts; }
+    }
     uint64_t clock_sample_ = 0;
     void clock_tick(const dc_telemetry* telemetry) {
         ClockMonitorInput input;
@@ -1585,6 +1609,13 @@ class Client final : public IBackend {
                 refresh({AdvancedKind::clock_domain, controls[i]}, controls[i] == 2 ? "Additional memory offset" : label);
             }
         }
+        // A clock the driver keeps fixed needs no row, unless a request or a test is left to undo or the check saw it move.
+        read_fixed_clocks();
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const AdvancedControl& row) {
+            return row.id.kind == AdvancedKind::clock_domain && row.id.domain < 32 && (fixed_clocks_ >> row.id.domain & 1) &&
+                row.state.availability == Availability::available && row.state.current == 0 &&
+                row.clock_check != ClockCheck::recovery && row.clock_check != ClockCheck::verified;
+        }), rows.end());
         if (details && api_.rail_cap) {
             dc_rail_offset_capability cap{}; cap.size = sizeof(cap);
             if (retry(api_.rail_cap, gpu_, int64_t{0}, 1, int64_t{0}, &cap) == DC_OK && cap.available && cap.has_domain && cap.domain == 0) refresh({AdvancedKind::nvvdd, 0}, "NVVDD offset");
@@ -4064,6 +4095,7 @@ public:
         offset_checks_.clear(); clock_driver_.clear(); clock_vbios_.clear(); verified_xoc_request_mw_.reset(); nominal_board_only_ = false;
         clear_power_capture_error();
         clock_step_measured_ = false; clock_step_khz_ = 0; clock_sample_ = 0;
+        fixed_clocks_ = 0; fixed_clock_reads_ = 0;
         timing_backup_token_.clear();timing_backup_path_.clear();timings_.reset(); timing_transport_.reset(); timing_undo_.reset(); timing_data_={};
         timing_owner_=TimingOwner::none;
         tuning_.reset();
