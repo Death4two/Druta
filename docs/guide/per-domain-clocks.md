@@ -87,7 +87,9 @@ in the closed section **Experimental clocks**. On a GT 710, the only card tested
 SYS had an effect. The other clocks had none, even where the MHz shown changed, and HOST did not
 move at all. **Fermi, Tesla and Maxwell cards have not been tested.** The request ends when
 the driver sets the clock itself, for example when the performance state or the boost clock
-changes, so XBAR, SYS and L2 may go back at once. **Initial** and **Reset controls** give the clock back
+changes, so XBAR, SYS and L2 may go back at once. A core or memory offset makes the driver set all
+clocks again. After such a change of its own, Druta sends your requests once more if XOC is on and
+the performance state is the same; the result message says so. **Initial** and **Reset controls** give the clock back
 what it had. Profiles do not save it. The sliders for core, shader, GPC, XBAR and SYS go up to
 2000 MHz, or three times the first reading if that is more; the others go up to twice the first
 reading. That is Druta's range, not a safe limit: go up in small steps. A bad value can blank the screen; restart the PC to clear it.

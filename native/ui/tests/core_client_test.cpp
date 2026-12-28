@@ -1852,6 +1852,41 @@ TEST_NOINLINE void direct_clock_tests(CoreApi api, const wchar_t* directory) {
     direct_rows[1] = hub_row;
     backend->close(); xoc_flag = 0;
 }
+// The driver programs every clock again for a core or memory offset.
+TEST_NOINLINE void direct_clock_offset_tests(CoreApi api) {
+    static bool idles; idles = false;
+    const dc_direct_clock saved[2]{direct_rows[0], direct_rows[1]};
+    direct_rows[0] = {5, 1, 277000, 277000, 0, "HOST"}; direct_rows[1] = {17, 2, 1296000, 1296000, 0, "SYS"};
+    api.direct_clocks = direct_get; api.direct_clock_set = direct_set;
+    api.i2c.architecture = api.frequency.architecture = [](dc_gpu*, uint32_t* out) -> dc_status { *out = 2; return DC_OK; };
+    api.set_offset = [](dc_gpu* gpu, uint32_t type, double value, int32_t preserve, dc_outcome* out) -> dc_status {
+        for (auto& row : direct_rows) { row.requested = 0; row.khz = row.original = row.slot == 17 ? 1400000 : 277000; }
+        if (idles) effect_at_p0 = false;
+        return setter(gpu, type, value, preserve, out);
+    };
+    const int core_before = core_value, memory_before = current; const bool p0_before = effect_at_p0; effect_at_p0 = true;
+    xoc_flag = 0; auto backend = create_core_backend_for_test(api); std::string error; CHECK(backend->open("0000:02:00.0", error));
+    Command xoc; xoc.operation = Command::Operation::set_xoc; xoc.enabled = true; CHECK(backend->execute(xoc).ok);
+    const auto sys = [&] { for (const auto& a : backend->read(true).advanced_controls) if (a.id.kind == AdvancedKind::direct_clock && a.id.domain == 17) return a; CHECK(false); return AdvancedControl{}; };
+    const auto set_sys = [&] { Command c; c.operation = Command::Operation::apply; const auto row = sys(); c.advanced = row.id; c.expected_binding = row.binding; c.value = 900; CHECK(backend->execute(c).ok); };
+    const auto offset = [&](ControlId id, double value) { Command c; c.operation = Command::Operation::apply; c.control = id; c.value = value; return backend->execute(c); };
+    set_sys(); direct_sets.clear();
+    auto result = offset(ControlId::core, core_before + 5);
+    CHECK(result.ok && result.message.find("the driver reset SYS, set again") != std::string::npos);
+    CHECK(direct_sets.size() == 1 && direct_sets[0] == std::make_pair(17u, 1800000u));  // HOST was never asked for
+    CHECK(sys().state.current == 900.0 && sys().state.stock == 700.0 && sys().state.stock_writable);
+    result = offset(ControlId::memory, memory_before / 2 + 2);
+    CHECK(result.ok && direct_sets.size() == 2 && sys().state.current == 900.0);
+    // The card left P0 meanwhile: the old frequency is not sent at another voltage.
+    idles = true; result = offset(ControlId::core, core_before + 6); idles = false; effect_at_p0 = true;
+    CHECK(result.ok && direct_sets.size() == 2 && result.message.find("SYS, set it again yourself") != std::string::npos && sys().state.current == 700.0);
+    // Without XOC nothing is sent either, and without a request there is nothing to say.
+    set_sys(); direct_sets.clear(); xoc.enabled = false; CHECK(backend->execute(xoc).ok);
+    result = offset(ControlId::core, core_before + 7); CHECK(result.ok && direct_sets.empty() && result.message.find("SYS, set it again yourself") != std::string::npos);
+    result = offset(ControlId::core, core_before + 8); CHECK(result.ok && direct_sets.empty() && result.message.find("SYS") == std::string::npos);
+    backend->close(); core_value = core_before; current = memory_before; effect_at_p0 = p0_before; xoc_flag = 0;
+    std::copy(std::begin(saved), std::end(saved), direct_rows);
+}
 dc_driver_voltage voltage_rows[2]{{0, 1050000, 0, -100000, 100000, 0}, {DC_DRIVER_OVERVOLTAGE, 1212500, 0, 0, 87500, 0}};
 std::vector<std::pair<uint32_t, int32_t>> voltage_sets;
 bool voltage_read_fails = false; size_t voltage_count = 2;
@@ -2801,7 +2836,7 @@ int main() {
     clock_batch_tests(effect_api);
     clock_auto_p0_hold_tests(effect_api);
     xbar_ratio_tests(effect_api, directory);
-    direct_clock_tests(effect_api, directory); driver_voltage_tests(effect_api);
+    direct_clock_tests(effect_api, directory); direct_clock_offset_tests(effect_api); driver_voltage_tests(effect_api);
     xoc_flag = 1; auto ab = create_core_backend_for_test(effect_api); CHECK(ab->open("0000:02:00.0", error) && xoc_flag == 0); auto adv = ab->read(true); CHECK(adv.advanced_controls.size() == 4 && adv.xoc_known && !adv.xoc_enabled);
     auto memory_label = std::find_if(adv.advanced_controls.begin(), adv.advanced_controls.end(), [](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == 2; }); CHECK(memory_label != adv.advanced_controls.end() && memory_label->label == "Additional memory offset" && memory_label->state.low == -500 && memory_label->state.high == 1000);
     auto find_domain = [](const LiveData& data, uint32_t id) -> ControlState { auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [id](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == id; }); CHECK(it != data.advanced_controls.end()); return it == data.advanced_controls.end() ? ControlState{} : it->state; };

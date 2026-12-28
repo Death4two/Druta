@@ -1438,12 +1438,43 @@ class Client final : public IBackend {
             state.low = std::min(low, *state.current); state.high = std::max(high, *state.current);
             state.writable = known && xoc && lockable; state.stock_writable = clock.requested && lockable;
             state.detail = std::string(clock.requested ? "Set by this session. " : "") + "Asks the driver for this frequency now. "
-                "Tested on one card so far, a GT 710: XBAR and SYS had an effect, the other clocks had none, even where the MHz shown changed. A performance-state or boost change ends the request. "
+                "Tested on one card so far, a GT 710: XBAR and SYS had an effect, the other clocks had none, even where the MHz shown changed. A performance-state or boost change ends the request; after its own core or memory offset change Druta sends it again. "
                 "Too high or too low can crash the driver or blank the screen; restarting the PC clears it. "
                 "The slider range is a software editing range, not a hardware limit. Profiles do not save it." +
                 (known && xoc ? "" : " Requires XOC session mode.");
             rows.push_back(std::move(row));
         }
+    }
+    // A core or memory offset makes the driver program every clock again, which ends the direct requests.
+    struct HeldClocks { std::vector<dc_direct_clock> clocks; std::optional<uint32_t> pstate; };
+    HeldClocks held_direct_clocks() {
+        HeldClocks held; std::string why;
+        if (!api_.direct_clocks || !api_.direct_clock_set || !pre_pascal_architecture() || !direct_read(held.clocks, why)) return {};
+        held.clocks.erase(std::remove_if(held.clocks.begin(), held.clocks.end(), [](const dc_direct_clock& c) { return !c.requested; }), held.clocks.end());
+        if (!held.clocks.empty()) held.pstate = clock_test_pstate();
+        return held;
+    }
+    // Sends each request the driver ended once more, and says so. The driver may take a moment to do it.
+    // In another performance state the voltage differs, so the old frequency is not sent there.
+    std::string resend_direct_clocks(HeldClocks held) {
+        if (held.clocks.empty()) return {};
+        std::string sent, lost, why;
+        const auto add = [](std::string& list, const char* name) { list += (list.empty() ? "" : ", ") + std::string(name); };
+        bool xoc = false; const bool allowed = current_xoc(xoc) && xoc;
+        for (int attempt = 0; attempt < 6 && !held.clocks.empty(); ++attempt) {
+            if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            std::vector<dc_direct_clock> now; if (!direct_read(now, why)) continue;
+            for (auto it = held.clocks.begin(); it != held.clocks.end();) {
+                const auto row = std::find_if(now.begin(), now.end(), [&](const dc_direct_clock& c) { return c.slot == it->slot; });
+                if (row != now.end() && row->requested) { ++it; continue; }
+                dc_outcome out{}; const auto pstate = clock_test_pstate();
+                const bool again = allowed && row != now.end() && pstate == held.pstate &&
+                    api_.direct_clock_set(gpu_, it->slot, it->khz, &out) == DC_OK && out.ok;
+                add(again ? sent : lost, it->name); it = held.clocks.erase(it);
+            }
+        }
+        return (sent.empty() ? "" : "; the driver reset " + sent + ", set again") +
+            (lost.empty() ? "" : "; the driver reset " + lost + ", set it again yourself if you want it");
     }
     ActionResult direct_clock_action(const Command& cmd, AdvancedId id, bool undoing) {
         ActionResult result{}; std::vector<dc_direct_clock> clocks; std::string why;
@@ -5167,6 +5198,7 @@ public:
         if(!undoing){if(memory)before_history("memory",[this]{return history_daily({ControlId::memory});});else before_full_history("core-offset");}
         if (!undoing) remember(prior);
         dc_outcome out{}; dc_status status = DC_OK;
+        const auto held = units != before.current ? held_direct_clocks() : HeldClocks{};
         if (units != before.current) { status = api_.set_offset(gpu_, type, memory ? target : scaled, memory || !legacy_core, &out); result.may_have_changed = true; }
         dc_offset_range after{}; dc_gpu_identity check{};
         if (!identity(check) || retry(api_.range, gpu_, type, &after) != DC_OK || !after.present) { result.message = "Offset readback unavailable; Undo retained"; return result; }
@@ -5177,6 +5209,7 @@ public:
         if (undoing && units != undo_.back().value) result.message += "; the earlier request was between two steps";
         if (!undoing && !memory && units != target) result.message += "; request was snapped down to the card's clock grid";
         if (legacy_core) result.message += "; only the core offset was verified";
+        result.message += resend_direct_clocks(held);
         if (undoing && !memory && result.ok && undo_.back().core_curve_captured) {
             const auto& saved = undo_.back().curve; dc_outcome curve_out{};
             const auto curve_status = api_.apply_deltas(gpu_, saved.deltas, saved.count, &curve_out); result.may_have_changed = true;
