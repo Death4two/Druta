@@ -243,6 +243,11 @@ TEST(identity_architecture_is_kept_only_once_recognised) {
         return 0;
     });
     CHECK(dc_gpu_architecture(card.open(), &value) == DC_OK && value == 6);
+    for (const auto& [id, architecture] : std::map<u32, u32>{{0x50, DC_ARCH_TESLA}, {0x80, DC_ARCH_TESLA}, {0x90, DC_ARCH_TESLA},
+                                                             {0xA0, DC_ARCH_TESLA}, {0xC0, DC_ARCH_FERMI}, {0xD0, DC_ARCH_FERMI}}) {
+        reported = id;
+        CHECK(dc_gpu_architecture(card.open(), &value) == DC_OK && value == architecture);
+    }
     reported = 0x999;
     CHECK(dc_gpu_architecture(card.open(), &value) == DC_E_UNRECOGNIZED);
 }
@@ -275,6 +280,51 @@ TEST(identity_telemetry_reports_each_value_in_its_unit) {
     CHECK(t.vf_locked_count == 1 && t.vf_locked_domains[0] == 0 && t.vf_lock_mv == 893.75);
     CHECK(t.clk_lock_min_mhz == 1200 && t.clk_lock_max_mhz == 1500);
     CHECK(t.event_mask == 0x104 && t.perf_decrease == 2 && t.pstate == 0);
+}
+
+TEST(identity_core_voltage_falls_back_to_the_older_reader) {
+    const auto vcore = [](Card& card) -> std::optional<double> {
+        auto t = sized<dc_telemetry>();
+        CHECK(dc_gpu_read_telemetry(card.open(), &t) == DC_OK);
+        return t.present & DC_T_VCORE_MV ? std::optional<double>(t.vcore_mv) : std::nullopt;
+    };
+    Card card;
+    u32 count = 2, domain = 0;
+    int calls = 0;
+    card.nvapi_struct<nv::VoltDomainsStatus>(0xC16C7E2C, [&](nv::VoltDomainsStatus& vs) {
+        CHECK(vs.version == 0x1008C && vs.count == 0);
+        ++calls;
+        vs.count = count;
+        vs.entries[0] = {7, 1500000};
+        vs.entries[1] = {domain, 1187500};
+        return 0;
+    });
+    CHECK(vcore(card) == 1043.75 && calls == 0);  // the rail reader answers
+    card.nvapi_u32(id::VoltRailsStatus, 0, -1);
+    CHECK(!vcore(card) && calls == 0);  // a failed read is not a missing reader
+    card.nvapi_u32(id::VoltRailsStatus, 0, -104);
+    CHECK(vcore(card) == 1187.5);
+    card.nvapi.erase(id::VoltRailsStatus);
+    CHECK(vcore(card) == 1187.5);
+    domain = 3;
+    CHECK(!vcore(card));
+    domain = 0;
+    count = 1;
+    CHECK(!vcore(card));
+}
+
+TEST(identity_xbar_is_half_of_its_doubled_slot_from_fermi_to_maxwell) {
+    for (const u32 architecture : {DC_ARCH_FERMI, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, DC_ARCH_PASCAL}) {
+        Card card;
+        card.set_nvml_architecture(architecture);
+        card.nvapi_struct<nv::AllClocksPriv>(id::AllClocksPriv, [](nv::AllClocksPriv& pc) {
+            pc.w[2 * 16] = 1401000;
+            return 0;
+        });
+        auto t = sized<dc_telemetry>();
+        CHECK(dc_gpu_read_telemetry(card.open(), &t) == DC_OK);
+        CHECK(architecture == DC_ARCH_PASCAL ? !(t.present & DC_T_XBAR) : (t.present & DC_T_XBAR) && t.xbar == 700);
+    }
 }
 
 TEST(identity_one_failed_reader_leaves_every_other_value) {

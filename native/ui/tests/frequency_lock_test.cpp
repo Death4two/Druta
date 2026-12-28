@@ -96,9 +96,9 @@ void identity_and_capabilities() {
     geometry.bad_geometry=false;geometry.exports=false;check(!g.read().nvml_capable && geometry.sets==0,"export capability is tested independently of driver version");
     Fake changed;FrequencyLock c(api(changed),changed.gpu(),changed.id);changed.mutate_identity_in_caps=true;
     check(!c.apply(300,600).ok && changed.sets==0,"identity is revalidated after capability probes and before SET");
-    Fake legacy;legacy.arch=3;legacy.legacy_supported=true;FrequencyLock l(api(legacy),legacy.gpu(),legacy.id);
+    for(const uint32_t before:{3u,DC_ARCH_TESLA}){Fake legacy;legacy.arch=before;legacy.legacy_supported=true;FrequencyLock l(api(legacy),legacy.gpu(),legacy.id);
     auto data=l.read();check(!data.nvml_capable && data.legacy_available,"Maxwell legacy support does not depend on NVML frequency-table capability");
-    check(!l.apply(300,600).ok && legacy.sets==0,"architecturally unsupported NVML lock is not offered merely because exports exist");
+    check(!l.apply(300,600).ok && legacy.sets==0,"architecturally unsupported NVML lock is not offered merely because exports exist");}
 }
 void legacy_cleanup() {
     Fake x;x.arch=2;x.legacy_supported=true;FrequencyLock service(api(x),x.gpu(),x.id);

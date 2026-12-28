@@ -38,11 +38,11 @@ typedef struct dc_xbar_ratio {
 DC_API dc_status DC_CALL dc_gpu_xbar_ratio_get(dc_gpu* gpu, dc_xbar_ratio* out, dc_outcome* why);
 DC_API dc_status DC_CALL dc_gpu_xbar_ratio_set(dc_gpu* gpu, uint32_t relation, uint32_t ratio, dc_outcome* out);
 
-/* Kepler and Maxwell: one clock set to a frequency. All kHz are at `scale` (2: twice the frequency).
+/* Maxwell and older: one clock set to a frequency. All kHz are at `scale` (2: twice the frequency).
  * original is the value before this session's request; requested is 1 while that request is still
  * what the driver has programmed. A performance-state or boost change ends it.
  * dc_gpu_direct_clocks: DC_E_UNAVAILABLE leaves the reason in why. */
-#define DC_DIRECT_CLOCKS_MAX 8
+#define DC_DIRECT_CLOCKS_MAX 16
 typedef struct dc_direct_clock {
     uint32_t slot;
     uint32_t scale;

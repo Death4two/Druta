@@ -11,7 +11,8 @@ namespace druta::ui {
 enum class PascalClockDomain {
     gpc, xbar, sys, tfaw, trc, trfc, tras, trp, tcl, twl, trcd_rd, trcd_wr, rpre, wpre, cdlr,
     twr, w2r_bus, r2w_bus, pdex, pden2pdex, aond, tccdl, tccds, trefi, trrd, wrcrc,
-    l2, memory, hub, video, pwr, display
+    l2, memory, hub, video, pwr, display,
+    core, shader, host, leg, vps, gpu_cache  // Fermi and Tesla
 };
 
 // state: a performance-state value, or Pascal's shared ratio at pstate -1.
@@ -22,8 +23,8 @@ inline bool pascal_clock_percent(int pstate, PascalClockKind kind) {
 }
 // GPC, XBAR, L2, SYS and HUB are stored as twice their frequency.
 inline bool pascal_clock_doubled(PascalClockDomain domain) {
-    return domain != PascalClockDomain::memory && domain != PascalClockDomain::video &&
-           domain != PascalClockDomain::pwr && domain != PascalClockDomain::display;
+    return domain == PascalClockDomain::gpc || domain == PascalClockDomain::xbar || domain == PascalClockDomain::l2 ||
+           domain == PascalClockDomain::sys || domain == PascalClockDomain::hub;
 }
 
 struct PascalTimingField {

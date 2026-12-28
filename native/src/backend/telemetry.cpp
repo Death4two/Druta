@@ -27,6 +27,7 @@ constexpr std::uint32_t TachReading = 0x5F608315;
 constexpr std::uint32_t FanCoolersControl = 0x814B209F;
 constexpr std::uint32_t FanCoolersStatus = 0x35AED5E8;
 constexpr std::uint32_t VoltRailsStatus = 0x465F9BCF;
+constexpr std::uint32_t VoltDomainsStatus = 0xC16C7E2C;
 constexpr std::uint32_t PowerTopo = 0xEDCF624E;
 constexpr std::uint32_t PowerPolStatus = 0x70916171;
 constexpr std::uint32_t PerfDecrease = 0x7F7F4600;
@@ -41,6 +42,7 @@ constexpr std::uint32_t VoltCtrlGet = 0x9DF23CA1;
 }  // namespace id
 
 constexpr std::uint32_t kPrivSlotCore = 0, kPrivSlotXbar = 2, kPrivSlotMem = 8, kPrivSlotVideo = 42;
+constexpr std::uint32_t kPrivSlotXbar2 = 32;  // slot 16: twice the XBAR clock, Fermi to Maxwell
 
 // NVML's memory offset is twice the NVAPI P0 delta expressed in MHz.
 std::int64_t offset_wire_scale(std::uint32_t ctype) { return ctype == 2 ? 2 : 1; }
@@ -51,13 +53,15 @@ constexpr std::pair<std::uint32_t, const char*> kPcieErrFields[] = {
     {178, "bad_dllp"},    {179, "non_fatal"}, {180, "fatal"},  {181, "unsupp_req"}, {182, "lcrc"}, {183, "lane"},
 };
 
-// nvbackend.MEM_TYPES: only positively identified types are scaled
+// nvbackend.MEM_TYPES: only positively identified types are scaled. The types before GDDR5 (NvAPI's
+// numbers) report the command clock itself: 342.01 halves its double-rate counter before it answers.
 struct MemType {
     std::uint32_t id;
     const char* name;
     std::uint32_t div;
 };
-constexpr MemType kMemTypes[] = {{7, "DDR3", 1}, {8, "GDDR5", 2}, {10, "GDDR5X", 4}, {14, "GDDR6", 4}, {15, "GDDR6X", 8}};
+constexpr MemType kMemTypes[] = {{1, "SDRAM", 1}, {2, "DDR", 1}, {3, "DDR2", 1}, {4, "GDDR2", 1}, {5, "GDDR3", 1}, {6, "GDDR4", 1},
+                                {7, "DDR3", 1}, {8, "GDDR5", 2}, {10, "GDDR5X", 4}, {14, "GDDR6", 4}, {15, "GDDR6X", 8}};
 
 // Python round(x, 1) on a value whose tenfold is exactly representable:
 // ties-to-even on the exact value.
@@ -87,6 +91,7 @@ const char* architecture_name(std::uint32_t architecture) {
         case 8: return "Ada";
         case 9: return "Hopper";
         case 10: return "Blackwell";
+        case DC_ARCH_TESLA: return "Tesla";
         default: return nullptr;
     }
 }
@@ -112,6 +117,7 @@ std::optional<std::uint32_t> read_architecture(Gpu& gpu, const char** source) {
                 if (status == -9) continue;  // NVAPI_INCOMPATIBLE_STRUCT_VERSION
                 std::optional<std::uint32_t> architecture;
                 switch (info.architecture) {
+                    case 0x50: case 0x80: case 0x90: case 0xA0: architecture = DC_ARCH_TESLA; break;
                     case 0xC0: case 0xD0: architecture = 1; break;
                     case 0xE0: case 0xF0: case 0x100: architecture = 2; break;
                     case 0x110: case 0x120: architecture = 3; break;
@@ -198,6 +204,9 @@ void Telemetry::read_clocks(Snapshot& d, const AllClocksPriv* priv) {
         };
         take(kPrivSlotCore, d.core, false);
         take(kPrivSlotXbar, d.xbar, true);
+        if (const std::uint32_t twice = priv->w[kPrivSlotXbar2]; !d.xbar && twice >= 2000 && twice <= 40000000)
+            if (const auto generation = arch(); generation && *generation >= DC_ARCH_FERMI && *generation <= DC_ARCH_MAXWELL)
+                d.xbar = twice / 2000;
         take(kPrivSlotMem, d.mem, false);
         take(kPrivSlotVideo, d.video, false);
     }
@@ -470,21 +479,28 @@ void Telemetry::read_power(Snapshot& d) {
         ps.version = nvapi_ver<PwrPolStatus>(1);
         if (fn(a.gpu, &ps) == 0 && ps.count) d.pl_target_pct = ps.entries[0].target_pcm / 1000.0;
     }
-    if (auto fn = a.get<HandlePtrFn>(id::VoltRailsStatus)) {
-        VoltStatus vs{};
-        vs.version = nvapi_ver<VoltStatus>(1);
-        if (fn(a.gpu, &vs) == 0 && vs.value_uV) d.vcore_mv = vs.value_uV / 1000.0;
-    }
+    d.vcore_mv = read_vcore_mv();
 }
 
 std::optional<double> Telemetry::read_vcore_mv() {
-    // The same single VoltRailsStatus call read_power makes, without the rest of the sweep.
+    // Also what read_power shows, so the tile and the readers that need the rail alone agree.
     Nvapi& a = gpu_.nvapi;
-    auto fn = a.ok ? a.get<HandlePtrFn>(id::VoltRailsStatus) : nullptr;
-    if (!fn) return std::nullopt;
-    VoltStatus vs{};
-    vs.version = nvapi_ver<VoltStatus>(1);
-    if (fn(a.gpu, &vs) == 0 && vs.value_uV) return vs.value_uV / 1000.0;
+    if (!a.ok) return std::nullopt;
+    if (auto fn = a.get<HandlePtrFn>(id::VoltRailsStatus)) {
+        VoltStatus vs{};
+        vs.version = nvapi_ver<VoltStatus>(1);
+        const int status = fn(a.gpu, &vs);
+        if (status == 0 && vs.value_uV) return vs.value_uV / 1000.0;
+        if (status != -104) return std::nullopt;  // only NVAPI_NOT_SUPPORTED says the card has no such rail reader
+    }
+    // Older drivers lack the rail reader, and Kepler refuses it; both have the public-era domain reader.
+    if (auto fn = a.get<HandlePtrFn>(id::VoltDomainsStatus)) {
+        VoltDomainsStatus vs{};
+        vs.version = nvapi_ver<VoltDomainsStatus>(1);
+        if (fn(a.gpu, &vs) == 0)
+            for (std::uint32_t i = 0; i < std::min<std::uint32_t>(vs.count, 16); ++i)
+                if (vs.entries[i].domain == 0 && vs.entries[i].value_uV) return vs.entries[i].value_uV / 1000.0;
+    }
     return std::nullopt;
 }
 

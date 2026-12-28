@@ -100,6 +100,17 @@ Kepler and Maxwell use 4 MEM, 5 HOST, 6 DISP, 8 and 9 pixel clocks, 15 GPC2CLK, 
 translation table in `nvapi64.dll` 391.35 and apart from GPC2CLK and MEM are shown as likely.
 Names with a 2 count twice the frequency. A chip without one of these clocks reports zero there.
 
+Fermi uses the same numbers and adds 19 LEG; GF117 has no L2 clock. Tesla uses 0 core, 4 MEM, 5 HOST,
+6 DISP, 7 shader, 8 and 9 pixel clocks, and by chip 12 and 13 (the two video processor clocks) or 14
+(GPU cache). NVIDIA's own names for the slots are in `nvml.dll` 342.01. Which chip has which clock comes
+from the setup function of each chip in `nvlddmkm.sys` 342.01. Slots that read zero are not listed.
+
+NVML has no number for Tesla. Druta takes the generation from `NvAPI_GPU_GetArchInfo` (`0x50`, `0x80`,
+`0x90` and `0xA0` are Tesla, `0xC0` and `0xD0` Fermi) and uses 80 for it internally.
+
+The core voltage on drivers without the rail reader `0x465F9BCF`, and on cards that answer it with
+Not Supported, comes from `NvAPI_GPU_GetVoltageDomainsStatus` (`0xC16C7E2C`).
+
 ## Clock offsets
 
 Core and memory offsets go through NVML (`nvmlDeviceSetClockOffsets`) or, where
@@ -311,13 +322,32 @@ XBAR and SYS below it; the 780 Ti, 980 and 980 Ti also have L2, and the 980 and 
 
 The memory target stops at the end of its band in the table at BIT P + 4.
 
-The clock effect has not been measured on these two generations.
+Byte 7 of the header names the column list and the word after it has a bit for each column in use. The
+order above is list 3. On the GTX 980 and 980 Ti that word leaves out the video column.
 
-**Direct clock setting on Kepler and Maxwell.** `NvAPI_GPU_SetClocks` (`0x6F151055`) takes the
+**Fermi.** The same table version with list 1: SYS2, HUB2, LEG, GPC2, LTC2, DRAM, NVD (video), DISP, HOST,
+XCLK, PWR, XBAR2. A GTX 480 and a GTX 580 leave HOST and XCLK unused. The lists are in `nvlddmkm.sys`
+342.01 at `0x76FC70`.
+
+**Tesla.** Version `0x35` or `0x30`: header bytes are version, header size, states, row size, sub-entries
+and sub-entry size. A row starts with the state and has words in plain MHz from byte 8: core, shader,
+memory, VPS, VPV (video), HOST, display. The sub-entries hold the memory settings for each kind of
+memory chip, so no separate band limits the memory clock. Version `0x25` has core at byte 6, shader at
+10 and memory at 12. The last Tesla chips use version `0x40` with list 0 (core, shader, DRAM, video, DISP,
+HOST and three repeats) or list 2 (core, shader, GPU cache, video, DISP, HOST and one repeat).
+
+Neither generation has the boost table. Driver 342.01 returns the BIOS image only through the older form of
+`0xFC13EE11` (version word `0x10008`, up to 64 KiB in the same packet), which Druta tries when the newer
+form is refused as an unknown version. It reads the same `romOverride` registry values.
+
+The clock effect has not been measured on any generation before Pascal.
+
+**Direct clock setting on Maxwell and older.** `NvAPI_GPU_SetClocks` (`0x6F151055`) takes the
 structure of the private clock getter. It sends each of the first 32 {kHz, flags} pairs whose
 flags have bit 2 (value 4), through RM control `0x20801003`. A second argument of 0 means now. The
 driver programs DRAM, HOST, GPC2, XBAR2, SYS2, HUB2, LEG, PWR, NVD, LTC2 and DISP on every chip of
-both generations, and refuses UTILS. Read from 391.35; Druta has never run it on a card.
+Kepler and Maxwell, and refuses UTILS. Read from 391.35; Druta has never run it on a card. 342.01 has the
+same call. On Fermi it takes the same clocks, and on Tesla all that a chip has, except HOST on MCP89.
 
 Measured on a GTX 1050 Ti (GP107, driver 581.80) at P0:
 

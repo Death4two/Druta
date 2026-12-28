@@ -41,7 +41,8 @@ std::vector<FrequencyLockIntent> draw_frequency_lock_menu(FrequencyLockViewState
     ImGui::TextColored(classic_accent_text,tr("GPU CLOCK LOCK"));
     // NVML architecture numbers, as 1.9.1's GPU.ARCH_KEPLER / MAXWELL / PASCAL.
     const auto arch=data.architecture.value_or(0);
-    if(arch==2)ImGui::TextColored(classic_dim_text,tr("NVML GPU and memory clock locks are unavailable on Kepler."));
+    if(arch==DC_ARCH_FERMI||arch==DC_ARCH_TESLA)ImGui::TextColored(classic_dim_text,tr("NVML GPU and memory clock locks are unavailable on Tesla and Fermi."));
+    else if(arch==2)ImGui::TextColored(classic_dim_text,tr("NVML GPU and memory clock locks are unavailable on Kepler."));
     else if(arch==3)ImGui::TextColored(classic_dim_text,tr("NVML GPU frequency locks are unavailable on Maxwell.\nUse Lock P0 and max fan for a performance-state hold."));
     else if(arch==4)ImGui::TextColored(classic_dim_text,tr("NVML frequency locking is unavailable on Pascal.\nUse Ctrl+H on the V/F curve to hold a point."));
     else if(data.minimum_mhz && data.maximum_mhz)ImGui::TextColored(classic_dim_text,tr("%u-%u MHz lockable"),*data.minimum_mhz,*data.maximum_mhz);
@@ -186,7 +187,7 @@ std::vector<FrequencyLockIntent> draw_frequency_lock(FrequencyLockViewState& sta
         ImGui::TextWrapped(tr("Release checks the exact tracked request. P0 release leaves fan policy unchanged; use fan Undo / Auto."));
         if(ImGui::CollapsingHeader(tr_label("Clock request details"))) {
             ImGui::TextWrapped(tr("NVML frequency locking and V/F point holding are different mechanisms. A failed or uncertain handover blocks acquisition. Ownership follows this session's unchanged exact request; NVML exposes no client-owner ID. Observed replacement requests are left untouched."));
-            ImGui::TextWrapped(tr("Legacy P0 support is probed independently for Kepler/Maxwell. P0 plus its top memory band does not guarantee maximum core boost. Fan Undo is captured before either part of P0 + maximum fan."));
+            ImGui::TextWrapped(tr("Legacy P0 support is probed independently for Maxwell and older. P0 plus its top memory band does not guarantee maximum core boost. Fan Undo is captured before either part of P0 + maximum fan."));
             ImGui::TextWrapped(tr("Unreadable release readback retains recovery. No request is saved or automatically reapplied at startup or after driver reset."));
         }
     }

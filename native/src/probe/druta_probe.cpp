@@ -639,6 +639,7 @@ const Interface kNvapiInterfaces[] = {
     {0x35AED5E8, "GPU_ClientFanCoolersGetStatus"},
     {0xA58971A5, "GPU_ClientFanCoolersSetControl"},
     {0x465F9BCF, "GPU_ClientVoltRailsGetStatus"},
+    {0xC16C7E2C, "GPU_GetVoltageDomainsStatus"},
     {0x0EDCF624E, "GPU_ClientPowerTopologyGetStatus"},
     {0x34206D86, "GPU_ClientPowerPoliciesGetInfo"},
     {0x70916171, "GPU_ClientPowerPoliciesGetStatus"},

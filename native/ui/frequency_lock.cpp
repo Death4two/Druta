@@ -72,7 +72,7 @@ bool FrequencyLock::discover() {
     // NVML documents Set/ResetGpuLockedClocks for Volta and newer. This is an
     // architectural gate; actual exports, tables and request readback qualify it.
     if(!arch_read){data_.message="GPU architecture unreadable; Retry capabilities. Captured tables are retained.";return false;}
-    if(arch<5){data_.message="NVML frequency locking requires Volta or newer. Legacy P0 is probed independently.";return false;}
+    if(arch<5 || arch==DC_ARCH_TESLA){data_.message="NVML frequency locking requires Volta or newer. Legacy P0 is probed independently.";return false;}
     if(!api_.export_address || !api_.capabilities || !api_.lockable_clocks || !api_.clock_status
         || !api_.clocks_lock || !api_.last_lock || !api_.clocks_reset){data_.message="Frequency-lock capability interfaces unavailable";return false;}
     void* setter=nullptr;void* resetter=nullptr;

@@ -24,6 +24,12 @@ const char* domain_name(PascalClockDomain domain, bool state_targets) {
         case PascalClockDomain::pwr: return "PWR";
         case PascalClockDomain::display: return "DISP";
         case PascalClockDomain::memory: return "MEM";
+        case PascalClockDomain::core: return "CORE";
+        case PascalClockDomain::shader: return "SHADER";
+        case PascalClockDomain::host: return "HOST";
+        case PascalClockDomain::leg: return "LEG";
+        case PascalClockDomain::vps: return "VPS";
+        case PascalClockDomain::gpu_cache: return "GPU CACHE";
         default: return "";
     }
 }

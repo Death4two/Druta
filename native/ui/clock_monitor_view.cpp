@@ -146,7 +146,7 @@ constexpr const char* domain_tooltip=
     "GPC2CLK and other 2CLK labels retain the doubled units\n"
     "returned by the driver. MEM retains the raw driver units;\n"
     "the memory tile converts these for the memory technology.\n\n"
-    "Kepler/Maxwell names with '?' follow ROM/state correlation.\n"
+    "Names with '?' on Maxwell and older follow driver and BIOS tables.\n"
     "GTX 770 and GM107: 16 matches XBAR, 17 matches SYS.\n"
     "GTX 770 also separates domain 25 as L2C.\n"
     "Domain 31, where populated, is shown as link generation\n"

@@ -127,7 +127,7 @@ skipped and named in the log; the hold needs a completed curve step.
 
 Undo releases the hold and puts back the settings.
 
-On Kepler and Maxwell the button is **Lock P0 and max fan**. It holds the top
+On Maxwell and older the button is **Lock P0 and max fan**. It holds the top
 memory state, not the highest core clock. **Release P0** ends it; the fan stays
 as set until you press **Auto** or undo.
 

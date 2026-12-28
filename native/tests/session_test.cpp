@@ -335,7 +335,7 @@ struct Tuned {
 // ---- the legacy P0 hold ----
 
 TEST(session_p0_is_held_once_three_samples_in_a_row_show_it) {
-    for (u32 architecture : {2u, 3u}) {
+    for (u32 architecture : {DC_ARCH_TESLA, DC_ARCH_FERMI, 2u, 3u}) {
         P0 bench(architecture);
         dc_gpu* gpu = bench.card.open();
         CHECK(bench.supported() && !bench.owned());
@@ -439,15 +439,15 @@ TEST(session_p0_is_offered_only_where_the_request_is_understood) {
     }
 }
 
-TEST(session_p0_verification_request_is_for_kepler) {
+TEST(session_p0_verification_request_is_for_kepler_and_older) {
     const auto request = [](P0& bench) {
         i32 acquired = -1;
         dc_outcome out{};
         CHECK(dc_legacy_p0_request(bench.card.gpu, &acquired, &out) == DC_OK);
         return std::pair<i32, Result>{acquired, {out.ok != 0, out.message}};
     };
-    {
-        P0 bench;
+    for (const u32 architecture : {DC_ARCH_TESLA, DC_ARCH_FERMI, DC_ARCH_KEPLER}) {
+        P0 bench(architecture);
         bench.card.open();
         CHECK((request(bench) == std::pair<i32, Result>{1, {true, ""}}));
         CHECK((request(bench) == std::pair<i32, Result>{0, {true, ""}}));  // already this session's
@@ -457,13 +457,13 @@ TEST(session_p0_verification_request_is_for_kepler) {
         P0 bench;
         bench.replies = {-3};
         bench.card.open();
-        CHECK((request(bench) == std::pair<i32, Result>{1, {false, "Kepler P0 request failed (NVAPI status -3)"}}));
+        CHECK((request(bench) == std::pair<i32, Result>{1, {false, "Legacy P0 request failed (NVAPI status -3)"}}));
         CHECK(bench.owned());
     }
     P0 bench(3);
     bench.card.open();
     CHECK((request(bench) ==
-           std::pair<i32, Result>{0, {false, "Kepler P0 request is unavailable; verification cannot write"}}));
+           std::pair<i32, Result>{0, {false, "Legacy P0 request is unavailable; verification cannot write"}}));
     CHECK(!bench.owned() && bench.forced().empty());
 }
 
@@ -1077,6 +1077,36 @@ TEST(session_kepler_and_maxwell_set_one_clock_and_give_it_back) {
 
         clocks.read_status = -1;
         CHECK(read() == DC_E_UNAVAILABLE && !set(5, 300000) && clocks.sets.size() == writes + 1);
+    }
+}
+
+TEST(session_tesla_and_fermi_list_core_and_memory_among_the_direct_clocks) {
+    const struct { u32 architecture; std::map<u32, u32> khz; std::vector<std::string> names; } rows[] = {
+        {DC_ARCH_TESLA, {{0, 602000}, {4, 1107000}, {5, 277000}, {7, 1296000}, {12, 450000}, {13, 450000}, {22, 1000}},
+         {"CORE", "SHADER", "MEM", "HOST", "VIDEO", "VPS"}},
+        {DC_ARCH_TESLA, {{0, 450000}, {5, 277000}, {7, 950000}, {14, 450000}}, {"CORE", "SHADER", "HOST", "GPU CACHE"}},
+        {DC_ARCH_FERMI, {{4, 1848000}, {6, 540000}, {15, 1401000}, {16, 1401000}, {17, 1401000}, {18, 1401000}, {19, 540000},
+                         {20, 203000}, {21, 540000}, {22, 108000}, {25, 1472000}, {5, 277000}},
+         {"GPC", "MEM", "HOST", "HUB", "LEG", "PWR", "DISP", "L2", "XBAR", "SYS", "VIDEO"}},
+    };
+    for (const auto& row : rows) {
+        Tuned bench(row.architecture);
+        SetClocks clocks(bench.card);
+        clocks.khz = row.khz;
+        dc_gpu* gpu = bench.card.open();
+        dc_direct_clock listed_clocks[DC_DIRECT_CLOCKS_MAX]{};
+        size_t count = 0;
+        dc_outcome out{};
+        CHECK(dc_gpu_direct_clocks(gpu, listed_clocks, DC_DIRECT_CLOCKS_MAX, &count, &out) == DC_OK);
+        std::vector<std::string> names;
+        for (size_t i = 0; i < count; ++i) names.push_back(listed_clocks[i].name);
+        CHECK(names == row.names);
+        REQUIRE(count > 0);
+        const u32 core = listed_clocks[0].slot, before = listed_clocks[0].khz;
+        CHECK(listed_clocks[0].scale == (row.architecture == DC_ARCH_FERMI ? 2u : 1u));
+        CHECK(dc_gpu_direct_clock_set(gpu, core, before + 20000, &out) == DC_OK && out.ok && clocks.khz[core] == before + 20000);
+        const Steps steps = bench.reset();
+        CHECK(steps.at("directly set clocks").ok && clocks.khz[core] == before && !steps.has("vf curve"));
     }
 }
 

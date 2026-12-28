@@ -49,7 +49,7 @@ struct dc_gpu {
     druta::backend::ClockBios clock_bios;      // the clock-BIOS reader (its own sticky identity)
     druta::backend::Rails rails;               // the voltage-rail getters and their caches (GPU._volt_rail_*)
     druta::backend::LegacyP0 legacy_p0;        // the session's legacy P0 request ownership (GPU._legacy_p0_owned)
-    druta::backend::DirectClocks direct_clocks;  // Kepler and Maxwell clocks set to a frequency by this session
+    druta::backend::DirectClocks direct_clocks;  // Maxwell and older: clocks set to a frequency by this session
     druta::backend::PowerLimit pl;             // the board power limit (read / bounds / set_power_limit_mw)
     std::optional<druta::backend::StaticCapabilities> statics;  // GPU.static, read once like Python's
     std::optional<druta::backend::VfCurve> vfcurve;             // carries the layout cache, as GPU._vfp_layout_cache

@@ -56,11 +56,21 @@ VbiosImageResult read_vbios_image(Gpu& gpu){VbiosImageResult out;
  if constexpr(sizeof(void*)!=8){out.error=failure(RmErrorKind::unsupported,"VBIOS getter requires the understood 64-bit V2 descriptor");return out;}
  Identity before;if(!binding(gpu,before,out.error))return out;
  const auto getter=gpu.nvapi.get<Getter>(kVbiosImageExport);if(!getter){out.error=failure(RmErrorKind::unsupported,"VBIOS image getter export unavailable");return out;}
+ const auto unchanged=[&]{Identity after;if(!binding(gpu,after,out.error))return false;
+  if(!same(before,after)){out.error=failure(RmErrorKind::identity,"VBIOS paired target changed during image capture");return false;}return true;};
  GuardedBuffer image(kVbiosImageCapacity),packet(sizeof(Descriptor));Descriptor request;request.version=kVbiosImageVersion;request.size=kVbiosImageCapacity;request.buffer=static_cast<uint64_t>(reinterpret_cast<uintptr_t>(image.data()));std::memcpy(packet.data(),&request,sizeof(request));
  const int status=getter(before.handle,packet.data());Descriptor returned;std::memcpy(&returned,packet.data(),sizeof(returned));
  if(!packet.guards_intact()||!image.guards_intact()){out.error=failure(RmErrorKind::malformed,"VBIOS getter exceeded its guarded descriptor or image allocation");return out;}
- Identity after;if(!binding(gpu,after,out.error))return out;
- if(!same(before,after)){out.error=failure(RmErrorKind::identity,"VBIOS paired target changed during image capture");return out;}
+ if(status==-9){  // NVAPI_INCOMPATIBLE_STRUCT_VERSION
+  GuardedBuffer inline_packet(8+kVbiosInlineCapacity);const uint32_t header[2]={kVbiosInlineVersion,kVbiosInlineCapacity};std::memcpy(inline_packet.data(),header,sizeof(header));
+  const int inline_status=getter(before.handle,inline_packet.data());uint32_t answer[2];std::memcpy(answer,inline_packet.data(),sizeof(answer));
+  if(!inline_packet.guards_intact()){out.error=failure(RmErrorKind::malformed,"VBIOS getter exceeded its guarded packet");return out;}
+  if(!unchanged())return out;
+  if(inline_status!=0){out.error=failure(RmErrorKind::transient,"VBIOS getter returned NVAPI status "+std::to_string(inline_status));return out;}
+  if(answer[0]!=kVbiosInlineVersion||answer[1]<32||answer[1]>kVbiosInlineCapacity){out.error=failure(RmErrorKind::malformed,"VBIOS getter changed the packet version or bounded image length");return out;}
+  out.image.assign(inline_packet.data()+8,inline_packet.data()+8+answer[1]);return out;
+ }
+ if(!unchanged())return out;
  if(returned.version!=request.version||returned.buffer!=request.buffer||returned.size<32||returned.size>kVbiosImageCapacity){out.error=failure(RmErrorKind::malformed,"VBIOS getter changed descriptor version, buffer pointer or bounded image length");return out;}
  if(status!=0){out.error=failure(RmErrorKind::transient,"VBIOS getter returned NVAPI status "+std::to_string(status));return out;}
  out.image.assign(image.data(),image.data()+returned.size);return out;

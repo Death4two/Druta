@@ -198,14 +198,22 @@ On 472.12 the NVML setter works on Turing but does not fill the NVAPI lock table
 reads the lock with RM `0x20802077`, which returns two 328-byte records with minimum
 (`0x4C`) and maximum (`0x4B`) in kHz. This also shows a lock set by another process.
 
-NVML refuses frequency locks on Pascal, Maxwell and Kepler. `nvidia-smi -lgc` then prints
+NVML refuses frequency locks on Pascal and older. `nvidia-smi -lgc` then prints
 a warning but still exits with code 0.
 
-### P0 hold on Kepler and Maxwell
+### P0 hold on Maxwell and older
 
 `NvAPI_GPU_SetForcePstate` (`0x025BFB10`) with `(0, 2)` holds P0 and `(16, 2)` releases it.
 The hold lowers the core clock under load: 540 instead of 1072 MHz on the GTX 745, 705
 instead of 1201 MHz on the GTX 690. Application clocks are accepted but do not hold P0.
+Driver 342.01 has the same call for Fermi and Tesla; there it has not run on a card.
+
+### Tesla and Fermi
+
+The last drivers are 342.01 for Tesla and 391.35 for Fermi. Druta's support for both was built from those
+two drivers and from BIOS files; no card has run it. By the drivers' code, clocks, memory type, P-state,
+temperature, fan and core voltage are read, and core and memory offsets go through Pstates20 where the
+driver marks them as editable. NVML has no frequency lock there, and there is no V/F curve.
 
 ### Private controls on Kepler and Maxwell
 

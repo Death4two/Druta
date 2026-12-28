@@ -28,7 +28,7 @@ bool I2cVerifyHold::prepare(std::string& reason,bool require_stable_clocks,bool 
     if(require_loaded_voltage && (!loaded_voltage_mv || !std::isfinite(*loaded_voltage_mv) || *loaded_voltage_mv<=0)) { reason="A completed settled GPU workload and its observed voltage are required before verification"; return false; }
     if(!bound() || !api_.architecture || !api_.telemetry || !api_.sleep) { reason="Verification hold interfaces unavailable"; return false; }
     uint32_t arch=0; if(api_.architecture(gpu_,&arch)!=DC_OK || !arch || !bound()) { reason="GPU architecture unavailable; retry verification"; return false; }
-    if(arch==2) {
+    if(DC_ARCH_BEFORE_MAXWELL(arch)) {
         int32_t supported=0, existing=0;
         if(!api_.legacy_supported || !api_.legacy_owned || !api_.legacy_request || !api_.legacy_release ||
            api_.legacy_supported(gpu_,&supported)!=DC_OK || !supported || api_.legacy_owned(gpu_,&existing)!=DC_OK) {

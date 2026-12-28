@@ -2727,7 +2727,7 @@ void front_pascal_clock_panel(ViewState& state, float panel_width) {
 
 const char* advanced_clock_title(const SessionSnapshot& snapshot) {
     const auto arch = snapshot.data.clock_architecture;
-    return arch && *arch < 4 ? tr("Firmware clock targets") : tr("Pascal clock ceilings and ratios");
+    return arch && DC_ARCH_BEFORE_PASCAL(*arch) ? tr("Firmware clock targets") : tr("Pascal clock ceilings and ratios");
 }
 
 // The steps Max it runs on this card, then each one that it leaves out and why.

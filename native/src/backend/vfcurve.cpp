@@ -18,7 +18,6 @@ using HandlePtrFn = int(DRUTA_CDECL*)(void*, void*);
 constexpr std::uint32_t VfpCurveGet = 0x21537AD4;
 constexpr std::uint32_t BoostTableGet = 0x23F1B133;
 constexpr std::uint32_t BoostTableSet = 0x0733E009;
-constexpr std::uint32_t kArchKepler = 2;
 constexpr std::uint32_t kArchPascal = 4;
 constexpr std::uint32_t kArchTuring = 6;
 
@@ -66,15 +65,14 @@ bool matches_request(const Packet& reply, std::uint32_t n) {
 
 bool VfCurve::vf_curve_applicable() {
     auto arch = telemetry_.arch();
-    return !(arch && *arch == kArchKepler);
+    return !(arch && DC_ARCH_BEFORE_MAXWELL(*arch));
 }
 
 bool VfCurve::vf_curve_offered() {
     // Maxwell exports the interfaces for the newer cards in the PC but has no curve of its own.
-    constexpr std::uint32_t kArchMaxwell = 3;
     const auto arch = telemetry_.arch();
     Nvapi& a = gpu_.nvapi;
-    return !(arch && *arch <= kArchMaxwell) && a.ok && a.interface(VfpCurveGet) && a.interface(BoostTableGet);
+    return !(arch && DC_ARCH_BEFORE_PASCAL(*arch)) && a.ok && a.interface(VfpCurveGet) && a.interface(BoostTableGet);
 }
 
 std::string VfCurve::curve_error(const VfpCurve& cv, std::uint32_t n) {

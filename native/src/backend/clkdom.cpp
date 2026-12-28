@@ -24,7 +24,7 @@ constexpr std::int32_t kCompactClockOffsetMode = 9;
 constexpr bool compact_offset_supported(std::int64_t control) {
     return control == 1 || control == 3 || control == 5 || control == 9;
 }
-constexpr std::uint32_t kArchKepler = 2, kArchPascal = 4, kArchTuring = 6, kArchAmpere = 7, kArchAda = 8,
+constexpr std::uint32_t kArchPascal = 4, kArchTuring = 6, kArchAmpere = 7, kArchAda = 8,
                         kArchBlackwell = 10;
 constexpr double kInt32Min = -2147483648.0, kInt32Limit = 2147483648.0;
 constexpr double kRetryDelays[] = {1.0, 3.0};  // _CLKDOM_RETRY_DELAYS
@@ -457,7 +457,7 @@ std::map<std::uint32_t, std::uint32_t> ClkDom::pairing(const std::vector<PrivDom
     // called GPC: at deep idle several domains correlate with the core clock
     // equally well, and populated-or-not does not move with the operating point.
     auto arch = telemetry_.arch();
-    if (arch && *arch == kArchKepler) return {};
+    if (arch && DC_ARCH_BEFORE_MAXWELL(*arch)) return {};
     if (arch && *arch == kArchAmpere) { pair_ = kPairAmpere; return *pair_; }
     if (arch && *arch == kArchAda) { pair_ = kPairAda; return *pair_; }
     if (pair_ && !pair_->empty()) return *pair_;

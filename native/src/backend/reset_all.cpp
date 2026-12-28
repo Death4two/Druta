@@ -15,7 +15,6 @@
 namespace druta::backend {
 namespace {
 
-constexpr std::uint32_t kArchKepler = 2;  // GPU.ARCH_KEPLER (NVML's enum)
 // The NVAPI interfaces reset_all checks for presence before the voltage-boost and curve steps
 // (Python: self.nvapi.VoltCtrlGet / VoltCtrlSet / BoostTableSet). The same ids voltage.cpp and
 // vfcurve.cpp bind; they live in those files' anonymous namespaces, so they are repeated here.
@@ -100,7 +99,7 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
         fail("XBAR ratio", "XBAR ratio was not reset: " + why);
     }
 
-    // The clocks this session set to a frequency (Kepler and Maxwell).
+    // The clocks this session set to a frequency (Maxwell and older).
     if (const Outcome clocks = p.direct_clocks.release_all(); !clocks.message.empty()) add("directly set clocks", clocks);
 
     // The rail limits: exact first-read values of this session, never claimed as factory stock.
@@ -211,7 +210,7 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
     if (nvapi.ok && nvapi.interface(kVoltCtrlGet) && nvapi.interface(kVoltCtrlSet))
         add("voltage boost", set_voltage_boost(p.gpu, 0));
     const std::optional<std::uint32_t> arch = p.telemetry.arch();
-    const bool curve_applicable = !(arch && *arch == kArchKepler);  // vf_curve_applicable
+    const bool curve_applicable = !(arch && DC_ARCH_BEFORE_MAXWELL(*arch));  // vf_curve_applicable
     if (curve_applicable && nvapi.ok && nvapi.interface(kBoostTableSet)) add("vf curve", p.curve().reset_vf_curve());
     return out;
 }

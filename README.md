@@ -1,6 +1,6 @@
 # Druta
 
-A monitor and tuner for NVIDIA cards from Kepler to Blackwell,
+A monitor and tuner for NVIDIA cards from Tesla (GeForce 8) to Blackwell,
 driven through NVAPI/NVML private interfaces. Available controls depend on the
 generation and the current adapter's runtime capabilities. It edits supported V/F curves
 with planners built around how the boost arbiter actually behaves, and reads and
@@ -32,8 +32,9 @@ voltage/frequency curve beside the tuning controls.
 
 ## System requirements
 
-- An NVIDIA card from Kepler (GTX 600) to Blackwell (RTX 50), with NVIDIA's driver
-  installed.
+- An NVIDIA card from Tesla (GeForce 8) to Blackwell (RTX 50), with NVIDIA's driver
+  installed. Tesla (GeForce 8 to 300) and Fermi (GTX 400 and 500) support was built from the
+  drivers and BIOS files and has not run on a card yet.
 - 64-bit Windows. Druta is tested on Windows 10 and 11. The build also targets Windows 7
   SP1, Vista SP2 and XP Professional x64 SP2; for those only its imports are checked.
 - Administrator rights to change anything. Monitoring works without them.

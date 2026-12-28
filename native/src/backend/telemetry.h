@@ -19,6 +19,7 @@
 
 #include "backend/gpu.h"
 #include "backend/structs.h"
+#include "drutacore/drutacore.h"
 
 namespace druta::backend {
 
@@ -159,7 +160,8 @@ public:
     std::optional<OffsetRange> offset_range(std::uint32_t ctype);
     std::optional<std::int32_t> read_voltage_boost();
     // nvbackend.GPU.read_vcore_mv: the NVVDD rail as ONE VoltRailsStatus call (version 1), in mV.
-    // nullopt when NVAPI is down, the interface is absent, the status is nonzero or the value is 0.
+    // A driver without that reader, or one that answers "not supported" (-104), is asked through
+    // GetVoltageDomainsStatus instead. nullopt when neither gives a value.
     std::optional<double> read_vcore_mv();
     std::optional<std::uint32_t> read_power_limit_nvml();
     std::optional<PowerBounds> query_power_bounds_nvml(bool& transient);

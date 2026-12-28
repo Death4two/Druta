@@ -4,6 +4,7 @@
 // there from Vix Editor, Copyright (C) 2026 panchovix, GPL-3.0-or-later).
 #include "pascal_clock_table.h"
 #include "vbios_voltage_graph.h"
+#include <drutacore/drutacore.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -263,6 +264,22 @@ constexpr std::array<PascalClockDomain, 9> legacy_clocks{
     PascalClockDomain::sys, PascalClockDomain::hub, PascalClockDomain::video, PascalClockDomain::pwr,
     PascalClockDomain::display};
 
+// The columns of a version 0x40 performance table. Byte 7 of its header names one of four lists, and the
+// word after it has a bit for each column in use: nvlddmkm.sys 342.01, table at 0x76FC70, read at 0x43EED4.
+using ClockColumns = std::vector<std::optional<PascalClockDomain>>;
+constexpr unsigned kepler_columns = 3;
+ClockColumns clock_columns(unsigned list) {
+    using D = PascalClockDomain;
+    switch (list) {
+        // The last three are the core and shader clocks a second time, for the way between two states.
+        case 0: return {D::core, D::shader, D::memory, D::video, D::display, D::host, {}, {}, {}};
+        case 1: return {D::sys, D::hub, D::leg, D::gpc, D::l2, D::memory, D::video, D::display, D::host, {}, D::pwr, D::xbar};
+        case 2: return {D::core, D::shader, D::gpu_cache, D::video, D::display, D::host, {}};
+        case kepler_columns: return {legacy_clocks.begin(), legacy_clocks.end()};
+        default: return {};
+    }
+}
+
 // Boost limits, and the share of the graphics clock that XBAR, L2 and SYS run at while boosting.
 // Entry: clock index in bits 0-4 (16 disables it), state in bits 5-9 (16 means every state), minimum,
 // maximum. Each dependent clock follows as index, percent, minimum, maximum.
@@ -313,6 +330,7 @@ std::vector<LocatedField> legacy_boost(const Directory& dir, Span perf, const st
 }
 
 // The top of the memory frequency band this BIOS has settings for, or nothing.
+// A version 1 BIT P holds the timing table at +4 instead, which also has version 0x10.
 std::optional<int> legacy_memory_top(const Directory& dir, int highest) {
     const auto pointer = dir.pointer('P', 4, true);
     if (!pointer) return {};
@@ -320,7 +338,7 @@ std::optional<int> legacy_memory_top(const Directory& dir, int highest) {
     const size_t at = *pointer;
     dir.own({at, 6}, true);
     const unsigned header = b[at + 1], entry = b[at + 2], sub = b[at + 3], subs = b[at + 4], count = b[at + 5];
-    if (b[at] != 0x11 || header < 6 || entry < 4 || !count) return {};
+    if ((b[at] != 0x11 && (b[at] != 0x10 || !dir.pointer('P', 4))) || header < 6 || entry < 4 || !count) return {};
     const unsigned stride = entry + sub * subs;
     dir.own({at, header + count * stride}, true);
     std::optional<int> top;
@@ -331,36 +349,84 @@ std::optional<int> legacy_memory_top(const Directory& dir, int highest) {
     return top;
 }
 
-// Nine-clock PERF 4.x layout from Druta's decode_kepler_clocks.py
-// (GK104 and GM107 captures). Both flag bits above each frequency stay as they are.
-void add_legacy_targets(Decoded& out, const Directory& dir, const PascalClockTable* original) {
+struct StateTable { Span extent; std::set<int> states; bool memory_band = true; };
+
+void add_state(StateTable& table, int level) {
+    require(level <= 15 && table.states.insert(15 - level).second, "Unexpected or duplicate legacy performance level");
+}
+
+// Tesla: one row of plain MHz words for each state, then the memory settings for each kind of memory chip,
+// so no separate band limits the memory clock. nvlddmkm.sys 342.01 reads 0x30 and 0x35 at 0x442124 and
+// 0x440E08, and 0x25 at 0x441F40 and 0x440BD0.
+StateTable tesla_states(Decoded& out, const Directory& dir, size_t at) {
+    using D = PascalClockDomain;
+    struct Word { D domain; unsigned offset; };
+    const auto& b = dir.bytes;
+    const bool early = b[at] == 0x25;
+    const std::vector<Word> words = early ? std::vector<Word>{{D::core, 6}, {D::shader, 10}, {D::memory, 12}} :
+        std::vector<Word>{{D::core, 8}, {D::shader, 10}, {D::memory, 12}, {D::vps, 14}, {D::video, 16}, {D::host, 18}, {D::display, 20}};
+    const unsigned header = b[at + 1], count = b[at + 2], row = b[at + 3], subs = b[at + 4], sub = b[at + 5];
+    require(header >= 11 && count && count <= 16 && row >= (early ? 18u : 29u), "Unrecognized Tesla performance clock layout");
+    const unsigned stride = row + subs * sub;
+    StateTable table{{at, header + count * stride}, {}, false};
+    dir.own(table.extent, true);
+    for (unsigned i = 0; i < count; ++i) {
+        const size_t start = at + header + i * stride;
+        if (b[start] == 0xff) continue;
+        add_state(table, b[start]);
+        for (const auto& [domain, offset] : words) {
+            const int mhz = int(le16(b, start + offset));
+            if (mhz && mhz < int(frequency_mask))
+                out.located.push_back({{domain, 15 - b[start], mhz, mhz, mhz}, start + offset});
+        }
+    }
+    return table;
+}
+
+// Nine-clock PERF 4.x layout from Druta's decode_kepler_clocks.py (GK104 and GM107 captures), and the other
+// column lists of the same version. Both flag bits above each frequency stay as they are.
+StateTable column_states(Decoded& out, const Directory& dir, size_t at, bool kepler) {
+    const auto& b = dir.bytes;
+    const unsigned header = b[at + 1], row = b[at + 2], entry = b[at + 3], domains = b[at + 4], count = b[at + 5];
+    unsigned list = kepler_columns, used = 0xffff;
+    if (header >= 11 && (!kepler || b[at + 7] == kepler_columns)) {
+        list = b[at + 7];
+        used = le16(b, at + 8);
+    }
+    const auto columns = clock_columns(list);
+    require(b[at] == 0x40 && row >= 1 && count && count <= 16 && (kepler ? header >= 6 && entry == 4 && domains == columns.size() :
+            header >= 14 && entry >= 2 && entry <= 4 && !columns.empty() && domains <= 16), "Unrecognized legacy performance clock layout");
+    const unsigned stride = row + domains * entry;
+    StateTable table{{at, header + count * stride}, {}};
+    dir.own(table.extent, true);
+    for (unsigned i = 0; i < count; ++i) {
+        const size_t start = at + header + i * stride;
+        if (b[start] == 0xff) continue;
+        add_state(table, b[start]);
+        for (unsigned column = 0; column < domains && column < columns.size(); ++column) {
+            if (!columns[column] || !(used & (1u << column))) continue;
+            const size_t offset = start + row + column * entry;
+            const int raw = int(le16(b, offset) & frequency_mask);
+            if (raw && raw != frequency_mask)
+                out.located.push_back({{*columns[column], 15 - b[start], raw, raw, raw}, offset});
+        }
+    }
+    return table;
+}
+
+void add_legacy_targets(Decoded& out, const Directory& dir, uint32_t architecture, const PascalClockTable* original) {
     const auto perf = dir.pointer('P', 0, true);
     require(perf.has_value(), "Missing performance table pointer");
     const auto& b = dir.bytes;
     const size_t at = *perf;
     dir.own({at, 6}, true);
-    const unsigned header = b[at + 1], row = b[at + 2], entry = b[at + 3], domains = b[at + 4], count = b[at + 5];
-    require(b[at] == 0x40 && header >= 6 && row >= 1 && entry == 4 && domains == legacy_clocks.size() && count && count <= 16,
-            "Unrecognized legacy performance clock layout");
-    const unsigned stride = row + domains * entry;
-    const Span extent{at, header + count * stride};
-    dir.own(extent, true);
-    std::set<int> states;
-    for (unsigned i = 0; i < count; ++i) {
-        const size_t start = at + header + i * stride;
-        const int level = b[start];
-        if (level == 0xff) continue;
-        require(level <= 15 && states.insert(15 - level).second, "Unexpected or duplicate legacy performance level");
-        for (unsigned column = 0; column < legacy_clocks.size(); ++column) {
-            const size_t offset = start + row + column * entry;
-            const int raw = int(le16(b, offset) & frequency_mask);
-            if (raw && raw != frequency_mask)
-                out.located.push_back({{legacy_clocks[column], 15 - level, raw, raw, raw}, offset});
-        }
-    }
+    const bool kepler = architecture == DC_ARCH_KEPLER || architecture == DC_ARCH_MAXWELL;
+    dir.own({at, std::max<size_t>(b[at + 1], 6)}, true);
+    const bool words = architecture == DC_ARCH_TESLA && (b[at] == 0x25 || b[at] == 0x30 || b[at] == 0x35);
+    const auto table = words ? tesla_states(out, dir, at) : column_states(out, dir, at, kepler);
     // The boost table is separate: without one the state targets stay editable.
-    try {
-        const auto boost = legacy_boost(dir, extent, states);
+    if (kepler) try {
+        const auto boost = legacy_boost(dir, table.extent, table.states);
         out.located.insert(out.located.end(), boost.begin(), boost.end());
     } catch (const std::exception&) {}
     out.table.state_targets = true;
@@ -399,7 +465,7 @@ void add_legacy_targets(Decoded& out, const Directory& dir, const PascalClockTab
             highest = std::max(highest, peer.current);
         }
         f.maximum = std::min(int(frequency_mask), highest * 2);
-        if (f.domain == PascalClockDomain::memory) {
+        if (f.domain == PascalClockDomain::memory && table.memory_band) {
             f.maximum = highest;
             try { f.maximum = legacy_memory_top(dir, highest).value_or(highest); }
             catch (const std::exception&) {}
@@ -431,7 +497,7 @@ Decoded decode(const Bytes& b, uint32_t architecture, const PascalClockTable* or
                 out.located.push_back({{bound.domain, -1, b[*bound.ratio], minimum_ratio, maximum_ratio},
                                        *bound.ratio});
         }
-    } else add_legacy_targets(out, dir, original);
+    } else add_legacy_targets(out, dir, architecture, original);
     require(!out.located.empty(), "No qualified firmware clock fields");
     for (const auto& l : out.located) out.table.fields.push_back(l.field);
     out.table.ok = true;
@@ -566,7 +632,7 @@ const char* pascal_clock_conflict(const std::vector<PascalClockField>& fields, c
 }
 
 bool clock_override_architecture(uint32_t architecture) {
-    return architecture == 2 || architecture == 3 || architecture == 4;
+    return architecture == DC_ARCH_PASCAL || DC_ARCH_BEFORE_PASCAL(architecture);
 }
 
 const std::vector<PascalTimingField>& pascal_timing_fields() {

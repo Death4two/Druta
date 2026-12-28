@@ -6,6 +6,8 @@
 #include <vector>
 namespace druta::backend {
 inline constexpr uint32_t kVbiosImageExport=0xFC13EE11u,kVbiosImageVersion=0x20010u,kVbiosImageCapacity=0xFA000u;
+// The older form, and the only one in 342.01: the image follows its length in the same packet.
+inline constexpr uint32_t kVbiosInlineVersion=0x10008u,kVbiosInlineCapacity=0x10000u;
 struct VbiosImageResult {std::vector<uint8_t> image;RmError error;bool ok()const{return !image.empty();}};
 // Read architecture from the paired adapter, bracketed by fresh PCI identity.
 TargetResult bind_vbios_target(Gpu&);

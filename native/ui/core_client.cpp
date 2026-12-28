@@ -1374,7 +1374,7 @@ class Client final : public IBackend {
         capture = {}; capture.control = ControlId::count; capture.advanced_entry = true; capture.advanced = which;
         capture.value = static_cast<int32_t>(ratio.ratio); capture.ratio_initial = static_cast<int32_t>(ratio.initial); return true;
     }
-    // Kepler and Maxwell: one clock set to a frequency. The driver may program it again at any time,
+    // Maxwell and older: one clock set to a frequency. The driver may program it again at any time,
     // so the row shows what is programmed now.
     static std::string direct_binding(const dc_direct_clock& clock) {
         return "direct:" + std::to_string(clock.slot) + ':' + std::to_string(clock.scale);
@@ -1416,7 +1416,7 @@ class Client final : public IBackend {
             state.low = std::min(low, *state.current); state.high = std::max(high, *state.current);
             state.writable = known && xoc && lockable; state.stock_writable = clock.requested && lockable;
             state.detail = std::string(clock.requested ? "Set by this session. " : "") + "Asks the driver for this frequency now. "
-                "Untested: no Kepler or Maxwell card has run it with Druta yet. A performance-state or boost change ends the request. "
+                "Untested: no Maxwell or older card has run it with Druta yet. A performance-state or boost change ends the request. "
                 "Too high or too low can crash the driver or blank the screen; restarting the PC clears it. "
                 "The slider range is a software editing range, not a hardware limit. Profiles do not save it." +
                 (known && xoc ? "" : " Requires XOC session mode.");
@@ -2157,7 +2157,7 @@ class Client final : public IBackend {
         // route writes only the offset, even if a table getter answers.
         // https://www.nvidia.com/en-us/geforce/news/geforce-gtx-1080-gaming-perfected/
         // Unknown architecture still requires a complete curve capture.
-        return clock_architecture_ && *clock_architecture_ >= 1 && *clock_architecture_ <= 3;
+        return clock_architecture_ && DC_ARCH_BEFORE_PASCAL(*clock_architecture_);
     }
     static bool same_curve_layout(const dc_vf_layout& a, const dc_vf_layout& b) {
         if (!a.n_entries || a.n_entries != b.n_entries || a.gpu_count != b.gpu_count || a.other_count != b.other_count || a.freq_div != b.freq_div) return false;
@@ -2548,7 +2548,7 @@ class Client final : public IBackend {
                     if(retry(api_.scale,gpu_,&scale)==DC_OK&&scale.scale&&std::memchr(scale.unit,0,sizeof(scale.unit))){doc["mem_off_scale"]=scale.scale;doc["mem_off_true_mhz"]=double(value.current)/scale.scale;}else missing("Memory offset scale NOT captured");
                 }else doc["core_off_mhz"]=value.current;}
                 else if((has_caps&&(memory?caps->mem_off_range.present:caps->core_off_range.present))||status==DC_E_FAILED)missing(memory?"Memory offset NOT captured":"Core offset NOT captured");}
-            uint32_t architecture=0;const bool known_arch=retry(api_.frequency.architecture,gpu_,&architecture)==DC_OK;const bool vf_applicable=!known_arch||architecture!=2;doc["vf_applicable"]=vf_applicable;
+            uint32_t architecture=0;const bool known_arch=retry(api_.frequency.architecture,gpu_,&architecture)==DC_OK;const bool vf_applicable=!known_arch||!DC_ARCH_BEFORE_MAXWELL(architecture);doc["vf_applicable"]=vf_applicable;
             if(vf_applicable){auto curve=std::make_unique<dc_vf_delta_snapshot>();std::vector<dc_vf_point> points;std::string why;if(curve_table(*curve,points,why)){ProfileJson deltas=ProfileJson::object();for(uint32_t i=0;i<curve->count;++i)deltas[std::to_string(curve->deltas[i].idx)]=curve->deltas[i].delta_khz;doc["vf_deltas"]=std::move(deltas);}else missing("V/F delta table NOT captured ("+why+")");}
             dc_cl_statics statics{};statics.size=sizeof(statics);if(has_caps){if(caps->present&DC_C_PL_MIN){statics.pl_min_state=DC_CL_STATIC_VALUE;statics.pl_min_mw=caps->pl_min_mw;}if(caps->present&DC_C_PL_MAX){statics.pl_max_state=DC_CL_STATIC_VALUE;statics.pl_max_mw=caps->pl_max_mw;}if(caps->present&DC_C_PL_DEF){statics.pl_def_state=DC_CL_STATIC_VALUE;statics.pl_def_mw=caps->pl_def_mw;}}
             if(api_.power){int32_t has=0;uint32_t board=0;dc_error error{};error.size=sizeof(error);if(retry(api_.power,gpu_,&statics,&has,&board,&error)==DC_OK&&has&&board&&board!=UINT32_MAX)doc["power_limit_mw"]=board;else if(has_caps&&(caps->present&(DC_C_PL_MIN|DC_C_PL_MAX))==(DC_C_PL_MIN|DC_C_PL_MAX))missing("Configured power limit NOT captured");}
@@ -4252,7 +4252,7 @@ public:
                 c.current = r.current / div; c.low = r.low / div; c.high = r.high / div; c.stock = 0;
                 c.unit = mem ? scale.unit : "MHz"; c.step = mem ? std::optional<double>(step / div) : std::nullopt;
                 c.writable = api_.set_offset && (mem || (api_.clock_step &&
-                    ((clock_architecture_ && *clock_architecture_ >= 1 && *clock_architecture_ <= 3) ||
+                    ((clock_architecture_ && DC_ARCH_BEFORE_PASCAL(*clock_architecture_)) ||
                      (api_.snapshot && api_.apply_deltas && api_.curve && api_.curve_layout))));
                 c.stock_writable = c.writable; c.detail.clear();
             } else failure(c, !api_.range || (mem && (!api_.scale || !api_.step)), "Fresh offset range or scale unavailable");

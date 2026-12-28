@@ -41,6 +41,6 @@ int main() {
     p0=false; p0_after_set=false; I2cVerifyHold no_p0(api(),gpu); count=sets;
     assert(!no_p0.prepare(reason) && no_p0.owned() && sets==count+1);
     assert(no_p0.release(reason) && mode==0 && uv==12345); p0=true;
-    arch=2; I2cVerifyHold old(api(),gpu); assert(old.prepare(reason,false) && old.owned() && legacy); assert(old.release(reason) && !legacy);
+    for(const uint32_t before : {DC_ARCH_TESLA,DC_ARCH_FERMI,DC_ARCH_KEPLER}) { arch=before; I2cVerifyHold old(api(),gpu); assert(old.prepare(reason,false) && old.owned() && legacy); assert(old.release(reason) && !legacy); }
     legacy=true; I2cVerifyHold reused(api(),gpu); assert(reused.prepare(reason) && !reused.owned()); assert(reused.release(reason) && legacy);
 }

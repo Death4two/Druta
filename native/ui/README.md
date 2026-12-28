@@ -1,6 +1,6 @@
 # Druta user guide
 
-Druta monitors and tunes NVIDIA cards from Kepler to Blackwell. It comes with **absolutely
+Druta monitors and tunes NVIDIA cards from Tesla (GeForce 8) to Blackwell. It comes with **absolutely
 no warranty**: wrong voltages, and above all wrong writes to a voltage controller over I2C,
 can destroy a card. Read
 [Safety First](https://github.com/Thermetery-Technology-Co-Limited/Druta#safety-first-what-can-go-wrong)

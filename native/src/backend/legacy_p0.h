@@ -8,7 +8,7 @@
 // One NVAPI call, ForcePstate (0x025BFB10, (handle, pstate index, fallback flag)): (0, 2) asks for P0,
 // (16, 2) returns the card to automatic performance states. Support is decided at run time from the
 // API (NVAPI live, the interface present, the NVAPI/NVML pairing intact) and the architecture
-// generation (Kepler or Maxwell); no device, subsystem, VBIOS or driver identity is consulted, and
+// generation (Maxwell or older); no device, subsystem, VBIOS or driver identity is consulted, and
 // nvbackend's LEGACY_P0_PROFILES table of measured boards is deliberately not ported. A hold is
 // accepted only once telemetry shows P0 with the top memory band for three consecutive samples.
 //
@@ -43,7 +43,7 @@ class LegacyP0 {
 public:
     LegacyP0(Gpu& gpu, Telemetry& telemetry) : gpu_(gpu), telemetry_(telemetry) {}
 
-    // legacy_p0_supported: Kepler and Maxwell probe P0 at run time, independent of board identity.
+    // legacy_p0_supported: Maxwell and older probe P0 at run time, independent of board identity.
     bool supported();
     // legacy_p0_owned: this session's ownership, not a claim to read another tuner's force state.
     bool owned() const { return owned_; }
@@ -51,8 +51,8 @@ public:
     Outcome hold();
     // release_legacy_p0: return an owned request to automatic performance states.
     Outcome release();
-    // The request half of verification_legacy_p0. Not Kepler, or not supported(): no call, not ok,
-    // "Kepler P0 request is unavailable; verification cannot write" (Python's refusal, which its
+    // The request half of verification_legacy_p0. Not Kepler or older, or not supported(): no call, not ok,
+    // "Legacy P0 request is unavailable; verification cannot write" (Python's refusal, which its
     // caller raises before the request). When not owned: owned = true, then ForcePstate(gpu, 0, 2);
     // acquired reports that this call took ownership. A nonzero status leaves ownership set, as Python leaves _legacy_p0_owned set
     // and raises, so the caller's release still runs. Already owned: no call, acquired false, ok
@@ -66,8 +66,5 @@ private:
     Telemetry& telemetry_;
     bool owned_ = false;  // GPU._legacy_p0_owned
 };
-
-inline constexpr std::uint32_t kArchKeplerP0 = 2;   // GPU.ARCH_KEPLER
-inline constexpr std::uint32_t kArchMaxwellP0 = 3;  // GPU.ARCH_MAXWELL
 
 }  // namespace druta::backend

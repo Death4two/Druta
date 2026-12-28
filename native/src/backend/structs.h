@@ -59,6 +59,14 @@ struct VoltStatus {
 };
 static_assert(sizeof(VoltStatus) == 76);
 
+struct VoltDomainsStatus {  // NvAPI_GPU_GetVoltageDomainsStatus; domain 0 is the core
+    std::uint32_t version, flags, count;
+    struct {
+        std::uint32_t domain, value_uV;
+    } entries[16];
+};
+static_assert(sizeof(VoltDomainsStatus) == 140);
+
 struct PwrTopoEntry {
     std::uint32_t domain, unk1, power_pcm, unk2;
 };

@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <utility>
 
+#include "drutacore/drutacore.h"
+
 namespace druta::backend {
 namespace {
 
@@ -49,9 +51,18 @@ struct ScaledName {  // (name, scale), always LIKELY
 // GK104, GK110 and GM107 ROM and live-state correlations (experiments/ at e0531d7), completed from 391.35:
 // nvapi64.dll (0x180100390) gives every clock-domain bit its private slot, and nvlddmkm.sys enables the same
 // clocks on every Kepler and Maxwell chip. Slot 18 is HUB2, twice the HUB frequency. 8 and 9 are pixel clocks.
+// Fermi has the same slots plus LEG (19): 342.01 nvlddmkm.sys (0x297C0C) enables them, GF117 without L2.
 constexpr ScaledName kLegacyNames[] = {
     {5, "HOSTCLK", 1},  {6, "DISP", 1}, {8, "PCLK0", 1},     {9, "PCLK1", 1}, {16, "XBAR2CLK", 2}, {17, "SYS2CLK", 2},
-    {18, "HUB2CLK", 2}, {20, "PWR", 1}, {21, "MSD", 1},      {22, "UTILS", 1}, {25, "L2C2CLK", 2},
+    {18, "HUB2CLK", 2}, {19, "LEGCLK", 1}, {20, "PWR", 1}, {21, "MSD", 1},      {22, "UTILS", 1}, {25, "L2C2CLK", 2},
+};
+
+// Tesla: the slot names are NVIDIA's own, from the table in nvml.dll 342.01 (0x180094018). Which chip has which
+// clock comes from nvlddmkm.sys 342.01: CORE, SHADER, MEM and HOST everywhere, VIDEO and VPS (the two halves of
+// the video processor) or the GPU cache by chip. Core and shader have separate clocks here.
+constexpr ScaledName kTeslaNames[] = {
+    {0, "CORE", 1},   {4, "MEM", 1},    {5, "HOSTCLK", 1}, {6, "DISP", 1}, {7, "SHADER", 1},
+    {8, "PCLK0", 1},  {9, "PCLK1", 1},  {12, "VIDEO", 1},  {13, "VPS", 1}, {14, "GPUCACHE", 1},
 };
 
 struct GradedName {  // the (name, grade) tables
@@ -154,11 +165,13 @@ void classify_domain_names(std::vector<PrivDomainRow>& rows, std::optional<std::
         return std::any_of(populated.begin(), populated.end(), [&](const PrivDomainRow* r) { return r->domain == dom; });
     };
 
-    const bool legacy = is_one_of(architecture, {2, 3, 4});
+    const bool tesla = is_one_of(architecture, {DC_ARCH_TESLA});
+    const bool before_kepler = tesla || is_one_of(architecture, {DC_ARCH_FERMI});
+    const bool legacy = is_one_of(architecture, {1, 2, 3, 4});
     const bool modern = is_one_of(architecture, {6, 7, 8}) || blackwell || is_one_of(architecture, {10});
     std::optional<std::uint32_t> gpc_dom, mem_dom;
     std::uint32_t gpc_scale = 1;
-    if (legacy || modern) {
+    if (legacy || modern || tesla) {
         // Known families: their established primary slots, never a frequency match
         // (Kepler's idle MEM and graphics clocks both read 324 MHz).
         const std::uint32_t slot = legacy ? 15 : 0;
@@ -195,6 +208,12 @@ void classify_domain_names(std::vector<PrivDomainRow>& rows, std::optional<std::
             return !r.prog_khz && !r.meas_khz && !lookup(kBlackwellNames, r.domain);
         }), rows.end());
 
+    // Tesla and Fermi share almost none of those rows, and which clocks exist differs by chip.
+    if (before_kepler)
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const PrivDomainRow& r) {
+            return !r.prog_khz && !r.meas_khz;
+        }), rows.end());
+
     for (PrivDomainRow& r : rows) {
         const std::uint32_t dom = r.domain;
         r.scale = 1;
@@ -206,14 +225,18 @@ void classify_domain_names(std::vector<PrivDomainRow>& rows, std::optional<std::
         const ScaledName* scaled = nullptr;
         const GradedName* graded = nullptr;
         const DomainId* id = nullptr;
-        if (gpc_dom == dom) {
+        if (tesla && r.kind == kKindFreq && (scaled = lookup(kTeslaNames, dom))) {
+            r.name = scaled->name;
+            r.scale = scaled->scale;
+            r.grade = kGradeLikely;
+        } else if (gpc_dom == dom) {
             r.name = gpc_scale == 2 ? "GPC2CLK" : "GPC";
             r.grade = kGradeConfirmed;
             r.scale = gpc_scale;
         } else if (mem_dom == dom) {
             r.name = "MEM";
             r.grade = kGradeConfirmed;
-        } else if (!unknown && (arch == 2 || arch == 3) && (scaled = lookup(kLegacyNames, dom))) {
+        } else if (!unknown && (arch >= 1 && arch <= 3) && (scaled = lookup(kLegacyNames, dom))) {
             r.name = scaled->name;
             r.scale = scaled->scale;
             r.grade = kGradeLikely;

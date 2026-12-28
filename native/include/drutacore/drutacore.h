@@ -257,7 +257,18 @@ DC_API dc_status DC_CALL dc_gpu_status_line(const dc_gpu* gpu, char* buffer, siz
 
 /* ---- telemetry and static capabilities (nvbackend.GPU.read / _read_static) ------------------- */
 
-/* NVML architecture enum (1 Fermi .. 10 Blackwell), or DC_E_UNRECOGNIZED when neither library says. */
+/* NVML's architecture enum. NVML has no number for Tesla (GeForce 8 to 300, "0" in nvml.h of the time):
+ * DC_ARCH_TESLA is Druta's own, taken from NVAPI's architecture id. */
+#define DC_ARCH_FERMI 1u
+#define DC_ARCH_KEPLER 2u
+#define DC_ARCH_MAXWELL 3u
+#define DC_ARCH_PASCAL 4u
+#define DC_ARCH_TESLA 80u
+/* The generations before the V/F curve (Pascal), and those before GPU Boost 2.0 (Maxwell). */
+#define DC_ARCH_BEFORE_PASCAL(a) ((a) == DC_ARCH_TESLA || ((a) >= DC_ARCH_FERMI && (a) <= DC_ARCH_MAXWELL))
+#define DC_ARCH_BEFORE_MAXWELL(a) ((a) == DC_ARCH_TESLA || (a) == DC_ARCH_FERMI || (a) == DC_ARCH_KEPLER)
+
+/* The architecture (DC_ARCH_*, NVML's enum up to 10 Blackwell), or DC_E_UNRECOGNIZED when neither library says. */
 DC_API dc_status DC_CALL dc_gpu_architecture(dc_gpu* gpu, uint32_t* architecture);
 
 /* nvbackend.GPU.read_vcore_mv: the NVVDD rail as one NVAPI VoltRailsStatus call (version 1), for

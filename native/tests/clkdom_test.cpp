@@ -630,6 +630,29 @@ TEST(clkdom_kepler_and_maxwell_name_every_clock_the_driver_enables) {
     }
 }
 
+TEST(clkdom_tesla_and_fermi_name_their_clocks_and_hide_empty_slots) {
+    // The clocks of a GTX 480 at P0, and of a GTX 280.
+    const std::vector<Clock> fermi{{4, 1848000, 0, 0, 0}, {5, 277000, 0, 0, 0}, {15, 1401000, 0, 0, 0}, {16, 1401000, 0, 0, 0},
+                                   {18, 1401000, 0, 0, 0}, {19, 540000, 0, 0, 0}, {20, 203000, 0, 0, 0}, {25, 1472000, 0, 0, 0}};
+    auto found = names(payload(fermi), 700, 1848, DC_ARCH_FERMI);
+    CHECK_EQ(found[15], "GPC2CLK confirmed 2");
+    CHECK_EQ(found[4], "MEM confirmed 1");
+    CHECK_EQ(found[19], "LEGCLK likely 1");
+    CHECK_EQ(found[25], "L2C2CLK likely 2");
+    CHECK_EQ(found.size(), fermi.size());
+
+    const std::vector<Clock> tesla{{0, 602000, 0, 0, 0}, {4, 1107000, 0, 0, 0}, {5, 277000, 0, 0, 0}, {7, 1296000, 0, 0, 0},
+                                   {12, 450000, 0, 0, 0}, {13, 450000, 0, 0, 0}, {30, 99000, 0, 0, 0}};
+    found = names(payload(tesla), 602, 1107, DC_ARCH_TESLA);
+    CHECK_EQ(found[0], "CORE likely 1");
+    CHECK_EQ(found[7], "SHADER likely 1");
+    CHECK_EQ(found[4], "MEM likely 1");
+    CHECK_EQ(found[12], "VIDEO likely 1");
+    CHECK_EQ(found[13], "VPS likely 1");
+    CHECK_EQ(found[30], " unnamed 1");
+    CHECK_EQ(found.size(), tesla.size());
+}
+
 TEST(clkdom_clock_rows_carry_both_readings) {
     auto out = sized<dc_clock_domains>();
     const List words = payload(kTuring);

@@ -51,7 +51,7 @@ inline constexpr char kResetP0LockStep[] = "legacy P0 hold";
 //   clock-domain offsets: one failure, or one per domain      32  (control indices are < 32)
 //   core rail offset                                          1
 //   MSVDD requests: one per domain                            32  (written / seen / candidate < 32)
-//   XBAR ratio (Blackwell) or directly set clocks (Kepler and Maxwell)  1
+//   XBAR ratio (Blackwell) or directly set clocks (Maxwell and older)  1
 //   rail limits (the failure and the reset are exclusive)     1
 //   current limits failure + one per current row              33  (rows are policies < 32)
 //   power limit                                               1

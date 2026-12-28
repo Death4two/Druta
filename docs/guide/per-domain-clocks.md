@@ -8,8 +8,8 @@ four ways to change them. Which one you see depends on the card.
 | --- | --- | --- | --- |
 | [Live offsets](#live-offsets) | Where the driver has a per-domain control table | No | Until the driver restarts |
 | [XBAR ratio](#xbar-ratio) | RTX 50, where the driver lists the ratio | No | Until the driver restarts |
-| [Setting a clock directly](#set-a-clock-directly) | Kepler and Maxwell, where the driver has the call | No | Until the driver changes that clock |
-| [Firmware clock controls](#firmware-clock-controls) | Pascal; Kepler and Maxwell with a supported performance table | GPU only | Until the driver restarts |
+| [Setting a clock directly](#set-a-clock-directly) | Maxwell and older, where the driver has the call | No | Until the driver changes that clock |
+| [Firmware clock controls](#firmware-clock-controls) | Pascal; Maxwell and older with a supported performance table | GPU only | Until the driver restarts |
 
 ## Live offsets
 
@@ -70,9 +70,18 @@ request; whether XBAR follows is for you to see on the XBAR tile.
 
 On Kepler and Maxwell, the rows **HOST, HUB, PWR, DISP, L2, XBAR, SYS and VIDEO clock (set MHz)**
 ask the driver for a frequency at once, without a restart. A row appears when the card reports
-that clock. They need **XOC**.
+that clock. They need **XOC**. Older cards have other clocks:
 
-**This is untested: no Kepler or Maxwell card has run it with Druta yet.** The request ends when
+| Generation | Rows |
+| --- | --- |
+| Fermi (GTX 400 and 500) | GPC, MEM, HOST, HUB, LEG, PWR, DISP, L2, XBAR, SYS, VIDEO |
+| Tesla (GeForce 8 to 300) | CORE, SHADER, MEM, HOST, VIDEO, DISP, and by chip VPS or GPU CACHE |
+
+On Fermi the shader clock is always twice the GPC clock, so the GPC row sets both. On Tesla,
+core and shader are separate. VPS is the second half of the video processor; what LEG feeds is not
+known.
+
+**This is untested: no Maxwell or older card has run it with Druta yet.** The request ends when
 the driver sets the clock itself, for example when the performance state or the boost clock
 changes, so XBAR, SYS and L2 may go back at once. **Initial** and **Reset all** give the clock back
 what it had. Profiles do not save it. A bad value can blank the screen; restart the PC to clear it.
@@ -105,7 +114,16 @@ for memory to the end of the frequency band that the BIOS has settings for. Whil
 the limits and ratios should decide the clocks; the nominal targets should matter when it does not.
 Nobody has measured this on these cards with Druta yet.
 
-HOST and UTILS are not in these BIOS tables. HOST can be [set directly](#set-a-clock-directly).
+A clock that the table marks as unused has no slider either, such as VIDEO on the GTX 980.
+
+**Fermi and Tesla** have the nominal targets only, because these cards have no boost: the target of
+a state is the clock the card runs at in it. Fermi lists GPC (half the shader clock), XBAR, L2, SYS,
+HUB, LEG, VIDEO, PWR, DISP and memory. Tesla lists core, shader and memory, and the video, HOST and
+display clocks that your BIOS sets. On most Tesla cards nothing in the BIOS limits the memory
+clock, so its slider also goes to 200 %. This has been checked on the BIOS files of a GTX 280, a
+GTX 480 and a GTX 580, not on a card. GeForce 8 cards with an early BIOS table have no sliders here.
+
+HOST and UTILS are not in the Kepler and Maxwell tables. HOST can be [set directly](#set-a-clock-directly).
 UTILS can only be read.
 
 To change them:

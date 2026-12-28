@@ -23,7 +23,7 @@
  *   its in-range default; "clock lock" (the NVML lock release, the Pascal not-supported no-op
  *   allowed); "legacy P0 hold" when this session owns one; "v/f point lock" when the lock pair is
  *   present; "fan" (always); "voltage boost" when NVAPI is live and both voltage-control
- *   interfaces are present; "vf curve" when the curve applies (not Kepler) and the boost-table
+ *   interfaces are present; "vf curve" when the curve applies (not Kepler or older) and the boost-table
  *   setter is present. The interface checks are capability probes, never a driver-version, device,
  *   subsystem or VBIOS decision. Everything is session-only: nothing is persisted or re-applied
  *   after a GPU driver restart.

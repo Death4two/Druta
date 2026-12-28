@@ -2,11 +2,13 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Kepler and Maxwell: set one clock to a frequency through NvAPI_GPU_SetClocks (0x6F151055).
+// Maxwell and older: set one clock to a frequency through NvAPI_GPU_SetClocks (0x6F151055).
 // Read from 391.35, never run on such a card: nvapi64.dll (0x18017D620) takes the private clock
 // structure's first 32 {kHz, flags} pairs and sends each pair whose flags have bit 2, and
 // nvlddmkm.sys (RM control 0x20801003) programs it when the chip's programmable mask has the
 // clock. That mask is the same on every Kepler and Maxwell chip and leaves UTILS out.
+// 342.01 has the same call for Tesla and Fermi (nvapi64.dll 0x1800FBDD0). A clock that a chip
+// reports but cannot program, such as HOST on MCP89, is refused by the driver without a change.
 // The driver sets clocks itself on a performance-state or boost change, which ends a request.
 #pragma once
 

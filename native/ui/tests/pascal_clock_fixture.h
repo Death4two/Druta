@@ -154,6 +154,58 @@ inline std::vector<uint8_t> legacy_clock_fixture(uint32_t architecture) {
     return rom;
 }
 
+// Fermi and later Tesla cards: performance table 0x40 whose header names a column list and the columns in use.
+constexpr size_t column_perf_at = 0x300, column_header = 27, column_row = 20;
+inline std::vector<uint8_t> column_clock_fixture(unsigned list, unsigned used, const std::vector<unsigned>& p0,
+                                                 const std::vector<unsigned>& p8) {
+    auto rom = pascal_clock_fixture();
+    const auto put = [&](size_t at, std::initializer_list<unsigned> words) {
+        for (const unsigned word : words) {
+            rom[at++] = static_cast<uint8_t>(word);
+            rom[at++] = static_cast<uint8_t>(word >> 8);
+        }
+    };
+    put(148, {8, 0x600});  // BIT P: the performance table and the memory bands
+    put(0x600, {column_perf_at, 0, 0x6c0, 0});
+    put(0x6c0, {0x0610, 0x0004, 0x0200});
+    put(0x6c6, {0, 540, 541, 3000});
+    const size_t stride = column_row + p0.size() * 4;
+    std::fill(rom.begin() + column_perf_at, rom.begin() + column_perf_at + column_header + 3 * stride, uint8_t(0));
+    const uint8_t header[]{0x40, column_header, column_row, 4, uint8_t(p0.size()), 3, 0,
+                           uint8_t(list), uint8_t(used), uint8_t(used >> 8)};
+    std::copy(std::begin(header), std::end(header), rom.begin() + column_perf_at);
+    for (unsigned state = 0; state < 3; ++state) {
+        const size_t row = column_perf_at + column_header + state * stride;
+        rom[row] = state == 0 ? 7 : state == 1 ? 0xff : 15;
+        const auto& clocks = state == 0 ? p8 : p0;
+        for (size_t i = 0; i < clocks.size(); ++i) {
+            put(row + column_row + i * 4, {clocks[i] | (clocks[i] > 541 ? 0x4000u : 0u), 0x5aa5});
+        }
+    }
+    return rom;
+}
+
+// Tesla: performance table 0x35, one row of words for each state. The clocks are a GTX 280's.
+constexpr size_t tesla_perf_at = 0x300, tesla_header = 12, tesla_stride = 29 + 8 * 11;
+inline std::vector<uint8_t> tesla_clock_fixture() {
+    auto rom = pascal_clock_fixture();
+    std::fill(rom.begin() + 0xc8, rom.begin() + 0xd0, uint8_t(0));
+    rom[147] = 1;
+    std::fill(rom.begin() + tesla_perf_at, rom.begin() + tesla_perf_at + tesla_header + 3 * tesla_stride, uint8_t(0xa5));
+    const uint8_t header[]{0x35, tesla_header, 3, 29, 8, 11, 0xff, 0, 8, 0x18, 2, 0};
+    std::copy(std::begin(header), std::end(header), rom.begin() + tesla_perf_at);
+    const unsigned rows[3][8]{{7, 400, 800, 300, 450, 450, 0, 0}, {0xff}, {15, 602, 1296, 1107, 450, 450, 277, 0}};
+    for (size_t i = 0; i < 3; ++i) {
+        const size_t row = tesla_perf_at + tesla_header + i * tesla_stride;
+        rom[row] = static_cast<uint8_t>(rows[i][0]);
+        for (size_t word = 0; word < 7; ++word) {
+            rom[row + 8 + word * 2] = static_cast<uint8_t>(rows[i][word + 1]);
+            rom[row + 9 + word * 2] = static_cast<uint8_t>(rows[i][word + 1] >> 8);
+        }
+    }
+    return rom;
+}
+
 // The same image with a memory frequency map and a boost table, whose values are a GTX 980's:
 // P8, P0, the display limits for every state, and two disabled entries.
 constexpr size_t legacy_boost_at = 0x700, legacy_boost_stride = 6 + 4 * 6;

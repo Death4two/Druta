@@ -25,7 +25,22 @@ int DC_CALL architecture(void* handle,void* block) {
     if(drift_during_architecture) subsystem^=1;
     return 0;
 }
-int DC_CALL image(void* handle,void* block){++calls;auto* descriptor=static_cast<Descriptor*>(block);CHECK(handle==selected&&descriptor->version==0x20010&&descriptor->size==0xfa000&&descriptor->buffer!=0);
+// A driver with the older form only: the image follows its length in the packet.
+int inline_mode=0;
+int DC_CALL inline_image(void* handle,void* block){
+    auto* words=static_cast<uint32_t*>(block);
+    CHECK(handle==selected);
+    if(words[0]!=0x10008u)return -9;
+    ++calls;
+    auto* data=reinterpret_cast<uint8_t*>(words+2);
+    for(uint32_t i=0;i<length;++i)data[i]=static_cast<uint8_t>(i*17u+3u);
+    words[1]=length;
+    switch(inline_mode){case 1:words[0]=0;break;case 2:words[1]=0x10001;break;case 3:words[1]=31;break;case 4:data[0x10000]^=1;break;
+        case 5:return -17;case 6:subsystem^=1;break;default:break;}
+    return 0;
+}
+bool inline_only=false;
+int DC_CALL image(void* handle,void* block){if(inline_only)return inline_image(handle,block);++calls;auto* descriptor=static_cast<Descriptor*>(block);CHECK(handle==selected&&descriptor->version==0x20010&&descriptor->size==0xfa000&&descriptor->buffer!=0);
  auto* data=reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(descriptor->buffer));for(uint32_t i=0;i<std::min(length,DC_VBIOS_IMAGE_CAPACITY);++i)data[i]=static_cast<uint8_t>(i*17u+3u);descriptor->size=length;
  switch(mode){case 1:descriptor->version^=1;break;case 2:descriptor->buffer=0;break;case 3:descriptor->size=31;break;case 4:descriptor->size=DC_VBIOS_IMAGE_CAPACITY+1;break;
   case 5:static_cast<uint8_t*>(block)[-1]^=1;break;case 6:static_cast<uint8_t*>(block)[16]^=1;break;case 7:data[-1]^=1;break;case 8:data[DC_VBIOS_IMAGE_CAPACITY]^=1;break;
@@ -39,8 +54,8 @@ void* DC_CALL resolve(void*,const char* library,const char* name){if(std::strcmp
 dc_gpu* opened(const char* slot){dc_gpu* gpu=nullptr;CHECK(dc_gpu_open(slot,&gpu)==DC_OK&&gpu);return gpu;}
 
 void test_legacy_targets() {
-    for(const uint32_t expected : {2u,3u}) {
-        nv_architecture=expected==2 ? 0xe0 : 0x110;
+    for(const uint32_t expected : {DC_ARCH_TESLA,DC_ARCH_FERMI,2u,3u}) {
+        nv_architecture=expected==DC_ARCH_TESLA ? 0xa0 : expected==DC_ARCH_FERMI ? 0xc0 : expected==2 ? 0xe0 : 0x110;
         auto* gpu=opened("0000:02:03.0");
         dc_target target{};
         target.size=sizeof(target);
@@ -72,8 +87,30 @@ void test_legacy_targets() {
     }
     calls=0;
 }
+void test_inline_image() {
+    if constexpr(sizeof(void*)==8) {
+        inline_only=true;
+        auto* gpu=opened("0000:02:03.0");
+        dc_error error{};
+        error.size=sizeof(error);
+        std::vector<uint8_t> rom(DC_VBIOS_IMAGE_CAPACITY,0xcd);
+        uint32_t size=0;
+        CHECK(dc_gpu_vbios_image_get(gpu,rom.data(),DC_VBIOS_IMAGE_CAPACITY,&size,&error)==DC_OK&&size==length&&rom[0]==3&&
+              rom[length-1]==static_cast<uint8_t>((length-1)*17u+3u)&&rom[length]==0xcd&&calls==1);
+        for(inline_mode=1;inline_mode<=6;++inline_mode) {
+            const auto before=subsystem;
+            CHECK(dc_gpu_vbios_image_get(gpu,rom.data(),DC_VBIOS_IMAGE_CAPACITY,&size,&error)==DC_E_FAILED&&size==length&&
+                  error.kind==(inline_mode==5?DC_ERR_TRANSIENT:inline_mode==6?DC_ERR_IDENTITY:DC_ERR_MALFORMED));
+            subsystem=before;
+        }
+        inline_mode=0;
+        inline_only=false;
+        dc_gpu_close(gpu);
+    }
+    calls=0;
 }
-int main(){dc_set_export_resolver(resolve,nullptr);test_legacy_targets();auto* gpu=opened("0000:02:03.0");std::vector<uint8_t> bytes(DC_VBIOS_IMAGE_CAPACITY+8,0xcd);uint32_t size=0xaabbccdd;dc_error error{};error.size=sizeof(error);
+}
+int main(){dc_set_export_resolver(resolve,nullptr);test_legacy_targets();test_inline_image();auto* gpu=opened("0000:02:03.0");std::vector<uint8_t> bytes(DC_VBIOS_IMAGE_CAPACITY+8,0xcd);uint32_t size=0xaabbccdd;dc_error error{};error.size=sizeof(error);
  CHECK(dc_gpu_vbios_image_get(nullptr,bytes.data(),DC_VBIOS_IMAGE_CAPACITY,&size,&error)==DC_E_ARGUMENT&&calls==0);
  CHECK(dc_gpu_vbios_image_get(gpu,bytes.data(),31,&size,&error)==DC_E_BUFFER&&calls==0&&size==0xaabbccdd);
  error.size=0;CHECK(dc_gpu_vbios_image_get(gpu,bytes.data(),DC_VBIOS_IMAGE_CAPACITY,&size,&error)==DC_E_ARGUMENT&&calls==0);error.size=sizeof(error);

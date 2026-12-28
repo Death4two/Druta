@@ -5,10 +5,12 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <optional>
 
 #include "backend/clkdom_names.h"
 #include "backend/nvapi.h"
+#include "drutacore/clkdom.h"
 
 namespace druta::backend {
 namespace {
@@ -17,10 +19,24 @@ constexpr std::uint32_t kSetClocks = 0x6F151055, kSelected = 4;
 constexpr int kNow = 0;
 using SetClocksFn = int(DRUTA_CDECL*)(void*, int, void*);
 
-// Core and memory are left out: they have their own controls.
 struct Slot { std::uint32_t slot; const char* name; std::uint32_t scale; };
-constexpr Slot kSlots[] = {{5, "HOST", 1}, {18, "HUB", 2}, {20, "PWR", 1},   {6, "DISP", 1},
-                           {25, "L2", 2},  {16, "XBAR", 2}, {17, "SYS", 2}, {21, "VIDEO", 1}};
+// Core and memory are left out on Kepler and Maxwell: they have their own controls there.
+constexpr Slot kKeplerSlots[] = {{5, "HOST", 1}, {18, "HUB", 2}, {20, "PWR", 1},   {6, "DISP", 1},
+                                 {25, "L2", 2},  {16, "XBAR", 2}, {17, "SYS", 2}, {21, "VIDEO", 1}};
+// No boost clock moves these two generations inside a performance state, so core and memory are listed too.
+// Fermi's shader clock is GPC2 itself, so GPC sets core and shader together.
+constexpr Slot kFermiSlots[] = {{15, "GPC", 2},    {4, "MEM", 1},  {5, "HOST", 1}, {18, "HUB", 2},
+                                {19, "LEG", 1},    {20, "PWR", 1}, {6, "DISP", 1}, {25, "L2", 2},
+                                {16, "XBAR", 2},   {17, "SYS", 2}, {21, "VIDEO", 1}};
+constexpr Slot kTeslaSlots[] = {{0, "CORE", 1},   {7, "SHADER", 1}, {4, "MEM", 1},        {5, "HOST", 1},
+                                {12, "VIDEO", 1}, {13, "VPS", 1},   {14, "GPU CACHE", 1}, {6, "DISP", 1}};
+static_assert(std::size(kFermiSlots) <= DC_DIRECT_CLOCKS_MAX && std::size(kTeslaSlots) <= DC_DIRECT_CLOCKS_MAX);
+
+std::vector<Slot> slots(std::uint32_t arch) {
+    if (arch == DC_ARCH_TESLA) return {std::begin(kTeslaSlots), std::end(kTeslaSlots)};
+    if (arch == DC_ARCH_FERMI) return {std::begin(kFermiSlots), std::end(kFermiSlots)};
+    return {std::begin(kKeplerSlots), std::end(kKeplerSlots)};
+}
 
 std::string mhz(std::uint32_t khz, std::uint32_t scale) {
     char text[32];
@@ -34,7 +50,7 @@ std::uint32_t distance(std::uint32_t a, std::uint32_t b) { return a > b ? a - b 
 std::string DirectClocks::unavailable() {
     Nvapi& a = gpu_.nvapi;
     const auto arch = telemetry_.arch();
-    if (!arch || (*arch != 2 && *arch != 3)) return "setting a clock directly is known only on Kepler and Maxwell";
+    if (!arch || !DC_ARCH_BEFORE_PASCAL(*arch)) return "setting a clock directly is known only on Maxwell and older";
     if (!a.ok || !a.interface(kSetClocks)) return "the driver does not expose the clock setter";
     if (!gpu_.pairing_error.empty()) return gpu_.pairing_error;
     return {};
@@ -54,7 +70,7 @@ std::pair<std::vector<DirectClock>, std::string> DirectClocks::read() {
     const auto clocks = telemetry_.priv_clocks();
     if (!clocks) return {{}, "the driver did not report its clocks"};
     std::vector<DirectClock> rows;
-    for (const Slot& s : kSlots) {
+    for (const Slot& s : slots(telemetry_.arch().value_or(0))) {
         const std::uint32_t khz = clocks->w[kPrivABase + kPrivAStride * s.slot];
         auto request = requests_.find(s.slot);
         if (request != requests_.end() && request->second.stored != khz) {

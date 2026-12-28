@@ -98,13 +98,15 @@ PowerWeightReceipt captured_receipt(const PowerWeightCapture& c) {
  r.image=c.image;r.before=*c.registry;
  return r;
 }
-// Up to 16 performance states for each of nine clocks, their boost minimum, maximum and
+// Up to 16 performance states for each clock (Fermi has 11), the Kepler and Maxwell boost minimum, maximum and
 // ratio in each state and for all states, and the timing fields recognized in this build.
-size_t maximum_clock_edits() { return 16*9 + 17*9*3 + pascal_timing_fields().size(); }
+size_t maximum_clock_edits() { return 16*11 + 17*9*3 + pascal_timing_fields().size(); }
 constexpr std::pair<PascalClockDomain,const char*> clock_domain_names[]{
  {PascalClockDomain::gpc,"gpc"},{PascalClockDomain::xbar,"xbar"},{PascalClockDomain::sys,"sys"},
  {PascalClockDomain::l2,"l2"},{PascalClockDomain::memory,"memory"},{PascalClockDomain::hub,"hub"},
- {PascalClockDomain::video,"video"},{PascalClockDomain::pwr,"pwr"},{PascalClockDomain::display,"display"}};
+ {PascalClockDomain::video,"video"},{PascalClockDomain::pwr,"pwr"},{PascalClockDomain::display,"display"},
+ {PascalClockDomain::core,"core"},{PascalClockDomain::shader,"shader"},{PascalClockDomain::host,"host"},
+ {PascalClockDomain::leg,"leg"},{PascalClockDomain::vps,"vps"},{PascalClockDomain::gpu_cache,"gpu_cache"}};
 constexpr std::pair<PascalClockKind,const char*> clock_kind_names[]{
  {PascalClockKind::minimum,"minimum"},{PascalClockKind::maximum,"maximum"},{PascalClockKind::ratio,"ratio"}};
 const char* domain_name(PascalClockDomain domain) {

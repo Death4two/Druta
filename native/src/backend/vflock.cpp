@@ -18,7 +18,6 @@ namespace {
 using HandlePtrFn = int(DRUTA_CDECL*)(void*, void*);
 constexpr std::uint32_t BoostLock = 0xE440B867;  // the getter
 constexpr std::uint32_t VfLockSet = 0x39442CFB;  // the setter; ONE ClockLock for both
-constexpr std::uint32_t kArchKepler = 2;
 constexpr std::uint32_t kArchTuring = 6;
 
 // The entries the driver says are real: count, not the 32 the struct reserves.
@@ -48,9 +47,9 @@ std::string millivolts_2f(std::int64_t volt_uv) {  // Python: f"{volt_uv / 1000.
 }  // namespace
 
 bool VfLock::vf_curve_applicable() {
-    // Kepler uses ordinary clock offsets, not this V/F table.
+    // Kepler and older use ordinary clock offsets, not this V/F table.
     auto arch = telemetry_.arch();
-    return !(arch && *arch == kArchKepler);
+    return !(arch && DC_ARCH_BEFORE_MAXWELL(*arch));
 }
 
 bool VfLock::available() {

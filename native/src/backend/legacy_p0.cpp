@@ -25,8 +25,8 @@ int LegacyP0::force(std::uint32_t pstate, std::uint32_t flags) {
 bool LegacyP0::supported() {
     Nvapi& a = gpu_.nvapi;
     if (!(a.ok && a.interface(nvapi_id::ForcePstate) && gpu_.pairing_error.empty())) return false;
-    auto arch = telemetry_.arch();  // an absent architecture is not Kepler or Maxwell
-    return arch && (*arch == kArchKeplerP0 || *arch == kArchMaxwellP0);
+    auto arch = telemetry_.arch();  // an absent architecture is not one of them
+    return arch && DC_ARCH_BEFORE_PASCAL(*arch);
 }
 
 Outcome LegacyP0::hold() {
@@ -82,14 +82,14 @@ Outcome LegacyP0::request(bool& acquired) {
     acquired = false;
     // verification_legacy_p0's own refusal, repeated here so the entry never calls an absent export.
     auto arch = telemetry_.arch();
-    if (!(arch && *arch == kArchKeplerP0) || !supported())
-        return {false, "Kepler P0 request is unavailable; verification cannot write"};
+    if (!(arch && DC_ARCH_BEFORE_MAXWELL(*arch)) || !supported())
+        return {false, "Legacy P0 request is unavailable; verification cannot write"};
     if (owned()) return {true, ""};
     // A transport failure may follow an accepted write.
     acquired = true;
     owned_ = true;
     int status = force(0, 2);
-    if (status != 0) return {false, "Kepler P0 request failed (NVAPI status " + std::to_string(status) + ")"};
+    if (status != 0) return {false, "Legacy P0 request failed (NVAPI status " + std::to_string(status) + ")"};
     return {true, ""};
 }
 

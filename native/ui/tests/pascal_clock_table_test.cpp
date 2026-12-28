@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../pascal_clock_table.h"
 #include "pascal_clock_fixture.h"
+#include <drutacore/drutacore.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -217,6 +218,82 @@ void run_legacy_boost() {
         check(inspect_pascal_clocks(damaged, architecture).fields.size() == 18, "A boost pointer outside the image is ignored");
     }
 }
+// One edit changes one word of the image, its undo restores the image, and the ranges stay the original ones.
+bool round_trip(const std::vector<uint8_t>& rom, uint32_t architecture, Domain domain, size_t at) {
+    const auto table = inspect_pascal_clocks(rom, architecture);
+    const auto* field = find(table, domain, 0);
+    if (!field || field->current + 9 > field->maximum) return false;
+    const int value = field->current + 9;
+    auto expected = rom;
+    expected[at] = static_cast<uint8_t>(value);
+    expected[at + 1] = static_cast<uint8_t>((expected[at + 1] & 0xc0) | (value >> 8));
+    const auto plan = plan_pascal_clocks(rom, {{domain, 0, field->current, value}}, architecture);
+    return plan.ok && plan.image == expected &&
+        plan_pascal_clocks(plan.image, {{domain, 0, value, field->current}}, architecture, &table).image == rom;
+}
+
+void run_fermi_and_tesla() {
+    using namespace test;
+    // GTX 580: SYS2, HUB2, LEG, GPC2, L2, MEM, VIDEO, DISP, HOST, XCLK, PWR, XBAR2.
+    const auto fermi = column_clock_fixture(1, 0x0cff, {1544, 1544, 540, 1664, 1747, 2100, 540, 540, 333, 100, 231, 1747},
+                                            {810, 810, 405, 810, 810, 324, 405, 405, 333, 100, 231, 810});
+    auto table = inspect_pascal_clocks(fermi, DC_ARCH_FERMI);
+    const auto* gpc = find(table, Domain::gpc, 0);
+    const auto* memory = find(table, Domain::memory, 0);
+    check(table.ok && table.state_targets && table.fields.size() == 20 && gpc && gpc->current == 1664 && gpc->minimum == 810 &&
+          gpc->maximum == 3328 && find(table, Domain::leg, 0)->current == 540 && find(table, Domain::xbar, 8)->current == 810 &&
+          find(table, Domain::pwr, 0)->current == 231 && memory && memory->current == 2100 && memory->maximum == 3000,
+          "Fermi lists its ten clocks in each state, memory up to the end of its band");
+    check(!find(table, Domain::host, 0) && !find(inspect_pascal_clocks(column_clock_fixture(1, 0x04ff,
+          {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}, {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}), DC_ARCH_FERMI), Domain::xbar, 0),
+          "A column that the header marks as unused stays out");
+    constexpr size_t fermi_p0 = column_perf_at + column_header + 2 * (column_row + 12 * 4) + column_row;
+    check(round_trip(fermi, DC_ARCH_FERMI, Domain::gpc, fermi_p0 + 3 * 4) &&
+          round_trip(fermi, DC_ARCH_FERMI, Domain::xbar, fermi_p0 + 11 * 4), "A Fermi edit keeps the flags and restores exactly");
+    check(pascal_clock_doubled(Domain::gpc) && !pascal_clock_doubled(Domain::leg) && !pascal_clock_doubled(Domain::shader) &&
+          !pascal_clock_doubled(Domain::core), "Only the clocks that count twice are halved on screen");
+    auto damaged = fermi;
+    damaged[column_perf_at + 7] = 9;
+    check(!inspect_pascal_clocks(damaged, DC_ARCH_FERMI).ok, "An unknown column list is refused");
+
+    const auto tesla = tesla_clock_fixture();
+    table = inspect_pascal_clocks(tesla, DC_ARCH_TESLA);
+    const auto* shader = find(table, Domain::shader, 0);
+    memory = find(table, Domain::memory, 0);
+    check(table.ok && table.fields.size() == 5 + 6 && find(table, Domain::core, 0)->current == 602 && shader &&
+          shader->current == 1296 && shader->minimum == 800 && shader->maximum == 2592 && memory && memory->current == 1107 &&
+          memory->maximum == 2214 && find(table, Domain::vps, 0)->current == 450 && find(table, Domain::video, 8)->current == 450 &&
+          find(table, Domain::host, 0)->current == 277 && !find(table, Domain::display, 0),
+          "Tesla lists the clocks its BIOS sets, and leaves out the ones it leaves at zero");
+    constexpr size_t tesla_p0 = tesla_perf_at + tesla_header + 2 * tesla_stride;
+    check(round_trip(tesla, DC_ARCH_TESLA, Domain::core, tesla_p0 + 8) && round_trip(tesla, DC_ARCH_TESLA, Domain::memory, tesla_p0 + 12),
+          "A Tesla edit changes one word and restores exactly");
+    auto early = tesla;
+    early[tesla_perf_at] = 0x25;
+    for (const size_t row : {tesla_perf_at + tesla_header, tesla_p0}) { early[row + 6] = 0x58; early[row + 7] = 2; }
+    table = inspect_pascal_clocks(early, DC_ARCH_TESLA);
+    check(table.ok && table.fields.size() == 6 && find(table, Domain::core, 0)->current == 600 && find(table, Domain::memory, 0)->current == 1107,
+          "The older table has core, shader and memory");
+    early[tesla_perf_at] = 0x24;
+    check(!inspect_pascal_clocks(early, DC_ARCH_TESLA).ok && !inspect_pascal_clocks(tesla, DC_ARCH_FERMI).ok &&
+          !inspect_pascal_clocks(tesla, DC_ARCH_KEPLER).ok && !inspect_pascal_clocks(fermi, DC_ARCH_KEPLER).ok,
+          "Other table versions and generations are refused");
+
+    // GeForce 200 and 300 chips of the last Tesla kind use the column table with two lists of their own.
+    const std::vector<unsigned> p0{589, 1402, 790, 540, 540, 277, 405, 405, 810}, p8{405, 810, 324, 405, 405, 277, 405, 405, 810};
+    table = inspect_pascal_clocks(column_clock_fixture(0, 0x1ff, p0, p8), DC_ARCH_TESLA);
+    check(table.ok && table.fields.size() == 12 && find(table, Domain::shader, 0)->current == 1402 &&
+          find(table, Domain::memory, 0)->maximum == 3000 && find(table, Domain::video, 0)->current == 540, "GT21x columns decode");
+    table = inspect_pascal_clocks(column_clock_fixture(2, 0x7f, p0, p8), DC_ARCH_TESLA);
+    check(table.ok && find(table, Domain::gpu_cache, 0)->current == 790 && !find(table, Domain::memory, 0), "MCP89 columns decode");
+
+    // The header of a GTX 980 leaves out the video column.
+    auto maxwell = legacy_clock_fixture(3);
+    maxwell[column_perf_at + 7] = 3; maxwell[column_perf_at + 8] = 0xbf; maxwell[column_perf_at + 9] = 1;
+    table = inspect_pascal_clocks(maxwell, 3);
+    check(table.ok && table.fields.size() == 16 && !find(table, Domain::video, 0) && find(table, Domain::display, 0),
+          "A Maxwell clock that the table marks as unused has no slider");
+}
 void run_clock_previews() {
     const auto table = inspect_pascal_clocks(test::pascal_clock_fixture());
     constexpr double p0_peak = 1835;
@@ -282,6 +359,7 @@ void run() {
     run_clock_previews();
     run_legacy_targets();
     run_legacy_boost();
+    run_fermi_and_tesla();
     constexpr int ratio_max = 200;
     constexpr size_t sys_ratio_byte = 0x200 + 8 + 21 + 14, xbar_ratio_byte = sys_ratio_byte + 3;
     const auto rom = test::pascal_clock_fixture();

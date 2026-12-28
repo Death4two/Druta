@@ -8,7 +8,7 @@
  *
  * ForcePstate (NVAPI 0x025BFB10) with (0, 2) requests P0 and with (16, 2) returns the card to
  * automatic performance states. Support is decided at run time: NVAPI live, the interface present,
- * no NVAPI/NVML pairing error, and an NVML (or NVAPI) architecture of Kepler (2) or Maxwell (3); an
+ * no NVAPI/NVML pairing error, and an NVML (or NVAPI) architecture of Maxwell or older; an
  * unreadable architecture is unsupported. No board, VBIOS or driver identity is consulted. Ownership
  * is this session's own request (GPU._legacy_p0_owned), kept on the handle for its lifetime and never
  * persisted.
@@ -22,8 +22,8 @@
  *   "this session owns no legacy P0 hold"
  *   "P0 release failed (NVAPI status N)"
  *   "P0 request released; automatic performance states restored"
- *   "Kepler P0 request is unavailable; verification cannot write"
- *   "Kepler P0 request failed (NVAPI status N)"
+ *   "Legacy P0 request is unavailable; verification cannot write"
+ *   "Legacy P0 request failed (NVAPI status N)"
  * Python's exception texts ("P0 request failed: {exc}", "P0 verification failed: {exc}", "P0
  * release failed: {exc}") have no native counterpart: telemetry reads do not throw and a faulting
  * export is not guarded.
@@ -61,10 +61,10 @@ DC_API dc_status DC_CALL dc_legacy_p0_hold(dc_gpu* gpu, dc_outcome* out);
 DC_API dc_status DC_CALL dc_legacy_p0_release(dc_gpu* gpu, dc_outcome* out);
 
 /* The request half of verification_legacy_p0, under the handle lock for the whole call (Python holds
- * GPU._lock around it). Not Kepler or not supported: not ok, "Kepler P0 request is unavailable;
+ * GPU._lock around it). Not Kepler or older, or not supported: not ok, "Legacy P0 request is unavailable;
  * verification cannot write", *acquired 0, no call. Already owned: ok, empty message, *acquired 0,
  * no call. Otherwise ownership is set, *acquired 1, then ForcePstate(0, 2); a nonzero status is not
- * ok ("Kepler P0 request failed (NVAPI status N)") and ownership stays set, so the caller's release
+ * ok ("Legacy P0 request failed (NVAPI status N)") and ownership stays set, so the caller's release
  * (dc_legacy_p0_release) still runs, as Python's finally does. *acquired is written even when the
  * entry returns DC_E_FAILED (an exception after ownership was taken): a caller reads it whatever the
  * status and releases when it is 1. */
