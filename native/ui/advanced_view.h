@@ -19,6 +19,7 @@ struct AdvancedDraft {
     std::string binding;
 };
 struct AdvancedViewState {
+    bool experimental_clocks_open = false;
     uint64_t generation = 0;
     std::map<uint64_t, AdvancedDraft> drafts;
     std::string notice;

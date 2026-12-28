@@ -1380,10 +1380,12 @@ class Client final : public IBackend {
         return "direct:" + std::to_string(clock.slot) + ':' + std::to_string(clock.scale);
     }
     static double direct_mhz(const dc_direct_clock& clock, uint32_t khz) { return khz / 1000.0 / clock.scale; }
-    // A software editing range, not a hardware limit.
+    // A software editing range, not a hardware limit. The first reading may be an idle clock, and twice
+    // that can be below what the core side (CORE, SHADER, GPC, XBAR, SYS) reaches under load.
     static std::pair<double, double> direct_range(const dc_direct_clock& clock) {
         const double original = direct_mhz(clock, clock.original);
-        return {std::ceil(original / 2), std::floor(original * 2)};
+        const bool core_side = clock.slot == 0 || clock.slot == 7 || (clock.slot >= 15 && clock.slot <= 17);
+        return {std::ceil(original / 2), std::floor(core_side ? std::max(original * 3, 2000.0) : original * 2)};
     }
     bool direct_read(std::vector<dc_direct_clock>& clocks, std::string& why) {
         clocks.clear();
@@ -1436,7 +1438,7 @@ class Client final : public IBackend {
             state.low = std::min(low, *state.current); state.high = std::max(high, *state.current);
             state.writable = known && xoc && lockable; state.stock_writable = clock.requested && lockable;
             state.detail = std::string(clock.requested ? "Set by this session. " : "") + "Asks the driver for this frequency now. "
-                "Untested: no Maxwell or older card has run it with Druta yet. A performance-state or boost change ends the request. "
+                "Tested on one card so far, a GT 710: XBAR and SYS had an effect, the other clocks had none, even where the MHz shown changed. A performance-state or boost change ends the request. "
                 "Too high or too low can crash the driver or blank the screen; restarting the PC clears it. "
                 "The slider range is a software editing range, not a hardware limit. Profiles do not save it." +
                 (known && xoc ? "" : " Requires XOC session mode.");

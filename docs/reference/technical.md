@@ -359,7 +359,8 @@ The clock effect has not been measured on any generation before Pascal.
 structure of the private clock getter. It sends each of the first 32 {kHz, flags} pairs whose
 flags have bit 2 (value 4), through RM control `0x20801003`. A second argument of 0 means now. The
 driver programs DRAM, HOST, GPC2, XBAR2, SYS2, HUB2, LEG, PWR, NVD, LTC2 and DISP on every chip of
-Kepler and Maxwell, and refuses UTILS. Read from 391.35; Druta has never run it on a card. 342.01 has the
+Kepler and Maxwell, and refuses UTILS. Read from 391.35. An owner tested a GT 710: XBAR and SYS had an effect, the others
+had none, and HOST kept its frequency. 342.01 has the
 same call. On Fermi it takes the same clocks, and on Tesla all that a chip has, except HOST on MCP89.
 
 Measured on a GTX 1050 Ti (GP107, driver 581.80) at P0:

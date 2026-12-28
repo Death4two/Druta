@@ -1842,6 +1842,14 @@ TEST_NOINLINE void direct_clock_tests(CoreApi api, const wchar_t* directory) {
     direct_read_fails = true; const auto stale = row(18); const auto sent = direct_sets.size();
     CHECK(stale.state.availability == Availability::transient && !stale.state.writable && !backend->execute(apply).ok && direct_sets.size() == sent);
     direct_read_fails = false;
+    // A SYS clock first read at idle still reaches its load speed.
+    const auto hub_row = direct_rows[1]; direct_rows[1] = {17, 2, 648000, 648000, 0, "SYS"};
+    const auto sys = row(17); CHECK(sys.state.low == 162.0 && sys.state.high == 2000.0);
+    apply.advanced = sys.id; apply.expected_binding = sys.binding;
+    apply.value = 2001; CHECK(!backend->execute(apply).ok && direct_sets.size() == sent);
+    apply.value = 1200; CHECK(backend->execute(apply).ok && direct_sets.back() == std::make_pair(17u, 2400000u));
+    direct_rows[1] = {17, 2, 1600000, 1600000, 0, "SYS"}; CHECK(row(17).state.high == 2400.0);
+    direct_rows[1] = hub_row;
     backend->close(); xoc_flag = 0;
 }
 dc_driver_voltage voltage_rows[2]{{0, 1050000, 0, -100000, 100000, 0}, {DC_DRIVER_OVERVOLTAGE, 1212500, 0, 0, 87500, 0}};

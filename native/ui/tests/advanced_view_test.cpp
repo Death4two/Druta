@@ -748,7 +748,17 @@ void direct_clock_row(bool classic) {
     h.s.data.advanced_controls = {{{AdvancedKind::direct_clock, 5}, "HOST clock (set MHz)", mhz, "direct"},
                                   {{AdvancedKind::direct_clock, 18}, "HUB clock (set MHz)", mhz, "direct"}};
     const int key = 1405;
-    h.frame(classic, true, 900);
+    h.s.data.advanced_controls.insert(h.s.data.advanced_controls.begin(), {{AdvancedKind::direct_clock, 16}, "XBAR clock (set MHz)", mhz, "direct"});
+    for (auto& c : h.s.data.advanced_controls) c.state.stock_writable = false;
+    auto text = h.frame(classic, true, 900);
+    check(contains(text, "XBAR clock (set MHz)") && contains(text, "Experimental clocks") && !contains(text, "HOST clock (set MHz)")
+        && !contains(text, "HUB clock (set MHz)") && !contains(text, "effect seen) - "), "XBAR stays in view and the experimental clocks start closed");
+    h.s.data.advanced_controls.back().state.stock_writable = true;
+    check(contains(h.frame(classic, true, 900), " - 1 set"), "a closed section says that it holds a request");
+    h.state.experimental_clocks_open = true;
+    text = h.frame(classic, true, 900);
+    check(text.find("XBAR clock") < text.find("Experimental clocks") && text.find("Experimental clocks") < text.find("HOST clock")
+        && contains(text, "HUB clock (set MHz)"), "the open section lists its clocks under the heading");
     h.state.drafts[key].value = 324; h.state.drafts[key].dirty = true;
     h.activate_row("advanced-offsets", key, "Apply", classic);
     check(h.commands.size() == 1 && h.commands[0].advanced && h.commands[0].advanced->kind == AdvancedKind::direct_clock

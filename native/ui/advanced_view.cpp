@@ -665,6 +665,26 @@ void draw_mode_bar_risk(const SessionSnapshot& s, bool unlocked) {
 static bool own_value(AdvancedKind kind) {
     return kind == AdvancedKind::xbar_ratio || kind == AdvancedKind::direct_clock || kind == AdvancedKind::driver_voltage;
 }
+// The directly set clocks apart from core, shader, memory, XBAR and SYS: private slots 0, 4, 7 and 15 to 17.
+static bool experimental_clock(const AdvancedControl& c) {
+    const auto slot = c.id.domain;
+    return c.id.kind == AdvancedKind::direct_clock && slot != 0 && slot != 4 && slot != 7 && (slot < 15 || slot > 17);
+}
+// One heading row inside the open table. A closed section still says how many requests it holds.
+static bool experimental_clocks_heading(const SessionSnapshot& s, AdvancedViewState& state) {
+    int count = 0, set = 0;
+    for (const auto& c : s.data.advanced_controls) if (experimental_clock(c)) { ++count; set += c.state.stock_writable; }
+    if (!count) return false;
+    ImGui::TableNextRow(); ImGui::TableNextColumn();
+    std::string label = tr("Experimental clocks (little or no effect seen)");
+    if (set) label += " - " + std::to_string(set) + " " + tr("set");
+    ImGui::SetNextItemOpen(state.experimental_clocks_open);
+    state.experimental_clocks_open = ImGui::TreeNodeEx("experimental-clocks",
+        ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_LabelSpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_NoAutoOpenOnLog, "%s", label.c_str());
+    hint(tr("On a GT 710, the only card tested so far, these clocks had no visible effect, even where the MHz shown changed. "
+        "Other cards can differ."));
+    return state.experimental_clocks_open;
+}
 void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool verbose,
     AdvancedViewState& state, std::vector<Command>& commands, OffsetGroup group,
     const std::vector<uint32_t>& replaced) {
@@ -678,18 +698,20 @@ void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool ve
     if (std::any_of(s.data.advanced_controls.begin(), s.data.advanced_controls.end(), included)) {
         ImGui::SeparatorText(group == OffsetGroup::all ? tr("Clock and voltage offsets") : tr("Clock offsets"));
         if (table("advanced-offsets", verbose)) {
-            for (const auto& c : s.data.advanced_controls) {
-                if (!included(c)) continue;
+            const auto draw = [&](const AdvancedControl& c) {
                 Command cmd; cmd.advanced = c.id;
                 std::string name = c.id.kind == AdvancedKind::clock_domain && c.id.domain == 2 ? tr("Additional memory offset") : c.label;
                 if (!c.observed_clocks.empty() || c.clock_check == ClockCheck::known_pattern)
                     name = clock_domain_label(s, c).text;
-                if (clock_check_row(s, c, name.c_str(), unlocked, verbose, commands)) continue;
+                if (clock_check_row(s, c, name.c_str(), unlocked, verbose, commands)) return;
                 const bool ratio = own_value(c.id.kind);
                 const bool xoc_required = (ratio && c.id.kind != AdvancedKind::driver_voltage) || c.id.kind == AdvancedKind::msvdd || (c.id.kind == AdvancedKind::clock_domain && c.id.domain == 2);
                 row(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain, name.c_str(), c.state, ratio ? tr("Initial") : tr("Stock"), cmd, s, unlocked, verbose, state, commands, c.binding, false,
                     !xoc_required || (s.data.xoc_known && s.data.xoc_enabled), xoc_required);
-            }
+            };
+            for (const auto& c : s.data.advanced_controls) if (included(c) && !experimental_clock(c)) draw(c);
+            if (experimental_clocks_heading(s, state))
+                for (const auto& c : s.data.advanced_controls) if (experimental_clock(c)) draw(c);
             ImGui::EndTable();
         }
     }
@@ -840,11 +862,14 @@ void draw_clock_domain_controls(const SessionSnapshot& s, bool unlocked, bool cl
         row(1000 + c.id.domain, label.text.c_str(), c.state, tr("Stock"), cmd, s, unlocked, classic, state, commands, c.binding, false,
             !xoc_required || (s.data.xoc_known && s.data.xoc_enabled), xoc_required, nullptr, &live, &tone);
     }
-    for (const auto* c : absolute) {
+    const auto draw_absolute = [&](const AdvancedControl* c) {
         Command cmd; cmd.advanced = c->id;
         row(1000 + static_cast<uint64_t>(c->id.kind) * 100 + c->id.domain, c->label.c_str(), c->state, tr("Initial"), cmd, s,
             unlocked, classic, state, commands, c->binding, false, s.data.xoc_known && s.data.xoc_enabled, true);
-    }
+    };
+    for (const auto* c : absolute) if (!experimental_clock(*c)) draw_absolute(c);
+    if (experimental_clocks_heading(s, state))
+        for (const auto* c : absolute) if (experimental_clock(*c)) draw_absolute(c);
     if (!in_open_table) ImGui::EndTable();
 }
 

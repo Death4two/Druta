@@ -1037,3 +1037,6 @@ Restore original BIOS values and refresh GPU	Restaurar valores originais do BIOS
 A power or current limit is out of order: minimum, rated, maximum.	Um limite de potência ou corrente está fora de ordem: mínimo, nominal, máximo.	功耗或电流限制的顺序不正确：最小值、额定值、最大值。	功耗或電流限制的順序不正確：最小值、額定值、最大值。
 A voltage minimum is above its maximum.	Um mínimo de tensão está acima do máximo.	电压最小值高于最大值。	電壓最小值高於最大值。
 Higher power, current or voltage limits add heat and can damage the card. Know what its power stage, cables and cooling can carry.	Limites maiores de potência, corrente ou tensão geram mais calor e podem danificar a placa. Saiba o que o circuito de alimentação, os cabos e a refrigeração suportam.	提高功耗、电流或电压限制会增加发热，并可能损坏显卡。请了解供电、线缆和散热的承受能力。	提高功耗、電流或電壓限制會增加發熱，並可能損壞顯示卡。請了解供電、線材和散熱的承受能力。
+Experimental clocks (little or no effect seen)	Clocks experimentais (pouco ou nenhum efeito observado)	实验性时钟（几乎未见效果）	實驗性時脈（幾乎未見效果）
+set	definidos	已设置	已設定
+On a GT 710, the only card tested so far, these clocks had no visible effect, even where the MHz shown changed. Other cards can differ.	Em uma GT 710, a única placa testada até agora, estes clocks não tiveram efeito visível, mesmo quando os MHz mostrados mudaram. Outras placas podem ser diferentes.	在目前唯一测试过的 GT 710 上，这些时钟没有可见效果，即使显示的 MHz 发生了变化。其他显卡可能不同。	在目前唯一測試過的 GT 710 上，這些時脈沒有可見效果，即使顯示的 MHz 有變化。其他顯示卡可能不同。

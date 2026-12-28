@@ -82,10 +82,15 @@ On Fermi the shader clock is always twice the GPC clock, so the GPC row sets bot
 core and shader are separate. VPS is the second half of the video processor; what LEG feeds is not
 known.
 
-**This is untested: no Maxwell or older card has run it with Druta yet.** The request ends when
+XBAR, SYS, and on Fermi and Tesla also core, shader and memory, are listed first. The others are
+in the closed section **Experimental clocks**. On a GT 710, the only card tested so far, XBAR and
+SYS had an effect. The other clocks had none, even where the MHz shown changed, and HOST did not
+move at all. **Fermi, Tesla and Maxwell cards have not been tested.** The request ends when
 the driver sets the clock itself, for example when the performance state or the boost clock
 changes, so XBAR, SYS and L2 may go back at once. **Initial** and **Reset controls** give the clock back
-what it had. Profiles do not save it. A bad value can blank the screen; restart the PC to clear it.
+what it had. Profiles do not save it. The sliders for core, shader, GPC, XBAR and SYS go up to
+2000 MHz, or three times the first reading if that is more; the others go up to twice the first
+reading. That is Druta's range, not a safe limit: go up in small steps. A bad value can blank the screen; restart the PC to clear it.
 
 ## Firmware clock controls
 
