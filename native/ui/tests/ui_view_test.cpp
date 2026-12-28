@@ -3,6 +3,7 @@
 // Headless: link ui_view.cpp, curve_draft.cpp and druta_ui_vendor,
 // with the UI/core include paths.
 // No Session implementation, GPU backend, native window, or graphics device is used.
+#include "classic_sections.h"
 #include "../ui_view.h"
 #include "../app_version.h"
 #include "../session.h"
@@ -3282,7 +3283,7 @@ void rendering_and_uncertainty() {
 
 int main() {
     ImGui::CreateContext();
-    ImPlot::CreateContext();
+    ImPlot::CreateContext(); druta::ui::test::open_control_sections_from_now_on();
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.DeltaTime = 1.0f / 60.0f;

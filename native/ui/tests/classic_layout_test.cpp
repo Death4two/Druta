@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Headless production-view geometry checks. No Session/backend/GPU is opened.
+#include "classic_sections.h"
 #include "ui_view.h"
 #include "session.h"
 #include "vendor/json/json.hpp"
@@ -376,7 +377,7 @@ void shrinking_readonly_text() {
 }
 }
 int main() {
-    ImGui::CreateContext(); ImPlot::CreateContext();
+    ImGui::CreateContext(); ImPlot::CreateContext(); druta::ui::test::open_control_sections_from_now_on();
     auto& io = ImGui::GetIO(); io.IniFilename = nullptr; io.DeltaTime = 1.0f / 60;
     ImFontConfig config; config.SizePixels = 18; io.Fonts->AddFontDefault(&config);
     unsigned char* pixels = nullptr; int width = 0, height = 0;

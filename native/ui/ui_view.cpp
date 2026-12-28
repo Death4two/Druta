@@ -3694,7 +3694,7 @@ void classic_daily(ViewState& state) {
             front_pascal_clock_panel(state, open_clocks);
         }
         section_gap();
-        if (ImGui::CollapsingHeader(tr("Limits"), ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (ImGui::CollapsingHeader(tr("Limits"))) {
             // Python's single Limits table: power, current limit, boost, fan.
             if (classic_knob_table("classic-limits")) {
                 live_control_row(state, ControlId::power, tr("Power limit (W)"), true);
@@ -3729,15 +3729,11 @@ void classic_daily(ViewState& state) {
     ImGui::PopStyleVar();
     }
     ImGui::EndChild();
-    const auto discovery_id = ImGui::GetID(("classic-i2c-discovered-" + std::to_string(s.generation)).c_str());
-    if (!s.data.i2c.candidates.empty() && !ImGui::GetStateStorage()->GetBool(discovery_id)) {
-        ImGui::SetNextItemOpen(true); ImGui::GetStateStorage()->SetBool(discovery_id, true);
-    }
     // Python ui_sections.section: the I2C and V/F sections are level-0 sections
     // too, each followed by its 8 px spacer, open or not.
     if (ImGui::CollapsingHeader(tr("I2C regulator"))) draw_i2c_panel(state);
     ImGui::Dummy(ImVec2(0, classic_px(8)));
-    if (ImGui::CollapsingHeader(tr("V/F curve editor"), ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (ImGui::CollapsingHeader(tr("V/F curve editor"))) {
         // 1.9.1 opens straight onto the cap row; the separate window is a native
         // extra reached from the editor's "More V/F tools" header.
         if (state.curve_window_open) {

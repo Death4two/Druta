@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Production rendering and command intents only: no Session, DLL or GPU.
+#include "classic_sections.h"
 #include "ui_view.h"
 #include "session.h"
 #include "i2c_view.h"
@@ -158,15 +159,19 @@ void i2c_contract() {
     check(has(text,"Manual voltage command") && child_with("classic-i2c-manual"),"manual PMBus recipe also has a Classic request/readback row");
     check(v.commands.empty(),"manual recipe display does not apply its initial command");
 }
-void discovery_contract() {
+// Only Clock offsets and Rails start open on the Control page, also when an I2C controller is found.
+void control_sections_contract() {
+    druta::ui::test::open_control_sections=false;
     auto s=snapshot(); auto v=view(s); for(int n=0;n<4;++n)frame(v);
     s->data.i2c.candidates={{{2,0x2a},0,"fixture candidate",uint32_t(I2cFamily::up9512r)}};
-    auto text=frame(v); check(has(text,"Connect / Scan"),"first discovered candidate opens Classic I2C section");
-    auto* body=child_with("/workspace_");
-    check(body!=nullptr,"docked body exists for collapse test");
-    if(body)body->StateStorage.SetInt(body->GetID("I2C regulator"),0);
-    text=frame(v); check(!has(text,"Connect / Scan"),"polling does not repeatedly reopen a user-collapsed section");
-    ++s->generation; text=frame(v); check(has(text,"Connect / Scan"),"new adapter generation can reveal its own discovered controller");
+    auto text=frame(v);
+    check(has(text,"Core clock offset (MHz)") && has(text,"Rail-limit requests unavailable"),"Clock offsets and Rails start open");
+    check(has(text,"Limits") && !has(text,"Power limit (W)") && has(text,"V/F curve editor") && !has(text,"Read curve") && !v.curve_inline_active
+        && has(text,"I2C regulator") && !has(text,"Connect / Scan"),"Limits, I2C and the V/F curve editor start closed");
+    if(auto* body=child_with("/workspace_"))body->StateStorage.SetInt(body->GetID("I2C regulator"),1);
+    ++s->generation; check(has(frame(v),"Connect / Scan") && v.commands.empty(),"an opened section stays open");
+    if(auto* body=child_with("/workspace_"))body->StateStorage.SetInt(body->GetID("I2C regulator"),0);
+    druta::ui::test::open_control_sections=true;
 }
 void curve_parity_contract() {
     auto s=snapshot(); auto v=view(s);
@@ -630,10 +635,10 @@ void power_extension_contract(Presentation skin) {
     check(v.commands.empty(),"range decoration does not issue a command");
 }
 int main() {
-    ImGui::CreateContext(); ImPlot::CreateContext(); auto& io=ImGui::GetIO(); io.IniFilename=nullptr;io.DeltaTime=1.0f/60;
+    ImGui::CreateContext(); ImPlot::CreateContext(); druta::ui::test::open_control_sections_from_now_on(); auto& io=ImGui::GetIO(); io.IniFilename=nullptr;io.DeltaTime=1.0f/60;
     ImFontConfig config;config.SizePixels=18;io.Fonts->AddFontDefault(&config);
     unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);apply_theme(1);
-    reset_contract(); floating_contract(); i2c_contract(); discovery_contract();curve_parity_contract();readback_contract();knobs_low_contract();gate_row_contract();
+    control_sections_contract(); reset_contract(); floating_contract(); i2c_contract(); curve_parity_contract();readback_contract();knobs_low_contract();gate_row_contract();
     timing_log_contract();stale_header_contract();
     power_extension_contract(Presentation::classic);power_extension_contract(Presentation::focused);
     ImPlot::DestroyContext();ImGui::DestroyContext();std::printf("Classic behavior: %d failures\n",failures);return failures?1:0;
