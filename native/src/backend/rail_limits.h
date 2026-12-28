@@ -43,7 +43,7 @@ inline constexpr double kHoldHeadroomGrainMinMv = kHoldHeadroomFallbackGrainMv /
 inline constexpr double kHoldHeadroomGrainMaxMv = 2 * kHoldHeadroomFallbackGrainMv;  // 2 * fallback
 
 // _VOLT_RAIL_ARCHITECTURES: Pascal, Turing, Ampere, Ada and Blackwell (NVML architecture numbers).
-inline constexpr std::size_t kVoltRailArchitectureCount = 5;
+inline constexpr std::size_t kVoltRailArchitectureCount = 6;
 extern const std::uint32_t kVoltRailArchitectures[kVoltRailArchitectureCount];
 
 inline constexpr double kIntLimit = 9007199254740992.0;  // 2^53

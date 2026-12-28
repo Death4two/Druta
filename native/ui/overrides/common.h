@@ -97,6 +97,9 @@ Bytes rm_get(dc_gpu* gpu, const Json& identity, std::uint32_t command, std::size
 // place, for any generation. Throws unsupported when the interface is absent; returns its status.
 int nvapi_call(dc_gpu* gpu, std::uint32_t interface_id, Bytes& packet);
 
+// The same identity for any generation; binding() refuses what is older than Pascal.
+Json paired_identity(dc_gpu* gpu);
+
 // The running VBIOS image: two equal reads, tried three times. Throws Error.
 Bytes read_image(dc_gpu* gpu);
 

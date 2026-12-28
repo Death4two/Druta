@@ -18,7 +18,7 @@ namespace druta::ui::overrides {
 
 // The parts of one read. A part that fails never hides another one.
 enum class Part {
-    target, receipt, bios, weights, model_inputs, driver_flags, all_pstates, clock_vf, startup, difr, count
+    target, receipt, bios, weights, model_inputs, driver_flags, all_pstates, clock_vf, startup, difr, memory_voltage, count
 };
 
 struct EditorData {
@@ -28,6 +28,7 @@ struct EditorData {
     Json model_inputs, driver_flags, all_pstates, clock_vf;
     Json startup;  // {"observation", "registry": the FixBlackScreenIssue entry or null}
     Json difr;
+    Json memory_voltage;  // {"observation", "forced"}
     Json receipt;  // the active transaction, which Restore undoes; null when none
     std::array<std::string, static_cast<std::size_t>(Part::count)> errors;
 

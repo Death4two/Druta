@@ -48,6 +48,36 @@ TEST(transaction_applies_and_restores_one_edit_of_every_group) {
     CHECK(active_receipt(machine, machine.target).is_null());
 }
 
+TEST(transaction_keeps_fermi_memory_at_the_high_voltage) {
+    Machine machine;
+    const Json edit{{"memory_voltage_changes", {{"memory_voltage.high", true}}}};
+    for (const unsigned generation : {DC_ARCH_TESLA, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, 6u}) {
+        machine.card.set_nvml_architecture(generation);
+        CHECK(contains(refusal([&] { prepare(machine.card.gpu, edit, machine); }), "Only Fermi"));
+    }
+    machine.card.set_nvml_architecture(DC_ARCH_FERMI);
+    machine.values["Other"] = dword(7);
+    const Json before = machine.values;
+    const Json active = machine.apply(edit);
+    CHECK_EQ(machine.values.at("RmHighFbvddqAlways").dump(), dword(1).dump());
+    CHECK_EQ(machine.count("restart"), 1u);
+    // The driver does not say what it made of the value, so nothing is claimed about it.
+    CHECK(active["runtime_verified_fields"].empty());
+    CHECK(!contains(active["message"], "readbacks verified"));
+    CHECK_EQ(Json(machine.run(active, true)["state"]), "restored");
+    CHECK_EQ(machine.values.dump(), before.dump());
+
+    // Off takes the value away, whatever its case; Restore brings back exactly the one that was there.
+    machine.values["rmhighfbvddqalways"] = dword(5);
+    const Json off = machine.apply({{"memory_voltage_changes", {{"memory_voltage.high", false}}}});
+    CHECK(!machine.values.contains("rmhighfbvddqalways") && machine.values.contains("Other"));
+    CHECK_EQ(Json(machine.run(off, true)["state"]), "restored");
+    CHECK_EQ(machine.values.at("rmhighfbvddqalways").dump(), dword(5).dump());
+
+    machine.values["rmhighfbvddqalways"] = {{"type", 1}, {"value", "1"}};  // text is no setting of ours
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, edit, machine); }), "not an understood DWORD"));
+}
+
 TEST(transaction_stacks_edits_and_undoes_them_in_order) {
     Machine machine;
     const Original original(machine);

@@ -497,7 +497,8 @@ std::optional<double> Rails::live_mv(std::int32_t rail) {
 
 void Rails::write_direct_v1(const RailRecord& wanted, const RailDeltas& previous,
                             std::int32_t boost, RailWriteResult& result) {
-    // The direct V1 contract was qualified for the Pascal NVVDD record.
+    // The direct V1 contract was qualified for the Pascal NVVDD record. nvapi64.dll 391.35 handles Volta's
+    // with the same code (0x1801923A0).
     // Require both PCI providers to identify the selected card before use.
     const Nvapi& nvapi = gpu_.nvapi;
     const auto* nv = gpu_.nvml.selected;
@@ -639,7 +640,7 @@ bool Rails::write_records_locked(const RailRecords& records, const std::optional
     out.result = rail_write_locked(gpu_, control_version, rail_mask, raw, records.count,
                                    static_cast<std::uint32_t>(*boost));
     if (out.result.no_matching_get && control_version == kRailControlV1 && rail_mask == 1 &&
-        (telemetry_.arch() == kArchPascal ||
+        (telemetry_.arch() == kArchPascal || telemetry_.arch() == kArchVolta ||
          ((telemetry_.arch() == kArchAmpere || telemetry_.arch() == kArchTuring) &&
           out.result.v1_972_get)) && previous && (*previous)[0])
         write_direct_v1(records.records[0], (*previous)[0]->deltas, *boost, out.result);

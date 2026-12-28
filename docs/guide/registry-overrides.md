@@ -72,6 +72,10 @@ understand is missing or read-only.
 | Silicon model inputs | Speedo and IDDQ, the leakage and speed values behind the voltage model |
 | Driver behavior | Cached limit calculations, performance-limit updates, editable offsets in all P-states, V/F curve checks |
 
+On Fermi cards (GTX 400 and 500) the editor has one setting, **Always use the high memory
+voltage**. The driver then never lowers the memory voltage at lower memory clocks. No Fermi card has
+been tested with it. Other cards before the GTX 10 series have no settings here.
+
 Beside the editor are the older panels **Power relationship weights** and
 **Board maximum**; Maxwell cards have **Experimental Maxwell power table**
 instead of both. **Tuning support** is a

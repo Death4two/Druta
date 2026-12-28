@@ -83,6 +83,7 @@ const char* part_name(Part part) {
         case Part::all_pstates: return tr("All-P-state editability");
         case Part::clock_vf: return tr("VF policy flags");
         case Part::startup: return tr("Startup REL adjustment");
+        case Part::memory_voltage: return tr("Memory voltage");
         default: return "";
     }
 }
@@ -119,6 +120,10 @@ constexpr Detail kDetails[] = {
      "Change the driver's VF policy after a GPU restart. Disabling either check also changes a derived VF processing "
      "mode. This does not write a curve or request a voltage. The selected flags and other returned configuration "
      "fields are verified after apply and undo."},
+    {"memory.",
+     "Keep the memory at the higher of its two voltages at every memory clock, after a GPU restart. Off removes the "
+     "setting and the driver decides by itself; with some memory it already uses the higher voltage. The driver does "
+     "not report which voltage is set, so check it with a meter. Not tested on a card."},
     {"startup.",
      "Set the affected rails' REL offset during GPU startup. Other captured rail requests and boost are checked after "
      "replay. Undo restores the previous registry setting and verifies the original requests. If the driver cannot "
@@ -158,7 +163,8 @@ const FlagField kFlagFields[] = {
     {Part::clock_vf, &clock_vf_flags, "clockvf.", "clock_vf.smoothening", "vf_smoothening_enforced",
      "Enforce VF curve smoothing"},
 };
-constexpr const char *kModelGroup = "Silicon model inputs", *kDriverGroup = "Driver behavior";
+constexpr const char *kModelGroup = "Silicon model inputs", *kDriverGroup = "Driver behavior",
+                     *kMemoryGroup = "Memory voltage";
 
 // Where a field's change goes in the edit. Every other field is a BIOS field, sent by its whole key.
 struct Route {
@@ -168,7 +174,8 @@ constexpr Route kRoutes[] = {{"registry.", "named_changes"},
                              {"flag.", "flag_changes"},
                              {"pstate.", "pstate_changes"},
                              {"clockvf.", "clock_vf_changes"},
-                             {"startup.", "startup_changes"}};
+                             {"startup.", "startup_changes"},
+                             {"memory.", "memory_voltage_changes"}};
 
 // A field is editable when its own contract accepts the state it is in.
 void qualify(Json& record, bool acceptable, const char* why_not, const std::function<void()>& contract) {
@@ -225,6 +232,16 @@ Json startup_record(const Json& startup) {
                    {"units", "selection"}, {"current", current}, {"mask", 1}};
     qualify(record, true, "This setting could not be decoded.",
             [&] { startup_contract(member(startup, "observation"), {{kStartupField, set && current == true}}); });
+    return record;
+}
+
+Json memory_record(const Json& seen) {
+    const Json& current = member(seen, "forced");
+    Json record = {{"key", "memory.memory_voltage.high"}, {"label", "Always use the high memory voltage"},
+                   {"units", "enabled"}, {"current", current}, {"mask", 1}};
+    qualify(record, true, "This setting could not be decoded.", [&] {
+        memory_voltage_flags.contract({{"memory_voltage.high", current}}, member(seen, "observation"));
+    });
     return record;
 }
 
@@ -621,6 +638,8 @@ constexpr struct {
      "Evaluated model inputs and cached overrides must match after restart. Hardware values, peer inputs and other model "
      "configuration are preserved. IDDQ physical units remain unresolved; changing an IDDQ input may also change "
      "calculated voltage limits on linked rails."},
+    {"memory_voltage_contracts",
+     "The driver does not report the memory voltage. After the restart only the registry value and the GPU are checked."},
     {"fan_policy_contracts", nullptr},
     {"fan_stop_contracts",
      "Zero-RPM support and enable flags change across every affected fan policy. All flags must match after restart; "
@@ -705,6 +724,20 @@ EditorData read_editor(dc_gpu* gpu, Host& host) {
     const Target target = find_recovery(gpu, host, data);
     data.fields_read = true;
     if (!data.error(Part::target).empty()) return data;
+    std::uint32_t generation = 0;
+    try {
+        generation = paired_identity(gpu)["architecture"];
+    } catch (const Error&) {
+        // Every part below names the reason.
+    }
+    if (DC_ARCH_BEFORE_PASCAL(generation)) {
+        // The other parts are understood from Pascal on.
+        if (generation == DC_ARCH_FERMI) part(data, Part::memory_voltage, [&] {
+            const Json observation = memory_voltage_flags.read(gpu);
+            data.memory_voltage = {{"observation", observation}, {"forced", memory_voltage_forced(host.registry(target))}};
+        });
+        return data;
+    }
     part(data, Part::bios, [&] {
         Json inspection = inspect_bios(read_image(gpu));
         part(data, Part::weights, [&] { data.error(Part::weights) = annotate_power_weights(gpu, inspection); });
@@ -769,7 +802,7 @@ void Editor::set_data(EditorData data) {
         {Part::bios, &EditorData::inspection},       {Part::model_inputs, &EditorData::model_inputs},
         {Part::driver_flags, &EditorData::driver_flags}, {Part::all_pstates, &EditorData::all_pstates},
         {Part::clock_vf, &EditorData::clock_vf},     {Part::startup, &EditorData::startup},
-        {Part::difr, &EditorData::difr}};
+        {Part::difr, &EditorData::difr},             {Part::memory_voltage, &EditorData::memory_voltage}};
     for (const auto& [name, value] : parts)
         if (data.error(name).empty()) data_.*value = std::move(data.*value);
     build();
@@ -789,6 +822,7 @@ void Editor::set_data(EditorData data) {
     std::size_t fields = 0;
     for (const EditorSection& section : sections_) fields += section.fields.size();
     std::string message = text("Read %zu fields from %s.", fields, data_.slot.c_str());
+    if (!fields && errors.empty()) message = tr("This card has no settings here. They start with the GTX 10 series.");
     if (!data_.receipt.is_null()) message += " " + text("Last transaction: %s.", transaction.c_str());
     if (!errors.empty())
         message += " " + text("Previous values retained where refresh failed: %s", joined(errors, "; ").c_str());
@@ -820,6 +854,7 @@ void Editor::build() {
         add(kDriverGroup, flag_record(flag, observation));
     }
     if (!data_.startup.is_null()) add(kDriverGroup, startup_record(data_.startup));
+    if (!data_.memory_voltage.is_null()) add(kMemoryGroup, memory_record(data_.memory_voltage));
     difr_text_ = data_.difr.is_null() ? "" : difr_report(data_.difr);
     count();
     set_filter(filter_);

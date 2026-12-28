@@ -126,6 +126,7 @@ inline constexpr double kVoltLimitXocMaxMv = 1500.0;  // VOLT_LIMIT_XOC_MAX_MV (
 inline constexpr std::uint32_t kArchAmpere = 7;
 inline constexpr std::uint32_t kArchTuring = 6;
 inline constexpr std::uint32_t kArchPascal = 4;    // GPU.ARCH_PASCAL (NVML's enum)
+inline constexpr std::uint32_t kArchVolta = 5;
 
 // _RAIL_NAME[rail] for rails 0 and 1 ("core rail (NVVDD)", "MSVDD"); nullptr for any other rail.
 const char* rail_name(std::size_t rail);

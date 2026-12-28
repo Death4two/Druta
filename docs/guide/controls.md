@@ -1,7 +1,8 @@
 # Controls
 
-Classic shows these on the **Control** tab, Focused on **Daily tuning** and
-**Rails**. Each row shows the configured request, your staged value and the live
+Classic shows these on the **Control** tab. Focused has every clock control in the
+**Clocks** section of **Daily tuning**, with power and fan below it, and every voltage
+control on the **Voltage** page, the board controller (I2C) included. Each row shows the configured request, your staged value and the live
 reading. **Apply** writes one row; **Stock** or **Auto** gives it back to the
 driver.
 

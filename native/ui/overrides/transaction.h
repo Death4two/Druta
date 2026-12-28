@@ -74,7 +74,8 @@ public:
 // model inputs by registry name, driver flags by key, the startup setting and
 // the voltage policy offset definitions.
 inline constexpr const char* kChangeGroups[] = {"changes",          "named_changes",   "flag_changes",    "pstate_changes",
-                                                "clock_vf_changes", "startup_changes", "scaffold_changes"};
+                                                "clock_vf_changes", "startup_changes", "scaffold_changes",
+                                                "memory_voltage_changes"};
 
 // edit holds the groups above; missing ones are empty. Its "scaffold_changes" is a list
 // of keys, or "all" for every definition the GPU supports. Returns the saved receipt.

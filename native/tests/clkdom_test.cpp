@@ -138,7 +138,7 @@ TEST(clkdom_layout_follows_the_architecture) {
         u32 freq;
         List controls;
     } rows[] = {
-        {4, "turing", 0x10C, {0, 1, 2, 3, 5, 9}}, {6, "turing", 0x10C, {0, 1, 2, 3, 4, 5, 9}},
+        {4, "turing", 0x10C, {0, 1, 2, 3, 5, 9}}, {5, "turing", 0x10C, {0, 1, 2, 3, 5, 9}}, {6, "turing", 0x10C, {0, 1, 2, 3, 4, 5, 9}},
         {7, "turing", 0x10C, {1, 2, 3, 5, 9}},    {8, "turing", 0x10C, {1, 2, 3, 5, 9}},
         {10, "blackwell", 0x114, {1, 2, 3, 4, 5, 8}},
     };
@@ -151,7 +151,7 @@ TEST(clkdom_layout_follows_the_architecture) {
         CHECK_EQ(found.value.freq_khz, row.freq);
         CHECK(ui_controls(gpu) == row.controls);
     }
-    for (const u32 architecture : {2u, 3u, 5u, 9u}) {  // an answer would not prove what the fields mean
+    for (const u32 architecture : {2u, 3u, 9u}) {  // an answer would not prove what the fields mean
         Bench bench(architecture);
         const Layout found = layout(bench.card.open());
         CHECK(!found.found);
@@ -493,15 +493,15 @@ struct Compact {
 }  // namespace
 
 TEST(clkdom_older_drivers_use_the_compact_block) {
-    for (const u32 architecture : {4u, 6u}) {
+    for (const u32 architecture : {4u, 5u, 6u}) {
         Compact old(architecture);
-        const u32 control = architecture == 4 ? 2 : 1;  // the one with a measured effect
+        const u32 control = architecture != 6 ? 2 : 1;  // the one with a measured effect
         dc_gpu* gpu = old.card.open();
         const Layout found = layout(gpu);
         REQUIRE(found.found);
         CHECK(found.value.version == Compact::kVersion && found.value.header == Compact::kHeader &&
               found.value.stride == Compact::kStride && found.value.freq_khz == 0x2C);
-        CHECK_EQ(found.value.has_nvvdd_uv, architecture == 4 ? 1 : 0);
+        CHECK_EQ(found.value.has_nvvdd_uv, architecture != 6 ? 1 : 0);
         CHECK_EQ(found.value.has_msvdd_uv, 0);
         CHECK(set_offset(gpu, control, -45).ok);
         REQUIRE(old.sets.size() == 1);

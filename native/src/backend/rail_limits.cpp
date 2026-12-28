@@ -14,7 +14,7 @@
 
 namespace druta::backend::rail {
 
-const std::uint32_t kVoltRailArchitectures[kVoltRailArchitectureCount] = {4, 6, 7, 8, 10};
+const std::uint32_t kVoltRailArchitectures[kVoltRailArchitectureCount] = {4, 5, 6, 7, 8, 10};
 
 namespace {
 

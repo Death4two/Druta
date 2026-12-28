@@ -42,7 +42,8 @@ const Entry kFamilies[] = {
     {&voltage_scaffold_family, 1},
 };
 const Family* const kIdleFamilies[] = {&difr_family, &gr_family, &ms_family, &nvdec_family, &media_family};
-const RegistryFlagGroup* const kFlagGroups[] = {&perf_limit_flags, &all_pstate_flags, &clock_vf_flags};
+const RegistryFlagGroup* const kFlagGroups[] = {&perf_limit_flags, &all_pstate_flags, &clock_vf_flags,
+                                                &memory_voltage_flags};
 constexpr const char *kModelInputs = "vfe", *kRequests = "voltage_requests", *kStartup = "voltage_startup";
 
 std::string version_member(const Family& family) {
@@ -814,7 +815,7 @@ Json prepare(dc_gpu* gpu, const Json& edit, Host& host) {
         : changes.empty() ? Json{{"baseline_sha256", digest}, {"expected_sha256", digest}, {"patches", Json::array()}}
                           : plan_bios_edit(base.image.bytes, changes);
     receipt["verify_bios"] = verify_bios;
-    receipt["architecture"] = binding(gpu).at("architecture");
+    receipt["architecture"] = paired_identity(gpu).at("architecture");
     receipt["before_image_sha256"] = digest;
     receipt["after_image_sha256"] = receipt["plan"]["expected_sha256"];
 

@@ -78,7 +78,7 @@ bool is_managed(const std::string& name) {
     static const std::set<std::string> known = [] {
         std::set<std::string> all;
         for (const char* one : {"vbios", "EnableGpuFirmware", "RmPerfLimitsOverride", "FixBlackScreenIssue",
-                                "RMEnableOverclockingAllPstates", "RMClkVfOverride"})
+                                "RMEnableOverclockingAllPstates", "RMClkVfOverride", "RmHighFbvddqAlways"})
             all.insert(fold(one));
         for (const char* one : kSpeedo) all.insert(fold(one));
         for (const char* one : kIddq) all.insert(fold(one));

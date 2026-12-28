@@ -12,7 +12,7 @@
 namespace druta::ui {
 struct SessionSnapshot;
 class PolicyAnnotations;
-enum class OffsetGroup { all, daily_clocks, additional_memory };
+enum class OffsetGroup { all, clocks };
 struct AdvancedDraft {
     double value = 0;
     bool initialized = false, dirty = false, editing = false;

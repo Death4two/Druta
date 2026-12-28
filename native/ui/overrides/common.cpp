@@ -174,6 +174,17 @@ Json binding(dc_gpu* gpu) {
             {"subsystem_id", target.subsystem_id}};
 }
 
+Json paired_identity(dc_gpu* gpu) {
+    dc_target target{};
+    target.size = sizeof(target);
+    dc_error error = new_error();
+    if (dc_gpu_vbios_target_bind(gpu, &target, &error) != DC_OK) fail(error.message, fault_of(error));
+    return {{"slot", target.slot},
+            {"architecture", target.architecture},
+            {"device_id", target.device_id},
+            {"subsystem_id", target.subsystem_id}};
+}
+
 Bytes rm_get(dc_gpu* gpu, const Json& identity, std::uint32_t command, std::size_t size, const char* what,
              const Bytes* request) {
     const std::string name = what;

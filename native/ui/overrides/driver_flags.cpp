@@ -858,7 +858,65 @@ std::vector<std::string> verify_pstates(const Json& observation, const Json& sav
     return {kEditableKey};
 }
 
+// ---- memory voltage -------------------------------------------------------------------------------------
+
+// Every driver of 342.01 and 391.35 reads the value when it starts, but only the memory clock change of
+// Fermi uses it: nonzero keeps the memory at the higher of its two voltages at every clock. Without the
+// value the driver decides by the memory type and maker.
+constexpr const char *kMemoryKey = "memory_voltage.high", *kMemoryName = "RmHighFbvddqAlways";
+
+Json read_memory_voltage(dc_gpu* gpu) {
+    const Json identity = stable_read(
+        gpu, [gpu] { return paired_identity(gpu); }, "The selected GPU changed between reads");
+    require(same(identity["architecture"], DC_ARCH_FERMI), "Only Fermi drivers use the memory voltage setting",
+            Fault::unsupported);
+    return {{"identity", identity}};
+}
+void check_memory_changes(const Json& changes, bool allow_empty) {
+    const char* const only = "Only a Boolean memory voltage setting is supported";
+    check_switches(changes, allow_empty, {kMemoryKey}, only, only);
+}
+Json contract_memory(const Json& changes, const Json& observation) {
+    check_memory_changes(changes, true);
+    if (changes.empty()) return Json::object();
+    require(member(observation, "identity").is_object(), "The memory voltage observation has no adapter identity");
+    return {{kMemoryKey,
+             {{"schema", 1},
+              {"registry_name", kMemoryName},
+              {"after", changes[kMemoryKey]},
+              {"identity", observation["identity"]}}}};
+}
+void validate_memory(const Json& changes, const Json& saved) {
+    check_memory_changes(changes, true);
+    require(changes.empty() ? is_empty_object(saved) : has_exactly(saved, {kMemoryKey}),
+            "Memory voltage changes and contracts disagree");
+    if (changes.empty()) return;
+    const Json& contract = saved[kMemoryKey];
+    require(has_exactly(contract, {"schema", "registry_name", "after", "identity"}) && same(contract["schema"], 1) &&
+                contract["registry_name"] == kMemoryName && same(contract["after"], changes[kMemoryKey]) &&
+                contract["identity"].is_object(),
+            "Malformed memory voltage contract");
+}
+void validate_existing_memory(const Json& registry, const Json&) { dword(registry, kMemoryName); }
+Json compose_memory(const Json& registry, const Json& changes, const Json&) {
+    check_memory_changes(changes, false);
+    dword(registry, kMemoryName);
+    if (changes[kMemoryKey] == true) return with_dword(registry, kMemoryName, 1);
+    Json desired = registry;
+    desired.erase(existing_name(registry, kMemoryName));
+    return desired;
+}
+std::vector<std::string> verify_memory(const Json& observation, const Json& saved, bool) {
+    if (is_empty_object(saved)) return {};
+    require(has_exactly(saved, {kMemoryKey}) &&
+                same(member(saved[kMemoryKey], "identity"), member(observation, "identity")),
+            "The memory voltage setting belongs to another GPU");
+    return {};
+}
+
 }  // namespace
+
+bool memory_voltage_forced(const Json& registry) { return dword(registry, kMemoryName).value_or(0) != 0; }
 
 const RegistryFlagGroup perf_limit_flags{"flag_changes", "flag_contracts", "driver_flags", kLimits.registry_name,
                                          read_limits,    contract_limits,  nullptr,        compose_limits,
@@ -869,5 +927,8 @@ const RegistryFlagGroup all_pstate_flags{"pstate_changes", "all_pstate_contracts
 const RegistryFlagGroup clock_vf_flags{"clock_vf_changes", "clock_vf_contracts", "clock_vf",  kVf.registry_name,
                                        read_vf,            contract_vf,          validate_vf, compose_vf,
                                        validate_existing_vf, verify_vf};
+const RegistryFlagGroup memory_voltage_flags{"memory_voltage_changes", "memory_voltage_contracts", "memory_voltage",
+                                             kMemoryName, read_memory_voltage, contract_memory, validate_memory,
+                                             compose_memory, validate_existing_memory, verify_memory};
 
 }  // namespace druta::ui::overrides

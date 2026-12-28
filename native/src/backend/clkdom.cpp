@@ -24,8 +24,11 @@ constexpr std::int32_t kCompactClockOffsetMode = 9;
 constexpr bool compact_offset_supported(std::int64_t control) {
     return control == 1 || control == 3 || control == 5 || control == 9;
 }
-constexpr std::uint32_t kArchPascal = 4, kArchTuring = 6, kArchAmpere = 7, kArchAda = 8,
+constexpr std::uint32_t kArchPascal = 4, kArchVolta = 5, kArchTuring = 6, kArchAmpere = 7, kArchAda = 8,
                         kArchBlackwell = 10;
+// Drivers of the Pascal time only take the V1 packet. nvapi64.dll 391.35, which also runs TITAN V, reads and
+// writes it with the same code for every generation; no Volta card was tested.
+constexpr bool plain_v1(std::optional<std::uint32_t> arch) { return arch == kArchPascal || arch == kArchVolta; }
 constexpr double kInt32Min = -2147483648.0, kInt32Limit = 2147483648.0;
 constexpr double kRetryDelays[] = {1.0, 3.0};  // _CLKDOM_RETRY_DELAYS
 constexpr unsigned kRetryCount = 2;
@@ -227,8 +230,8 @@ const std::vector<std::uint32_t>& ClkDom::domains() {
                     errors[d] = st ? "status " + std::to_string(st) : error;
             }
             // Only an explicit incompatible-version response on every V2
-            // domain permits a Pascal V1 probe. Other failures stay retryable.
-            if (!protocol_layout_ && incompatible && telemetry_.arch() == kArchPascal) {
+            // domain permits a V1 probe. Other failures stay retryable.
+            if (!protocol_layout_ && incompatible && plain_v1(telemetry_.arch())) {
                 std::vector<std::uint32_t> older;
                 std::map<std::uint32_t, std::string> older_errors;
                 for (std::uint32_t d = 0; d < kClkDomSlots; ++d) {
@@ -261,7 +264,7 @@ bool ClkDom::is_blackwell() {
 const ClkDomLayout* ClkDom::candidate(std::optional<std::uint32_t> architecture) const {
     if (!architecture) return nullptr;
     if (*architecture == kArchBlackwell) return &kClkDomLayoutBlackwell;
-    if (*architecture == kArchPascal || *architecture == kArchTuring || *architecture == kArchAmpere ||
+    if (plain_v1(architecture) || *architecture == kArchTuring || *architecture == kArchAmpere ||
         *architecture == kArchAda)
         return &kClkDomLayoutTuring;
     return nullptr;
@@ -539,7 +542,7 @@ std::pair<std::optional<std::map<std::uint32_t, ClkDomRequest>>, std::string> Cl
             auto [single_status, single] = get(selected);
             if (single_status != 0 || !valid_block(single, *lay, selected)) {
                 offset_read_pending_ = true;
-                return {std::nullopt, "Pascal V1 single-domain clock request unreadable"};
+                return {std::nullopt, "V1 single-domain clock request unreadable"};
             }
             out.emplace(d, row(single));
         } else out.emplace(d, row(block));
@@ -869,8 +872,8 @@ bool ClkDom::retry_clock_capabilities(double now) {
         }
         // A transient initial discovery can later settle on a driver that
         // reports an incompatible V2 version. Re-run complete discovery to
-        // select the Pascal V1 packet in that case.
-        if (!protocol_layout_ && architecture == kArchPascal && accepted.empty() && incompatible) {
+        // select the V1 packet in that case.
+        if (!protocol_layout_ && plain_v1(architecture) && accepted.empty() && incompatible) {
             valid_.reset();
             const auto& discovered = domains();
             accepted.insert(discovered.begin(), discovered.end());

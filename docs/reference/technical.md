@@ -148,7 +148,7 @@ unknown and are preserved.
 
 Older drivers refuse that version with NVAPI status -9 (incompatible structure version)
 and use a compact block instead: version `0x00010964`, 2404 bytes, a header of `0x64`
-bytes and 32 entries of `0x48`. The frequency is at `+0x2C`. On Pascal the NVVDD delta is
+bytes and 32 entries of `0x48`. The frequency is at `+0x2C`. On Pascal and Volta the NVVDD delta is
 at `+0x30`; the position of MSVDD is not known. Druta tries this block only after the
 version refusal, and checks the mode of every entry it uses on Turing.
 
@@ -750,7 +750,10 @@ request has no P-states. Druta offers the entries of domain 0, the core. It leav
 editable. From the drivers' code, no card has confirmed a change.
 
 The drivers have no call for memory, PLL or PCIe voltage. 342.01 and 391.35 only know the registry
-value `RmHighFbvddqAlways`, which keeps the memory at its higher voltage; Druta does not set it.
+value `RmHighFbvddqAlways`, read when the driver starts. Without it, the driver keeps the memory at its
+higher voltage only for GDDR5 of memory vendor code 1; 0 never does, any other value always does. Only the memory
+clock change of Fermi uses it, so the override editor offers it there and nowhere else. The driver
+does not report the result.
 
 ## Voltage rails
 
@@ -805,7 +808,9 @@ Behaviour on the cards tried:
   returned success and ignored them. Druta notices this in the read-back and says so. The
   equation controls below still work there.
 - Some old drivers send a packet of none of these sizes. If nothing was written, Druta can
-  use the NVAPI setter V1 directly for the NVVDD record of a Pascal card.
+  use the NVAPI setter V1 directly for the NVVDD record of a Pascal or Volta card.
+- Volta has not been tested on a card. `nvapi64.dll` 391.35, which also runs TITAN V, handles rail
+  limits, reported limits and clock control with one code path for every generation, and takes only V1.
 - The value `FixBlackScreenIssue` in the adapter's registry key decides whether the
   driver lowers REL of the MSVDD rail by 50 mV at start: 1 forces it, 2 suppresses it,
   absent leaves it to the BIOS.

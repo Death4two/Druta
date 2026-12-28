@@ -40,18 +40,6 @@ size_t occurrences(const std::string& value, const char* text) {
     return count;
 }
 
-ImGuiID offset_button(AdvancedId id, const char* name) {
-    auto* root = ImGui::FindWindowByName("Druta workspace");
-    if (root) for (auto* window : ImGui::GetCurrentContext()->Windows)
-        if (window->ParentWindow == root && window->ChildId == root->GetID("workspace")) {
-            const int key = static_cast<int>(1000 + static_cast<uint64_t>(id.kind) * 100 + id.domain);
-            const char* table = id.kind == AdvancedKind::clock_domain ? "advanced-offsets" : "daily-rail-controls";
-            return ImHashStr(name, 0, ImHashData(&key, sizeof(key), window->GetID(table)));
-        }
-    check(false, "offset workspace exists for stable-ID activation");
-    return 0;
-}
-
 ImGuiID header_button(const char* name) {
     auto* window = ImGui::FindWindowByName("Druta workspace");
     check(window != nullptr, "workspace window exists for stable-ID activation");
@@ -68,14 +56,32 @@ ImGuiWindow* focused_panel_window(const char* name) {
     return nullptr;
 }
 
+ImGuiWindow* workspace_window() {
+    auto* root = ImGui::FindWindowByName("Druta workspace");
+    for (auto* window : ImGui::GetCurrentContext()->Windows)
+        if (root && window->ParentWindow == root && window->ChildId == root->GetID("workspace") && window->Active) return window;
+    return nullptr;
+}
+
 ImGuiID control_button(ControlId control, const char* name) {
-    auto* panel = focused_panel_window("focused-controls");
+    const bool power = control == ControlId::power || control == ControlId::fan;
+    ImGuiWindow* panel = control == ControlId::boost ? workspace_window() :
+        focused_panel_window(power ? "focused-controls" : "focused-clocks");
     check(panel != nullptr, "control panel exists for stable-ID activation");
     if (!panel) return 0;
     const int row = static_cast<int>(control);
-    const auto table_id = panel->GetID("daily_controls");
+    const auto table_id = panel->GetID(power ? "daily_power" : "daily_controls");
     const auto row_seed = ImHashStr("control-row", 0, table_id);
     return ImHashStr(name, 0, ImHashData(&row, sizeof(row), row_seed));
+}
+
+ImGuiID offset_button(AdvancedId id, const char* name) {
+    const bool clock = id.kind == AdvancedKind::clock_domain;
+    auto* window = clock ? focused_panel_window("focused-clocks") : workspace_window();
+    check(window != nullptr, "offset workspace exists for stable-ID activation");
+    if (!window) return 0;
+    const int key = static_cast<int>(1000 + static_cast<uint64_t>(id.kind) * 100 + id.domain);
+    return ImHashStr(name, 0, ImHashData(&key, sizeof(key), window->GetID(clock ? "advanced-offsets" : "daily-rail-controls")));
 }
 
 // Classic shows 1.9.1's wording for the same editor actions.
@@ -608,11 +614,11 @@ void compact_layout() {
     for (auto& control : live->data.controls) control.current = 1.25;
     frame(state, 1024, 768, false);
     frame(state, 1024, 768, false);
-    auto* panel = focused_panel_window("focused-controls");
+    auto* panel = focused_panel_window("focused-clocks");
     const auto* table = panel ? ImGui::TableFindByID(panel->GetID("daily_controls")) : nullptr;
     check(table && table->OuterRect.Min.y >= panel->ClipRect.Min.y
         && table->OuterRect.Max.y <= panel->ClipRect.Max.y,
-        "Focused Daily fits all five control rows at 1024x768 with global profiles and operation log");
+        "Focused Daily fits the core and memory rows at 1024x768 with global profiles and operation log");
 }
 
 void focused_dashboard() {
@@ -633,15 +639,17 @@ void focused_dashboard() {
         for (int n = 0; n < 4; ++n) frame(state, width, height, false);
     };
     settle(2068, 1240);
-    auto* controls = focused_panel_window("focused-controls");
+    auto* controls = focused_panel_window("focused-clocks");
+    auto* power = focused_panel_window("focused-controls");
     auto* sensors = focused_panel_window("focused-telemetry");
     auto* curve = focused_panel_window("focused-curve");
     auto* session = focused_panel_window("focused-session");
-    check(controls && sensors && curve && session, "Focused Daily exposes controls, telemetry, V/F preview and session information");
-    if (!controls || !sensors || !curve || !session) return;
+    check(controls && power && sensors && curve && session, "Focused Daily exposes controls, telemetry, V/F preview and session information");
+    if (!controls || !power || !sensors || !curve || !session) return;
     auto* body = controls->ParentWindow;
     const auto* table = ImGui::TableFindByID(controls->GetID("daily_controls"));
     check(controls->Pos.y == sensors->Pos.y && controls->Pos.x + controls->Size.x < sensors->Pos.x
+        && power->Pos.x == controls->Pos.x && power->Pos.y >= controls->Pos.y + controls->Size.y
         && curve->Pos.x == sensors->Pos.x && curve->Pos.y >= sensors->Pos.y + sensors->Size.y
         && session->Pos.y >= curve->Pos.y + curve->Size.y && session->Pos.x == curve->Pos.x,
         "wide Daily puts telemetry, curve and session next to the controls without overlapping");
@@ -702,15 +710,12 @@ void focused_dashboard() {
     clocks->fields = {{PascalClockDomain::gpc, 0, 3800, 3200, 4200}};
     live->data.pascal_clocks = clocks;
     settle(2068, 1240);
-    auto* limits = focused_panel_window("focused-limits");
-    auto* clock_panel = focused_panel_window("focused-clocks");
-    check(limits && clock_panel && session->Pos.x == controls->Pos.x &&
-        session->Pos.y >= limits->Pos.y + limits->Size.y && clock_panel->Pos.x == curve->Pos.x &&
-        clock_panel->Pos.y >= curve->Pos.y + curve->Size.y,
-        "with firmware clock controls below the curve, session details fill the space under Limits");
+    text = frame(state, 2068, 1240);
+    check(occurrences(text, "Clock ceilings and ratios") == 1 && focused_panel_window("focused-clocks") == controls &&
+        power->Pos.y >= controls->Pos.y + controls->Size.y,
+        "the BIOS clock table is part of the Clocks section and is drawn once");
     settle(1024, 768);
-    check(clock_panel && session->Pos.y >= clock_panel->Pos.y + clock_panel->Size.y,
-        "compact Daily keeps session information below the clock controls");
+    check(session->Pos.y >= controls->Pos.y + controls->Size.y, "compact Daily keeps session information below the clock controls");
 }
 
 void daily_header_hover_conflict() {
@@ -725,7 +730,7 @@ void daily_header_hover_conflict() {
     auto* body = focused_panel_window("focused-controls");
     check(body != nullptr, "Daily body exists for real Apply-header hover regression");
     if (!body) return;
-    const auto table_id = body->GetID("daily_controls");
+    const auto table_id = body->GetID("daily_power");
     const auto* table = ImGui::TableFindByID(table_id);
     check(table && table->ColumnsCount == 5, "Focused Daily exposes the real five-column table");
     if (!table) return;
@@ -1045,16 +1050,23 @@ void original_classic_layout_and_daily_companions() {
     text = frame(state, 1366, 900);
     check(contains(text, "NVVDD current limit") && contains(text, "Board power") && !contains(text, "NVVDD reliability"),
         "Focused Daily retains board power and named NVVDD current while rail rows have their own page");
+    check(!contains(text, "Voltage boost"), "no voltage control is left on Focused Daily");
     auto* navroot=ImGui::FindWindowByName("Druta workspace"); ImGuiWindow* nav=nullptr;
     if(navroot) for(auto* child:ImGui::GetCurrentContext()->Windows)
         if(child->ParentWindow==navroot && child->ChildId==navroot->GetID("navigation")) nav=child;
     check(nav!=nullptr,"Focused navigation exists for dedicated control pages");
-    if(nav) ImGui::ActivateItemByID(nav->GetID("Rails"));
+    if(nav) ImGui::ActivateItemByID(nav->GetID("Voltage"));
     text=frame(state,1366,900);
-    check(state.page==Page::rails && contains(text,"NVVDD reliability") && !contains(text,"I2C regulator"),"Focused Rails tab opens its own controls");
-    if(nav) ImGui::ActivateItemByID(nav->GetID("I2C"));
-    text=frame(state,1366,900);
-    check(state.page==Page::i2c && contains(text,"I2C") && !contains(text,"NVVDD reliability"),"Focused I2C tab opens its own page");
+    check(state.page==Page::rails && contains(text,"NVVDD reliability") && contains(text,"Voltage boost")
+        && contains(text,"Board voltage controller (I2C)") && contains(text,"Voltage request and offset tables")
+        && contains(text,"Voltage definitions and device delays") && contains(text,"Voltage admission and V/F policies"),
+        "the Focused Voltage page has every voltage control");
+    state.page=Page::i2c;
+    frame(state,1366,900,false); text=frame(state,1366,900);
+    check(state.page==Page::rails && contains(text,"Connect / Scan"),"the old I2C page address opens the board controller on Voltage");
+    state.page=Page::advanced; text=frame(state,1366,900);
+    check(!contains(text,"Voltage request and offset tables") && !contains(text,"NVVDD reliability") && !contains(text,"clock ceilings")
+        && !contains(text,"Frequency locks"),"Advanced has no voltage or clock section");
     state.page=Page::daily;
     check(near(state.advanced_view.drafts[2027].value, 201.125)
         && near(state.drafts[static_cast<size_t>(ControlId::memory)].value, 2.5) && state.commands.empty(),
@@ -1081,7 +1093,7 @@ void offset_page_routing_and_gates() {
     };
     const char* labels[] = {"Video offset", "Secondary offset", "ROP offset", "Processor offset",
         "Additional memory offset", "NVVDD request offset", "MSVDD request offset"};
-    const Page pages[] = {Page::daily,Page::daily,Page::daily,Page::daily,Page::advanced,Page::rails,Page::rails};
+    const Page pages[] = {Page::daily,Page::daily,Page::daily,Page::daily,Page::daily,Page::rails,Page::rails};
     std::string text;
     for (auto page : {Page::daily,Page::advanced,Page::rails}) {
         state.page = page; text = frame(state,1920,1400);
@@ -1096,7 +1108,7 @@ void offset_page_routing_and_gates() {
     const AdvancedId additional_memory{AdvancedKind::clock_domain, 2};
     const AdvancedId msvdd{AdvancedKind::msvdd, 4};
     for (auto id : {additional_memory, msvdd}) {
-        state.page = id.kind == AdvancedKind::clock_domain ? Page::advanced : Page::rails;
+        state.page = id.kind == AdvancedKind::clock_domain ? Page::daily : Page::rails;
         frame(state,1920,1400);
         ImGui::ActivateItemByID(offset_button(id, "Apply")); frame(state, 1920, 1400);
         check(state.commands.empty(), "relocated XOC-gated Apply stays disabled while XOC is off");
@@ -1116,7 +1128,7 @@ void offset_page_routing_and_gates() {
     live->data.xoc_enabled = true;
     frame(state, 1920, 1400);
     for (auto id : {additional_memory, msvdd}) {
-        state.page = id.kind == AdvancedKind::clock_domain ? Page::advanced : Page::rails;
+        state.page = id.kind == AdvancedKind::clock_domain ? Page::daily : Page::rails;
         frame(state,1920,1400);
         ImGui::ActivateItemByID(offset_button(id, "Apply")); frame(state, 1920, 1400);
         check(state.commands.size() == 1 && state.commands[0].operation == Command::Operation::apply
@@ -2551,13 +2563,17 @@ void hold_gates_point_moving_writes(Presentation presentation) {
     live->data.tuning.owned = live->data.tuning.confirmed = true; live->data.tuning.voltage_uv = 900000;
     frame(state, width, height, false);
     check(!sends(ControlId::core, "Apply") && !sends(ControlId::core, "Stock"), "a V/F hold refuses core offset Apply and Stock");
+    state.page = Page::rails; frame(state, 1366, 900, false);
     check(!sends(ControlId::boost, "Apply") && !sends(ControlId::boost, "Stock"), "a V/F hold refuses boost Apply and Stock");
+    state.page = Page::daily; frame(state, 1366, 900, false);
     check(sends(ControlId::power, "Apply") && sends(ControlId::fan, "Apply") && sends(ControlId::fan, "Auto")
         && sends(ControlId::memory, "Apply"), "board power, fan and memory offset stay writable during a hold");
     live->data.tuning = {}; live->data.tuning.headroom = true;
     check(!sends(ControlId::core, "Apply"), "a headroom raise still in force refuses core offset Apply");
     live->data.tuning = {};
-    check(sends(ControlId::core, "Apply") && sends(ControlId::boost, "Stock"), "with no hold, core offset and boost write again");
+    const bool core_sent = sends(ControlId::core, "Apply");
+    state.page = Page::rails; frame(state, 1366, 900, false);
+    check(core_sent && sends(ControlId::boost, "Stock"), "with no hold, core offset and boost write again");
 
     check(state.curve_draft.stage_mhz(0, 15), "hold fixture stages a curve edit");
     const auto curve_click = [&](const char* name) {

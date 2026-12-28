@@ -12,7 +12,7 @@
 
 namespace {
 constexpr uint32_t compact = 0x10964, extended = 0x261a4;
-constexpr uint32_t pascal = 0x130, turing = 0x160, ampere = 0x170, ada = 0x190, blackwell = 0x1b0;
+constexpr uint32_t pascal = 0x130, volta = 0x140, turing = 0x160, ampere = 0x170, ada = 0x190, blackwell = 0x1b0;
 constexpr uint32_t bit(unsigned domain) { return 1u << domain; }
 struct Fixture {
     uint32_t architecture = turing;
@@ -283,6 +283,8 @@ int main() {
     test_other_layout(turing, extended, true);
     test_other_layout(turing, extended, false);
     test_other_layout(pascal, compact, true);
+    test_other_layout(volta, compact, true);
+    test_other_layout(volta, extended, true);
     test_known_ampere();
     test_known_turing();
     test_known_pascal();

@@ -672,9 +672,7 @@ void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool ve
         if (c.id.kind == AdvancedKind::clock_domain &&
             std::find(replaced.begin(), replaced.end(), c.id.domain) != replaced.end()) return false;
         if (group == OffsetGroup::all) return true;
-        if (own_value(c.id.kind)) return group == OffsetGroup::daily_clocks;
-        if (c.id.kind != AdvancedKind::clock_domain) return false;
-        return group == OffsetGroup::additional_memory ? c.id.domain == 2 : c.id.domain != 2;
+        return c.id.kind == AdvancedKind::clock_domain || c.id.kind == AdvancedKind::xbar_ratio || c.id.kind == AdvancedKind::direct_clock;
     };
     if (std::any_of(s.data.advanced_controls.begin(), s.data.advanced_controls.end(), included)) {
         ImGui::SeparatorText(group == OffsetGroup::all ? tr("Clock and voltage offsets") : tr("Clock offsets"));
@@ -826,7 +824,7 @@ void draw_clock_domain_controls(const SessionSnapshot& s, bool unlocked, bool cl
     const auto controls = classic_clock_domain_order(s.data);
     std::vector<const AdvancedControl*> absolute;  // rows whose value is not an offset
     for (const auto& c : s.data.advanced_controls)
-        if (own_value(c.id.kind)) absolute.push_back(&c);
+        if (c.id.kind == AdvancedKind::xbar_ratio || c.id.kind == AdvancedKind::direct_clock) absolute.push_back(&c);
     if ((controls.empty() && absolute.empty()) || (!in_open_table && !table("classic-domain-offsets", classic))) return;
     for (const auto* control : controls) {
         const auto& c = *control;
@@ -843,9 +841,8 @@ void draw_clock_domain_controls(const SessionSnapshot& s, bool unlocked, bool cl
     }
     for (const auto* c : absolute) {
         Command cmd; cmd.advanced = c->id;
-        const bool xoc_required = c->id.kind != AdvancedKind::driver_voltage;
         row(1000 + static_cast<uint64_t>(c->id.kind) * 100 + c->id.domain, c->label.c_str(), c->state, tr("Initial"), cmd, s,
-            unlocked, classic, state, commands, c->binding, false, !xoc_required || (s.data.xoc_known && s.data.xoc_enabled), xoc_required);
+            unlocked, classic, state, commands, c->binding, false, s.data.xoc_known && s.data.xoc_enabled, true);
     }
     if (!in_open_table) ImGui::EndTable();
 }
@@ -901,6 +898,11 @@ void draw_daily_rail_controls(const SessionSnapshot& s, bool unlocked, bool clas
         row(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain, label.c_str(), c.state,
             msvdd ? tr("Zero") : tr("Stock"), cmd, s, unlocked, classic, state, commands, c.binding, false,
             !msvdd || (s.data.xoc_known && s.data.xoc_enabled), msvdd, nullptr, &live, classic && msvdd ? &classic_warn : nullptr);
+    }
+    for (const auto& c : s.data.advanced_controls) if (include_offsets && c.id.kind == AdvancedKind::driver_voltage) {
+        Command cmd; cmd.advanced = c.id;
+        row(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain, c.label.c_str(), c.state, tr("Initial"), cmd, s,
+            unlocked, classic, state, commands, c.binding, false);
     }
     ImGui::EndTable();
     if (s.data.rail_controls.empty()) ImGui::TextDisabled(tr("Rail-limit requests unavailable"));

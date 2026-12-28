@@ -30,6 +30,12 @@ ImGuiWindow* advanced_window(Presentation presentation){
         if(w->ParentWindow==workspace && w->ChildId==workspace->GetID("classic-advanced-columns"))return w;
     return nullptr;
 }
+// Focused has the clocks in a panel on Daily tuning.
+ImGuiWindow* clock_window(Presentation presentation){
+    auto* body=advanced_window(presentation);if(presentation==Presentation::classic||!body)return body;
+    for(auto* w:ImGui::GetCurrentContext()->Windows)if(w->ParentWindow==body && w->ChildId==body->GetID("focused-clocks"))return w;
+    return nullptr;
+}
 ImGuiID child_id(ImGuiWindow* w,const char* scope,const char* label){return ImHashStr(label,0,ImHashStr(scope,0,w->IDStack[0]));}
 void open_header(ImGuiWindow* w,const char* scope,const char* label){
     const auto id=scope?child_id(w,scope,label):w->GetID(label);w->StateStorage.SetInt(id,1);
@@ -65,7 +71,7 @@ void pages(Presentation presentation){
     check(w!=nullptr,"Advanced content window exists");if(!w)return;
     const bool classic=presentation==Presentation::classic;
     if(classic)check(text.find("Power policies")!=std::string::npos && text.find("Live voltage controls")!=std::string::npos && text.find("Diagnostics")!=std::string::npos,"Classic Advanced exposes the released sections");
-    else check(text.find("Power feedback ratios")!=std::string::npos && text.find("Voltage admission and V/F policies")!=std::string::npos && text.find("Power arbitration")!=std::string::npos,"Advanced exposes all service headers");
+    else check(text.find("Power feedback ratios")!=std::string::npos && text.find("Power arbitration")!=std::string::npos,"Advanced exposes all service headers");
     check(state.commands.empty(),"drawing does not dispatch commands");
     state.voltage_tables_view.initialized=true;state.voltage_tables_view.generation=1;
     state.voltage_tables_view.drafts.push_back({});state.voltage_tables_view.drafts.back().dirty=true;std::strcpy(state.voltage_tables_view.drafts.back().text.data(),"17.25");
@@ -79,6 +85,8 @@ void pages(Presentation presentation){
     state.power_saving_view.initialized=true;state.power_saving_view.generation=1;
     state.power_saving_view.drafts.push_back({});state.power_saving_view.drafts.back().dirty=true;std::strcpy(state.power_saving_view.drafts.back().text.data(),"4000");
     state.clock_gating_view.initialized=true;state.clock_gating_view.generation=1;state.clock_gating_view.pcie_dirty=true;state.clock_gating_view.pcie_generation=2;
+    if(!classic)check(state.page==Page::rails,"a voltage request opens the Voltage page");
+    state.page=Page::advanced;
     state.open_power_saving_requested=true;text=frame(state);
     check(!state.open_power_saving_requested&&text.find(classic?"Idle threshold (\xC2\xB5s)":"Read power saving")!=std::string::npos,"saving navigation opens the actual panel");
     check(state.commands.empty()&&state.power_saving_intents.empty()&&state.clock_gating_intents.empty()&&state.power_saving_view.drafts[0].dirty&&std::strcmp(state.power_saving_view.drafts[0].text.data(),"4000")==0,"saving navigation preserves drafts and issues no commands");
@@ -86,6 +94,7 @@ void pages(Presentation presentation){
     check(!state.open_clock_gating_requested&&text.find(classic?"Save PCIe speed profile":"Read clock gating / PCIe")!=std::string::npos,"clock navigation opens the actual panel");
     check(state.commands.empty()&&state.power_saving_intents.empty()&&state.clock_gating_intents.empty()&&state.clock_gating_view.pcie_dirty&&state.clock_gating_view.pcie_generation==2,"clock navigation preserves drafts and issues no commands");
     state.open_voltage_policy_requested=true;text=frame(state);check(!state.open_voltage_policy_requested&&text.find(classic?"Read voltage-request gate":"Read voltage policies")!=std::string::npos,"policy navigation remains available");
+    state.page=Page::advanced;
     state.open_power_integral_requested=true;text=frame(state);check(!state.open_power_integral_requested&&text.find(classic?"Upper adjustment (%)":"Read feedback requests")!=std::string::npos&&state.commands.empty(),"integral navigation remains command-free");
     ImGuiID feedback=0,voltage=0;
     if(classic){
@@ -96,22 +105,25 @@ void pages(Presentation presentation){
         voltage=ImHashStr("Read voltage-request gate",0,ImHashData(&part,sizeof(part),ImHashStr("voltage-policy",0,w->IDStack[0])));
     }else{
         open_header(w,"advanced-semantic-controls","Power feedback ratios");
-        open_header(w,"advanced-semantic-controls","Voltage admission and V/F policies");
+        open_header(w,"voltage-sections","Voltage admission and V/F policies");
         open_header(w,nullptr,"Power arbitration");
         const auto sem=ImHashStr("advanced-semantic-controls",0,w->IDStack[0]);
         feedback=ImHashStr("Read feedback requests",0,ImHashStr("power_integral_panel",0,sem));
-        voltage=ImHashStr("Read voltage policies",0,ImHashStr("voltage-policy",0,sem));
+        voltage=ImHashStr("Read voltage policies",0,ImHashStr("voltage-policy",0,ImHashStr("voltage-sections",0,w->IDStack[0])));
     }
-    text=frame(state);
+    const auto show_voltage=[&](bool shown){state.page=shown&&!classic?Page::rails:Page::advanced;return frame(state);};
+    text=show_voltage(true);if(!classic)text+=show_voltage(false);
     check(text.find(classic?"Upper adjustment (%)":"Read feedback requests")!=std::string::npos && text.find(classic?"Read arbitration":"Refresh power arbitration")!=std::string::npos && text.find(classic?"Read voltage-request gate":"Read voltage policies")!=std::string::npos,"expanded panels draw actual read widgets");
     check(state.power_policies_open==classic,"only Classic's open Power policies section asks for the policy refresh; Focused never does");
     const auto arbitration=child_id(w,"power-arbitration",classic?"Read arbitration":"Refresh power arbitration");
     check(feedback!=arbitration && feedback!=voltage && voltage!=arbitration,"service read widgets have distinct IDs");
     activate(state,feedback,Command::Operation::power_integral_read,"feedback read dispatches exactly once");
     activate(state,arbitration,Command::Operation::refresh_power_arbitration,"arbitration refresh dispatches exactly once");
+    show_voltage(true);
     activate(state,voltage,Command::Operation::voltage_policy_read,"voltage read dispatches exactly once");
     for(int mode=0;mode<2;++mode){live->busy=mode==0;live->data.connected=mode!=1;state.commands.clear();
-        ImGui::ActivateItemByID(feedback);frame(state);ImGui::ActivateItemByID(arbitration);frame(state);ImGui::ActivateItemByID(voltage);frame(state);
+        show_voltage(false);ImGui::ActivateItemByID(feedback);frame(state);ImGui::ActivateItemByID(arbitration);frame(state);
+        show_voltage(true);ImGui::ActivateItemByID(voltage);frame(state);
         check(state.commands.empty(),"busy or disconnected disables service reads");}
 }
 // Released 1.9.1 druta.py build_advanced and registry_panel.py SECTIONS: five
@@ -338,12 +350,11 @@ void reopened_pascal_clocks(Presentation presentation) {
     state.live = live;
 
     auto text = frame(state);
-    auto* w = advanced_window(presentation);
+    auto* w = clock_window(presentation);
     check(w != nullptr && !state.open_pascal_clocks_requested && text.find("Read clock table") != std::string::npos,
-          "The reopened Advanced page opens the Pascal clock editor");
+          "The reopened window opens the Pascal clock editor");
     if (!w) return;
-    const auto scope = presentation == Presentation::classic ? w->IDStack[0] :
-        ImHashStr("advanced-semantic-controls", 0, w->IDStack[0]);
+    const auto scope = w->IDStack[0];
     const auto panel = ImHashStr("pascal-clock-panel", 0, scope);
     const auto sliders = ImHashStr("PascalClockSliders", 0, panel);
     const auto click = [&](const char* label, ImGuiID parent) {
@@ -507,6 +518,7 @@ void front_page_clocks(Presentation presentation) {
     std::strcpy(live->data.identity.uuid, "GPU-alternate-clock-layout");
     live->data.connected = true;
     state.live = live;
+    if (auto* earlier = clock_window(presentation)) earlier->StateStorage.Clear();
     const bool classic = presentation == Presentation::classic;
     const auto has_live_offsets = [&](const std::string& text) {
         return text.find(classic ? "Core clock offset" : "Core offset") != std::string::npos &&

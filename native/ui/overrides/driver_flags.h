@@ -5,6 +5,7 @@
 //   perf_limits.cache, perf_limits.skip_updates   RmPerfLimitsOverride
 //   pstates.all_editable                          RMEnableOverclockingAllPstates
 //   clock_vf.monotonicity, clock_vf.smoothening   RMClkVfOverride
+//   memory_voltage.high                           RmHighFbvddqAlways
 // A change is a Boolean by key. Nothing here writes the registry; the fresh
 // process after the restart checks what the driver made of the value.
 #pragma once
@@ -34,5 +35,11 @@ struct RegistryFlagGroup {
     std::vector<std::string> (*verify)(const Json& observation, const Json& saved, bool restore);
 };
 extern const RegistryFlagGroup perf_limit_flags, all_pstate_flags, clock_vf_flags;
+
+// The driver reports nothing about this one: verify() only establishes that it is the same GPU,
+// and the current setting is the registry value itself. Unsupported on any generation but Fermi.
+extern const RegistryFlagGroup memory_voltage_flags;
+// Whether the registry forces the high voltage. Throws Error for a value that is no DWORD.
+bool memory_voltage_forced(const Json& registry_state);
 
 }  // namespace druta::ui::overrides

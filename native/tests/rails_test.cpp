@@ -539,11 +539,11 @@ TEST(rails_unstable_samples_leave_no_reference) {
 }
 
 TEST(rails_only_understood_generations_are_controllable) {
-    for (const u32 arch : {pascal, turing, ampere, ada, blackwell}) {
+    for (const u32 arch : {pascal, volta, turing, ampere, ada, blackwell}) {
         Bench bench(arch, {{0, kTuring}}, {{0, kZero}});
         CHECK(supported(bench.open(), 0));
     }
-    for (const u32 arch : {u32{3}, u32{volta}, u32{9}}) {
+    for (const u32 arch : {u32{3}, u32{9}}) {
         Bench bench(arch, {{0, kTuring}}, {{0, kZero}});
         dc_gpu* gpu = bench.open();
         CHECK(!supported(gpu, 0) && !profile(gpu).has_profile);
@@ -678,7 +678,7 @@ TEST(rails_a_write_needs_every_precondition) {
         return !out.ok && !out.has_status && !out.attributes && out.writes == 0 && bench.transport.packets.empty();
     };
     {
-        Bench bench(volta, {{0, kTuring}}, {{0, kZero}});
+        Bench bench(9, {{0, kTuring}}, {{0, kZero}});
         CHECK(nothing(bench, fine));
     }
     for (const auto& all : {records({}), records({{0, {0, 0, 0, 0}}}, true), records({{1, {0, 0, 0, 0}}}),
@@ -816,7 +816,7 @@ struct DirectCard : Bench {
     explicit DirectCard(u32 arch, Values first = kZero)
         : Bench(arch, {{0, arch == pascal ? kPascal : kTuring}, {1, arch == pascal ? kPascal : kTuring}},
                 {{0, first}, {1, {-6250, 2500, 0, 0}}}, true) {
-        emit = arch == pascal ? Emit::unrelated : Emit::legacy972;
+        emit = arch == pascal || arch == volta ? Emit::unrelated : Emit::legacy972;
         direct_setter();
         on_reply = [this](bool control, u32* words) {
             const u32 rail = words[1] - 1;
@@ -829,7 +829,7 @@ struct DirectCard : Bench {
 }  // namespace
 
 TEST(rails_direct_write_changes_only_the_requested_field) {
-    for (const u32 arch : {pascal, turing, ampere}) {
+    for (const u32 arch : {pascal, volta, turing, ampere}) {
         DirectCard bench(arch, {-6250, 0, 0, 0});
         dc_gpu* gpu = bench.open();
         const Result out = set_raw(gpu, 0, {{alt_reliability, -12500}});
@@ -1188,7 +1188,7 @@ TEST(rails_reset_failures_are_reported) {
         CHECK_EQ(reset(gpu, 0).message, kNoBoost);
     }
     {
-        Bench unknown(volta, {{0, kTuring}}, {{0, kZero}});
+        Bench unknown(9, {{0, kTuring}}, {{0, kZero}});
         CHECK_EQ(reset(unknown.open()).message, "no readable initial rail state is available for restoration");
     }
     // One rail failing fails the whole reset, and the other rail is still restored.

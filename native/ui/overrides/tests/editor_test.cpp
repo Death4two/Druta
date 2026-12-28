@@ -202,6 +202,36 @@ constexpr const char *kNumber = "Enter a number", *kFloat = "float32";
 
 // ---- one read, one edit, one preview ------------------------------------------------------------------------
 
+TEST(editor_offers_older_cards_only_what_their_driver_uses) {
+    Gpu gpu;
+    gpu.card.set_nvml_architecture(DC_ARCH_FERMI);
+    gpu.values["RmHighFbvddqAlways"] = {{"type", kDword}, {"value", 0}};
+    Editor editor;
+    editor.begin(Editor::State::reading);
+    editor.set_data(read_editor(gpu.card.gpu, gpu));
+    CHECK(editor.status_ok());
+    CHECK_EQ(editor.sections().size(), 1u);
+    EditorField* high = editor.find("memory.memory_voltage.high");
+    REQUIRE(high && high->editable);
+    CHECK_EQ(high->stored, "disabled");
+    editor.set_flag(*high, true);
+    const Json edit = editor.edit();
+    CHECK_EQ(edit.dump(), Json({{"memory_voltage_changes", {{"memory_voltage.high", true}}}}).dump());
+    editor.begin(Editor::State::preparing);
+    editor.set_prepared(prepare(gpu.card.gpu, edit, gpu));
+    CHECK(editor.can_apply());
+    bool warned = false;
+    for (const std::string& line : editor.summary()) warned = warned || contains(line, "does not report the memory voltage");
+    CHECK(warned);
+
+    gpu.card.set_nvml_architecture(DC_ARCH_KEPLER);
+    Editor kepler;
+    kepler.begin(Editor::State::reading);
+    kepler.set_data(read_editor(gpu.card.gpu, gpu));
+    CHECK(kepler.status_ok() && kepler.sections().empty());
+    CHECK(contains(kepler.status(), "no settings here"));
+}
+
 TEST(editor_turns_drafts_of_every_kind_into_a_prepared_receipt) {
     Gpu gpu;
     Editor editor;

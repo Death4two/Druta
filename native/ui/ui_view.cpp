@@ -120,7 +120,7 @@ void title(const char* text, const char* description) {
 void navigation(ViewState& state, bool horizontal) {
     struct Entry { Page page; const char* label; };
     const Entry entries[] = {
-        {Page::daily, tr("Daily tuning")}, {Page::rails, tr("Rails")}, {Page::i2c, "I2C"}, {Page::advanced, tr("Advanced")}, {Page::monitor, tr("Monitor")}, {Page::timings, tr("Timings")}
+        {Page::daily, tr("Daily tuning")}, {Page::rails, tr("Voltage")}, {Page::advanced, tr("Advanced")}, {Page::monitor, tr("Monitor")}, {Page::timings, tr("Timings")}
     };
     const int count = static_cast<int>(std::size(entries)); // V/F opens in its own window from Daily.
     const float width = horizontal ? (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * (count - 1)) / count : 0.0f;
@@ -128,8 +128,10 @@ void navigation(ViewState& state, bool horizontal) {
         ImGui::TextColored(secondary, "%s", tr("WORKSPACE"));
         ImGui::Spacing();
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(horizontal ? 0.5f : 0.12f, 0.5f));
     for (int i = 0; i < count; ++i) {
+        // The vertical list starts every label at the same indent; the alignment is a share of the free width.
+        const float free_width = std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(entries[i].label).x);
+        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(horizontal ? 0.5f : std::min(1.0f, u(14) / free_width), 0.5f));
         if (horizontal && i != 0) ImGui::SameLine();
         const bool selected = state.page == entries[i].page;
         if (selected) {
@@ -139,6 +141,7 @@ void navigation(ViewState& state, bool horizontal) {
         if (ImGui::Selectable(entries[i].label, selected, 0,
                               ImVec2(width, u(horizontal && short_view() ? 25.0f : 36.0f))))
             state.page = entries[i].page;
+        ImGui::PopStyleVar();
         if (selected) {
             const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
             ImGui::GetWindowDrawList()->AddRectFilled(horizontal ? ImVec2(a.x, b.y - u(3)) : a,
@@ -146,7 +149,6 @@ void navigation(ViewState& state, bool horizontal) {
             ImGui::PopStyleColor(2);
         }
     }
-    ImGui::PopStyleVar();
     if (!horizontal) {
         ImGui::Spacing();
         ImGui::Separator();
@@ -1479,19 +1481,24 @@ void interactive_curve_plot(ViewState& state, std::optional<float> fixed_height 
 std::vector<uint32_t> replaced_clock_offsets(const SessionSnapshot& snapshot);
 bool front_clock_fields(const SessionSnapshot& snapshot);
 void queue_front_pascal_clock_read(ViewState& state);
-void front_pascal_clock_panel(ViewState& state, float panel_width = 0);
+void front_pascal_clock_panel(ViewState& state);
+void pascal_clock_panel(ViewState& state, bool front = false);
+bool show_pascal_clocks(const ViewState& state);
+const char* advanced_clock_title(const SessionSnapshot& snapshot);
 void live_identity(const SessionSnapshot& snapshot);
 
-void focused_requests(ViewState& state) {
-    const auto& snapshot = *state.live;
-    focused_heading(tr("Daily tuning"));
-    if (!short_view()) ImGui::TextWrapped("%s", tr("Stage a request, then Apply. Undo restores the recorded request."));
+const char* control_name(ControlId id) {
+    const char* names[] = {tr("Core offset"), tr("Memory offset"), tr("Board power"), tr("Fan target"), tr("Voltage boost")};
+    return names[static_cast<size_t>(id)];
+}
+
+void focused_control_table(ViewState& state, const char* id, std::initializer_list<ControlId> controls) {
     const float available = ImGui::GetContentRegionAvail().x;
     const float label_width = std::clamp(available * 0.20f, u(110), u(190));
     const float configured_width = std::clamp(available * 0.15f, u(95), u(146));
+    ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(u(6), u(short_view() ? 3.0f : 6.0f)));
-    const char* names[] = {tr("Core offset"), tr("Memory offset"), tr("Board power"), tr("Fan target"), tr("Voltage boost")};
-    if (ImGui::BeginTable("daily_controls", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+    if (ImGui::BeginTable(id, 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
         ImGui::TableSetupColumn(tr("Control"), ImGuiTableColumnFlags_WidthFixed, label_width);
         ImGui::TableSetupColumn(tr("Configured"), ImGuiTableColumnFlags_WidthFixed, std::max(configured_width, ImGui::CalcTextSize(tr("Configured")).x));
         ImGui::TableSetupColumn(tr("Draft"), ImGuiTableColumnFlags_WidthStretch);
@@ -1502,22 +1509,15 @@ void focused_requests(ViewState& state) {
             std::max({u(58), ImGui::CalcTextSize(tr("Reset")).x,
                 ImGui::CalcTextSize(tr("Stock")).x + button_padding, ImGui::CalcTextSize(tr("Auto")).x + button_padding}));
         ImGui::TableHeadersRow();
-        for (size_t i = 0; i < snapshot.data.controls.size(); ++i)
-            live_control_row(state, static_cast<ControlId>(i), names[i], false);
+        for (const auto control : controls) live_control_row(state, control, control_name(control), false);
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
-    if (!snapshot.data.xoc_power_range_note.empty()) ImGui::TextWrapped("%s", snapshot.data.xoc_power_range_note.c_str());
-    if (ImGui::CollapsingHeader(tr("Control details"))) {
-        for (size_t i = 0; i < snapshot.data.controls.size(); ++i) {
-            const auto& control = snapshot.data.controls[i];
-            ImGui::TextWrapped("%s: %s%s", names[i], availability_text(control.availability), control.writable ? "" : tr(" / read-only"));
-            if (!control.detail.empty()) ImGui::TextWrapped("%s", control.detail.c_str());
-            ImGui::TextWrapped(tr("Range: %s to %s"), number_text(control.low, control.unit.c_str()).c_str(),
-                number_text(control.high, control.unit.c_str()).c_str());
-        }
-    }
-    ImGui::Separator();
+    ImGui::PopStyleColor();
+}
+
+void focused_draft_buttons(ViewState& state) {
+    const auto& snapshot = *state.live;
     ImGui::BeginDisabled(!state.has_draft());
     if (ImGui::Button(tr("Revert local drafts"))) state.revert_draft();
     ImGui::EndDisabled();
@@ -1527,16 +1527,49 @@ void focused_requests(ViewState& state) {
     if (ImGui::Button(snapshot.data.undo_metadata_only?tr("Undo label update"):tr("Undo hardware write"))) state.commands.push_back({Command::Operation::undo, ControlId::memory, 0});
     ImGui::EndDisabled();
     if (!snapshot.data.undo_label.empty()) hint(snapshot.data.undo_label.c_str());
-    if (snapshot.data.enforced_power_w)
+}
+
+// Every clock control of this card: the offsets, direct requests and ratios of the driver, the frequency
+// locks and the clock table of its BIOS.
+void focused_clocks(ViewState& state) {
+    const auto& s = *state.live;
+    focused_heading(tr("Clocks"));
+    if (!short_view()) ImGui::TextWrapped("%s", tr("Stage a request, then Apply. Undo restores the recorded request."));
+    focused_control_table(state, "daily_controls", {ControlId::core, ControlId::memory});
+    draw_clock_voltage_offsets(s, state.controls_unlocked, false, state.advanced_view, state.commands,
+                               OffsetGroup::clocks, replaced_clock_offsets(s));
+    ImGui::BeginDisabled(s.busy || s.opening);
+    if (ImGui::Button(tr("Frequency locks..."))) state.frequency_view.open = true;
+    ImGui::EndDisabled();
+    bool full = false;
+    if (show_pascal_clocks(state)) {
+        const bool requested = std::exchange(state.open_pascal_clocks_requested, false);
+        if (requested) ImGui::SetNextItemOpen(true);
+        full = ImGui::CollapsingHeader(advanced_clock_title(s));
+        if (requested) ImGui::SetScrollHereY(0.0f);
+        if (full) pascal_clock_panel(state);
+    }
+    state.open_pascal_clocks_requested = false;
+    // The full table lists the running state too, so only one of the two is drawn.
+    if (!full) front_pascal_clock_panel(state);
+    if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s", state.advanced_view.notice.c_str());
+}
+
+void focused_power(ViewState& state) {
+    const auto& s = *state.live;
+    focused_heading(tr("Power and cooling"));
+    focused_control_table(state, "daily_power", {ControlId::power, ControlId::fan});
+    if (!s.data.xoc_power_range_note.empty()) ImGui::TextWrapped("%s", s.data.xoc_power_range_note.c_str());
+    draw_core_current_limit(s, state.controls_unlocked, false, state.advanced_view, state.commands);
+    if (s.data.enforced_power_w)
         ImGui::TextWrapped(tr("NVML enforced power limit: %s. This is separate from the configured request and actual draw."),
-            number_text(snapshot.data.enforced_power_w, "W").c_str());
+            number_text(s.data.enforced_power_w, "W").c_str());
+    ImGui::Separator();
+    focused_draft_buttons(state);
 }
 
 void focused_daily(ViewState& state) {
-    if (!state.preview) {
-        state.open_pascal_clocks_requested = false;
-        queue_front_pascal_clock_read(state);
-    }
+    if (!state.preview) queue_front_pascal_clock_read(state);
     // Leave space for both action buttons and the clock table's numeric steppers.
     // Use one page scrollbar and keep the same panel IDs at either breakpoint.
     const float gap = u(14);
@@ -1544,41 +1577,21 @@ void focused_daily(ViewState& state) {
     const bool wide = available >= u(1180) + gap;
     const float left = wide ? std::floor(std::max(u(690), (available - gap) * 0.55f)) : available;
     const float right = wide ? available - left - gap : available;
-    ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
     const auto readings = [&] {
         focused_panel("focused-telemetry", right, [&] {
             if (state.preview) stat_cards();
             else focused_readings(state, wide);
         });
     };
-    // The firmware clock table adds several rows below the curve. Use the
-    // space below Limits for adapter information when that table is present.
-    const bool session_left = wide && !state.preview && front_clock_fields(*state.live);
-    const auto session = [&](float width) {
-        focused_panel("focused-session", width, [&] {
-            focused_heading(tr("Session details"));
-            live_identity(*state.live);
-        });
-    };
     if (!wide) readings();
     ImGui::BeginGroup();
-    focused_panel("focused-controls", left, [&] {
+    focused_panel("focused-clocks", left, [&] {
         if (state.preview) {
             focused_heading(tr("Daily tuning"));
             tuning_controls(state, false);
-        } else focused_requests(state);
+        } else focused_clocks(state);
     });
-    if (!state.preview) {
-        focused_panel("focused-limits", left, [&] {
-            const auto& s = *state.live;
-            focused_heading(tr("Limits"));
-            draw_core_current_limit(s, state.controls_unlocked, false, state.advanced_view, state.commands);
-            draw_clock_voltage_offsets(s, state.controls_unlocked, false, state.advanced_view, state.commands,
-                                       OffsetGroup::daily_clocks, replaced_clock_offsets(s));
-            if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s", state.advanced_view.notice.c_str());
-        });
-        if (session_left) session(left);
-    }
+    if (!state.preview) focused_panel("focused-controls", left, [&] { focused_power(state); });
     ImGui::EndGroup();
     if (wide) ImGui::SameLine(0, gap);
     ImGui::BeginGroup();
@@ -1593,12 +1606,11 @@ void focused_daily(ViewState& state) {
         if (state.preview) vf_plot(state, height);
         else focused_curve_preview(state, height);
     });
-    if (!state.preview) {
-        front_pascal_clock_panel(state, right);
-        if (!session_left) session(right);
-    }
+    if (!state.preview) focused_panel("focused-session", right, [&] {
+        focused_heading(tr("Session details"));
+        live_identity(*state.live);
+    });
     ImGui::EndGroup();
-    ImGui::PopStyleColor();
 }
 
 bool curve_plan_possible(const ViewState& state) {
@@ -2640,7 +2652,7 @@ void firmware_timing_panel(ViewState& state) {
     ImGui::SeparatorText(tr("nvtune timings"));
 }
 
-void pascal_clock_panel(ViewState& state, bool front = false) {
+void pascal_clock_panel(ViewState& state, bool front) {
     auto& s = *state.live;
     const bool busy = s.busy || s.opening;
     const auto* receipt = selected_override(state);
@@ -2707,22 +2719,15 @@ void pascal_clock_panel(ViewState& state, bool front = false) {
     ImGui::PopID();
 }
 
-void front_pascal_clock_panel(ViewState& state, float panel_width) {
+void front_pascal_clock_panel(ViewState& state) {
     const auto& s = *state.live;
     const auto* receipt = selected_override(state);
     if (!front_clock_fields(s) && !(receipt && receipt->is_pascal_clocks()) &&
         (!front_clock_candidate(s) || s.data.pascal_clock_availability != Availability::transient)) return;
     const char* caption = s.data.pascal_clocks && s.data.pascal_clocks->state_targets ?
         tr("Clock targets") : tr("Clock ceilings and ratios");
-    if (panel_width > 0) {
-        focused_panel("focused-clocks", panel_width, [&] {
-            focused_heading(caption);
-            pascal_clock_panel(state, true);
-        });
-    } else {
-        ImGui::SeparatorText(caption);
-        pascal_clock_panel(state, true);
-    }
+    ImGui::SeparatorText(caption);
+    pascal_clock_panel(state, true);
 }
 
 const char* advanced_clock_title(const SessionSnapshot& snapshot) {
@@ -2996,76 +3001,72 @@ void live_perf_panel(ViewState& state) {
     if (ImGui::CollapsingHeader(tr("Power arbitration"))) arbitration_panel_body(state);
 }
 
-void live_semantic_controls(ViewState& state, bool classic) {
-    const bool voltage_navigation=state.open_voltage_policy_requested;
-    const bool integral_navigation=state.open_power_integral_requested;
-    const bool tables_navigation=state.open_voltage_tables_requested;
-    const bool limits_navigation=state.open_voltage_limits_requested;
-    const bool saving_navigation=state.open_power_saving_requested;
-    const bool gating_navigation=state.open_clock_gating_requested;
-    const bool weights_navigation=state.open_power_weights_requested;
-    const bool ceiling_navigation=state.open_board_maximum_requested;
-    state.open_board_maximum_requested=false;
-    const bool clocks_navigation=state.open_pascal_clocks_requested;
-    state.open_pascal_clocks_requested=false;
-    const bool policy_navigation=clocks_navigation||voltage_navigation||integral_navigation||tables_navigation||limits_navigation||saving_navigation||gating_navigation||weights_navigation||ceiling_navigation;
+void live_semantic_controls(ViewState& state) {
+    const bool integral_navigation=std::exchange(state.open_power_integral_requested,false);
+    const bool saving_navigation=std::exchange(state.open_power_saving_requested,false);
+    const bool gating_navigation=std::exchange(state.open_clock_gating_requested,false);
+    const bool weights_navigation=std::exchange(state.open_power_weights_requested,false);
+    const bool ceiling_navigation=std::exchange(state.open_board_maximum_requested,false);
+    const bool navigation=integral_navigation||saving_navigation||gating_navigation||weights_navigation||ceiling_navigation;
+    // Menu navigation opens the requested panel and closes the rest.
+    const auto header=[&](const char* label,bool target){
+        if(navigation)ImGui::SetNextItemOpen(target);
+        const bool open=ImGui::CollapsingHeader(label);
+        if(open&&target)ImGui::SetScrollHereY(0.0f);
+        return open;
+    };
     ImGui::PushID("advanced-semantic-controls");
     if (ImGui::Button(tr("Policy workspace..."))) state.policy_workspace.open=true;
-    state.open_power_weights_requested=false;
     if(show_maxwell_power_panel(state)) {
-        if(policy_navigation)ImGui::SetNextItemOpen(weights_navigation||ceiling_navigation);
-        if(ImGui::CollapsingHeader(tr("Experimental Maxwell power table"))) board_maximum_panel(state, false);
+        if(header(tr("Experimental Maxwell power table"),weights_navigation||ceiling_navigation)) board_maximum_panel(state, false);
     } else {
-        if(policy_navigation)ImGui::SetNextItemOpen(weights_navigation);
-        if(ImGui::CollapsingHeader(tr("Power relationship weights"))) power_weights_panel(state, classic);
-        if(policy_navigation) ImGui::SetNextItemOpen(ceiling_navigation);
-        if(state.live && ImGui::CollapsingHeader(tr("Board maximum"))) board_maximum_panel(state, true);
+        if(header(tr("Power relationship weights"),weights_navigation)) power_weights_panel(state, false);
+        if(state.live && header(tr("Board maximum"),ceiling_navigation)) board_maximum_panel(state, true);
     }
     if(state.draw_overrides && ImGui::CollapsingHeader(tr("BIOS fields and driver settings"))) state.draw_overrides();
     if(ImGui::CollapsingHeader(tr("Tuning support"))) tuning_support_panel(state);
-    if (show_pascal_clocks(state)) {
-        if (policy_navigation) ImGui::SetNextItemOpen(clocks_navigation);
-        if (ImGui::CollapsingHeader(advanced_clock_title(*state.live))) {
-            if (clocks_navigation) ImGui::SetScrollHereY(0.0f);
-            pascal_clock_panel(state);
-        }
+    if(header(tr("Power saving"),saving_navigation)) power_saving_panel(state, false);
+    if(header(tr("Clock gating and PCIe speed"),gating_navigation)) clock_gating_panel(state, false);
+    if(header(tr("Power feedback ratios"),integral_navigation)) power_integral_panel(state);
+    ImGui::PopID();
+}
+
+// Every voltage control of this card on one page.
+void focused_voltage(ViewState& state) {
+    const auto& s = *state.live;
+    title(tr("Voltage"), tr("Every voltage control of this card."));
+    ImGui::SeparatorText(tr("Voltage boost"));
+    focused_control_table(state, "daily_controls", {ControlId::boost});
+    ImGui::SeparatorText(tr("Offsets and rail limits"));
+    ImGui::TextWrapped("%s", rail_limit_badge(s).detail.c_str());
+    ImGui::BeginDisabled(s.opening || s.busy || state.select_slot.has_value());
+    if (ImGui::Button(tr("Retry rail detection"))) state.capability_refresh_requested = true;
+    ImGui::EndDisabled();
+    draw_daily_rail_controls(s, state.controls_unlocked, false, state.advanced_view, state.commands);
+    if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s", state.advanced_view.notice.c_str());
+    focused_draft_buttons(state);
+    ImGui::Separator();
+
+    const bool tables=std::exchange(state.open_voltage_tables_requested,false);
+    const bool limits=std::exchange(state.open_voltage_limits_requested,false);
+    const bool policies=std::exchange(state.open_voltage_policy_requested,false);
+    const bool board=std::exchange(state.open_board_voltage_requested,false);
+    const bool navigation=tables||limits||policies||board;
+    const auto header=[&](const char* label,bool target){
+        if(navigation)ImGui::SetNextItemOpen(target);
+        const bool open=ImGui::CollapsingHeader(label);
+        if(open&&target)ImGui::SetScrollHereY(0.0f);
+        return open;
+    };
+    ImGui::PushID("voltage-sections");
+    const auto discovered = ImGui::GetID(("i2c-discovered-" + std::to_string(s.generation)).c_str());
+    if (!s.data.i2c.candidates.empty() && !ImGui::GetStateStorage()->GetBool(discovered)) {
+        ImGui::SetNextItemOpen(true); ImGui::GetStateStorage()->SetBool(discovered, true);
     }
-    if(policy_navigation)ImGui::SetNextItemOpen(saving_navigation);
-    state.open_power_saving_requested=false;
-    if(ImGui::CollapsingHeader(tr("Power saving"))){
-        if(saving_navigation)ImGui::SetScrollHereY(0.0f);
-        power_saving_panel(state, classic);
-    }
-    if(policy_navigation)ImGui::SetNextItemOpen(gating_navigation);
-    state.open_clock_gating_requested=false;
-    if(ImGui::CollapsingHeader(tr("Clock gating and PCIe speed"))){
-        if(gating_navigation)ImGui::SetScrollHereY(0.0f);
-        clock_gating_panel(state, classic);
-    }
-    if(policy_navigation)ImGui::SetNextItemOpen(tables_navigation);
-    state.open_voltage_tables_requested=false;
-    if (ImGui::CollapsingHeader(tr("Voltage request and offset tables"))) {
-        if(tables_navigation)ImGui::SetScrollHereY(0.0f);
-        voltage_tables_panel(state, classic);
-    }
-    if(policy_navigation)ImGui::SetNextItemOpen(limits_navigation);
-    state.open_voltage_limits_requested=false;
-    if (ImGui::CollapsingHeader(tr("Voltage definitions and device delays"))) {
-        if(limits_navigation)ImGui::SetScrollHereY(0.0f);
-        voltage_limits_panel(state, classic);
-    }
-    if(policy_navigation)ImGui::SetNextItemOpen(integral_navigation);
-    state.open_power_integral_requested=false;
-    if (ImGui::CollapsingHeader(tr("Power feedback ratios"))) {
-        if(integral_navigation)ImGui::SetScrollHereY(0.0f);
-        power_integral_panel(state);
-    }
-    if(policy_navigation)ImGui::SetNextItemOpen(voltage_navigation);
-    state.open_voltage_policy_requested=false;
-    if (ImGui::CollapsingHeader(tr("Voltage admission and V/F policies"))) {
-        if(voltage_navigation)ImGui::SetScrollHereY(0.0f);
-        voltage_policy_panel(state, classic);
-    }
+    if(header(tr("Board voltage controller (I2C)"),board)) draw_i2c_panel(state);
+    if(header(tr("Voltage request and offset tables"),tables)) voltage_tables_panel(state, false);
+    if(header(tr("Voltage definitions and device delays"),limits)) voltage_limits_panel(state, false);
+    if(header(tr("Voltage admission and V/F policies"),policies)) voltage_policy_panel(state, false);
     ImGui::PopID();
 }
 
@@ -3189,27 +3190,22 @@ void classic_advanced_sections(ViewState& state) {
     }
 }
 
-void live_advanced(ViewState& state, bool verbose) {
+void live_advanced(ViewState& state) {
     const auto& snapshot = *state.live;
     title(tr("Advanced"), tr("Stage a selected request, then Apply. Details explain reported capabilities."));
     ImGui::BeginDisabled(snapshot.busy || snapshot.opening);
     if (ImGui::Button(tr("Refresh details"))) state.refresh_requested = true;
     ImGui::SameLine();
     if (ImGui::Button(tr("Reconnect"))) state.reconnect_requested = true;
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Frequency locks..."))) state.frequency_view.open=true;
     ImGui::EndDisabled();
-    if (!verbose) draw_clock_voltage_offsets(snapshot,state.controls_unlocked,false,state.advanced_view,state.commands,OffsetGroup::additional_memory);
-    draw_advanced_controls(snapshot, state.controls_unlocked, verbose, state.advanced_view, state.commands, verbose, verbose, &state.policy_annotations);
-    live_semantic_controls(state, verbose);
-    const auto flags = verbose ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
+    draw_advanced_controls(snapshot, state.controls_unlocked, false, state.advanced_view, state.commands, false, false, &state.policy_annotations);
+    live_semantic_controls(state);
     live_perf_panel(state);
-    if (ImGui::CollapsingHeader(tr("Adapter and driver"), flags)) live_identity(snapshot);
-    if (ImGui::CollapsingHeader(tr("Control capabilities"), flags)) {
-        const char* names[] = {tr("Core offset"), tr("Memory offset"), tr("Board power"), tr("Fan target"), tr("Voltage boost")};
+    if (ImGui::CollapsingHeader(tr("Adapter and driver"))) live_identity(snapshot);
+    if (ImGui::CollapsingHeader(tr("Control capabilities"))) {
         for (size_t i = 0; i < snapshot.data.controls.size(); ++i) {
             const auto& control = snapshot.data.controls[i];
-            ImGui::Text("%s: %s%s", names[i], availability_text(control.availability), control.writable ? tr(" / writable") : tr(" / read-only"));
+            ImGui::Text("%s: %s%s", control_name(static_cast<ControlId>(i)), availability_text(control.availability), control.writable ? tr(" / writable") : tr(" / read-only"));
             ImGui::TextWrapped(tr("Configured: %s | Range: %s to %s"),
                 number_text(control.current, control.unit.c_str()).c_str(),
                 number_text(control.low, control.unit.c_str()).c_str(), number_text(control.high, control.unit.c_str()).c_str());
@@ -3217,7 +3213,7 @@ void live_advanced(ViewState& state, bool verbose) {
             ImGui::Separator();
         }
     }
-    if (ImGui::CollapsingHeader(tr("Locks and diagnostics"), flags)) {
+    if (ImGui::CollapsingHeader(tr("Locks and diagnostics"))) {
         const auto& telemetry = snapshot.data.telemetry;
         measured_value(snapshot, tr("V/F lock entries"), DC_T_VF_LOCKED, telemetry.vf_locked_count, "");
         measured_value(snapshot, tr("Requested lock voltage"), DC_T_VF_LOCK_MV, telemetry.vf_lock_mv, "mV");
@@ -3226,6 +3222,19 @@ void live_advanced(ViewState& state, bool verbose) {
         hold_status(snapshot);
         ImGui::TextWrapped(tr("Unreadable lock state does not establish an unlocked GPU. Use the V/F editor to hold a point; release owned holds from the main controls."));
         if (!snapshot.data.status.empty()) ImGui::TextWrapped("%s", snapshot.data.status.c_str());
+    }
+}
+
+// Focused keeps the clocks on Daily tuning and the voltages on Voltage. A menu or a finished restart asks for
+// the Advanced page, where Classic has them.
+void route_focused_page(ViewState& state) {
+    if (state.page == Page::i2c) state.open_board_voltage_requested = true;
+    if (state.page == Page::i2c || state.open_voltage_policy_requested || state.open_voltage_tables_requested ||
+        state.open_voltage_limits_requested) state.page = Page::rails;
+    else if (state.open_pascal_clocks_requested) {
+        // Asked for on Daily tuning, it means the short table that is always shown there.
+        state.open_pascal_clocks_requested = state.page == Page::advanced;
+        state.page = Page::daily;
     }
 }
 
@@ -4262,6 +4271,7 @@ void draw(ViewState& state) {
     } else if (classic) draw_classic_profile_bar(state);
     if (classic) classic_tabs(state);
     const bool narrow = classic || ImGui::GetContentRegionAvail().x < u(900);
+    if (!classic && !state.preview && state.live) route_focused_page(state);
     if (narrow && !classic) {
         navigation(state, true);
         ImGui::Separator();
@@ -4293,18 +4303,8 @@ void draw(ViewState& state) {
     } else if (!state.preview) {
         if (!state.live) ImGui::TextUnformatted(tr("Waiting for the first session snapshot..."));
         else if (state.page == Page::daily) focused_daily(state);
-        else if (state.page == Page::advanced) { if (classic) classic_advanced(state); else live_advanced(state, false); }
-        else if (state.page == Page::rails) {
-            title(tr("Rails"), tr("Rail limits and voltage offsets."));
-            const auto& snapshot = *state.live;
-            ImGui::TextWrapped("%s", rail_limit_badge(snapshot).detail.c_str());
-            ImGui::BeginDisabled(snapshot.opening || snapshot.busy || state.select_slot.has_value());
-            if (ImGui::Button(tr("Retry rail detection"))) state.capability_refresh_requested = true;
-            ImGui::EndDisabled();
-            draw_daily_rail_controls(*state.live, state.controls_unlocked, false, state.advanced_view, state.commands);
-            if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s",state.advanced_view.notice.c_str());
-        }
-        else if (state.page == Page::i2c) { title("I2C", tr("Inspect and control the selected I2C regulator.")); draw_i2c_panel(state); }
+        else if (state.page == Page::advanced) live_advanced(state);
+        else if (state.page == Page::rails) focused_voltage(state);
         else if (state.page == Page::timings) {
             TimingSupportWatermark watermark;
             const auto& s=*state.live;
@@ -4318,7 +4318,7 @@ void draw(ViewState& state) {
             state.timing_load_profile_requested|=output.load_profile;
             state.commands.insert(state.commands.end(),output.commands.begin(),output.commands.end());
         }
-        else { if (classic) classic_monitor(*state.live,state.shunt); else live_monitor(*state.live, false,state.shunt); }
+        else { live_monitor(*state.live, false,state.shunt); }
     } else if (state.page == Page::daily) focused_daily(state);
     else if (state.page == Page::advanced) advanced(verbose);
     else monitor(verbose);

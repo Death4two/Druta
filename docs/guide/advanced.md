@@ -1,6 +1,7 @@
 # Advanced controls
 
-The **Advanced** page holds everything beyond daily tuning. Except for the
+The **Advanced** page holds everything beyond daily tuning. In Focused the voltage
+sections are on the **Voltage** page instead. Except for the
 [registry and BIOS overrides](registry-overrides.md), all of it lasts until the
 driver restarts and is never reapplied on its own.
 
