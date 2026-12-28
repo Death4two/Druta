@@ -231,6 +231,22 @@ core voltage by exactly +50 mV at a pinned 1500 MHz. A voltage response must be
 measured with a frequency lock. A V/F point lock pins the voltage and hides it. On
 the TITAN RTX the MSVDD delta had no effect.
 
+**Other routes to HOST, L2, HUB, PWR, DISP and UTILS on RTX 50.** Read from
+`gsp_ga10x.bin` and `nvapi64.dll` of the installed driver, except where a trial is named.
+
+| Route | Result |
+| --- | --- |
+| Offset `0x2080D01C` | Rows exist only for the nine controls above; HOST, L2 and UTILS have none. A HUB request of -45 MHz was stored and moved nothing on an RTX 5090. The PWR effect was not tried there |
+| Direct frequency `0x2080D041` | The chip function is a stub that returns "not supported" on GB20x. It exists on AD10x |
+| Commands `0x2080D055`, `0x2080D069` | Their feature flags are not set for any chip in this firmware |
+| V/F, program, loop and ADC tables | They describe the nine listed controls; no HOST, L2 or UTILS row was seen. LACT issue 1159 reports that PWR curve writes are stored without effect |
+| Clock sliders `0x2080D088` | A front end of the propagation topology, no further clock |
+| MHz lock `0x39442CFB`, mode 2 | NvAPI maps only the public clocks 0, 4, 7 and 8. A PWR request on an RTX 5090 returned -5 and changed nothing |
+| Limit table `0x8159B63F` | Names a clock by control row, so HUB, PWR and DISP can be expressed. Not tried |
+| P-state target `0x6592AE66` | The firmware stores the target MHz for any listed clock without a range check; minimum and maximum are not writable. Not tried |
+| `RMProgrammableClkMask`, `RMEnableClk` | The first only removes clocks. The second marks one as available, but the function that would program it is the stub above |
+| BIOS image records | The clock rows for HUB, PWR and DISP could be replaced. Not tried |
+
 ### Why Pascal has no live XBAR offset
 
 TU102's XBAR has its own target that follows the core:
