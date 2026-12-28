@@ -73,13 +73,16 @@ class InventoryReader : public VbiosRomReader {
             require(parsed.device_id == device, "Clock table belongs to a different device");
             std::set<int> states;
             std::ostringstream ratios;
+            size_t clock_fields = 0;
             for (const auto& field : parsed.fields) {
+                if (firmware_group(field.domain) != FirmwareGroup::clocks) continue;
+                ++clock_fields;
                 if (field.pstate >= 0) states.insert(field.pstate);
                 else if (field.domain == PascalClockDomain::xbar || field.domain == PascalClockDomain::sys)
                     ratios << ". " << (field.domain == PascalClockDomain::xbar ? "XBAR" : "SYS / Video") << " ratio " << field.current << "%";
             }
-            require(!parsed.fields.empty(), "No identified P-state clock fields");
-            return std::to_string(parsed.fields.size()) + " clock fields across " + std::to_string(states.size()) +
+            require(clock_fields, "No identified P-state clock fields");
+            return std::to_string(clock_fields) + " clock fields across " + std::to_string(states.size()) +
                 " P-states" + ratios.str();
         });
         add("Factory clocks", [&] { return factory(architecture); });

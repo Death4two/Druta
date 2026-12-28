@@ -322,6 +322,19 @@ XBAR and SYS below it; the 780 Ti, 980 and 980 Ti also have L2, and the 980 and 
 
 The memory target stops at the end of its band in the table at BIT P + 4.
 
+The power table is at BIT P + `0x2C`: version (`0x20` on Kepler and the GTX 750 Ti, `0x30` on later
+Maxwell), header size, row size, rows. Header byte 9 (`0x20`) or 10 (`0x30`) is the row of the board
+total. In a row, bits 0 to 3 of the first byte are the class (0 and 7 are unused), bit 4 is the unit
+(set for mA, else mW) and the next byte is the sensor input. Minimum, rated and maximum are 32-bit
+values at 2, 6 and 10. 391.35 reads the versions at `0x68C00C` and `0x68C96C`.
+
+The voltage map is at BIT P + `0x20`, version `0x20`. Header bytes 7, 12, 8 and 9 name the rows of
+REL, ALT, OV and VMIN. The names follow the order in the driver and the values, not a label in the
+file. A row has its minimum at 2 and maximum at 6, both signed 22-bit microvolts; Druta keeps the ten
+bits above them. 391.35 reads it at `0x6A4E34`. The voltage table at BIT P + `0x0C`, version `0x50`,
+has the range of the regulator at 10 and 14. Every edit of these fields was undone exactly on the
+same BIOS files. No card has run them.
+
 Byte 7 of the header names the column list and the word after it has a bit for each column in use. The
 order above is list 3. On the GTX 980 and 980 Ti that word leaves out the video column.
 

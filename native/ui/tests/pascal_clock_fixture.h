@@ -235,4 +235,51 @@ inline std::vector<uint8_t> legacy_boost_fixture(uint32_t architecture) {
     entry(4, 0x0210, 0, 0);
     return rom;
 }
+
+// The same image with a power table, a voltage map and a voltage table. The values are a GTX 780 Ti's, and the
+// Maxwell table adds a row in mA. The upper bits of the voltages are not part of them.
+constexpr size_t legacy_power_at = 0x900, legacy_voltage_at = 0xb00;
+constexpr size_t legacy_power_row(uint32_t architecture, size_t row) {
+    return legacy_power_at + (architecture == 2 ? 10 + row * 0x23 : 11 + row * 0x2e);
+}
+constexpr size_t legacy_voltage_row(size_t row) { return legacy_voltage_at + 13 + row * 0x22; }
+inline std::vector<uint8_t> legacy_limits_fixture(uint32_t architecture) {
+    auto rom = legacy_boost_fixture(architecture);
+    rom[147] = 2;
+    const auto u32 = [&](size_t at, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) rom[at + i] = static_cast<uint8_t>(value >> (i * 8));
+    };
+    const bool kepler = architecture == 2;
+    u32(0x60c, 0xc80);
+    u32(0x620, legacy_voltage_at);
+    u32(0x62c, legacy_power_at);
+    rom[legacy_power_at] = kepler ? 0x20 : 0x30;
+    rom[legacy_power_at + 1] = kepler ? 10 : 11;
+    rom[legacy_power_at + 2] = kepler ? 0x23 : 0x2e;
+    rom[legacy_power_at + 3] = 4;
+    rom[legacy_power_at + (kepler ? 9 : 10)] = 2;
+    const auto limit = [&](size_t row, unsigned type, uint32_t low, uint32_t rated, uint32_t high) {
+        const size_t at = legacy_power_row(architecture, row);
+        rom[at] = static_cast<uint8_t>(type);
+        u32(at + 2, low); u32(at + 6, rated); u32(at + 10, high);
+        rom[at + 14] = 0xa5;
+    };
+    limit(0, 1, 10000, 66000, 75000);
+    limit(1, 7, 1, 2, 3);
+    limit(2, 2, 150000, 250000, 265000);
+    limit(3, kepler ? 0 : 0x11, 1000, 20000, 30000);
+    const uint8_t map[]{0x20, 13, 0x22, 4, 0, 0, 0, 2, 0, 3, 0, 0, 1};
+    std::copy(std::begin(map), std::end(map), rom.begin() + legacy_voltage_at);
+    const auto voltage = [&](size_t row, uint32_t low, uint32_t high) {
+        u32(legacy_voltage_row(row) + 2, low | 0xa4c00000u);
+        u32(legacy_voltage_row(row) + 6, high | 0x5a400000u);
+    };
+    voltage(0, 1212500, 1212500);
+    voltage(1, 1175000, 1212500);
+    voltage(2, 1137500, 1200000);
+    voltage(3, 0, 0);
+    rom[0xc80] = 0x50; rom[0xc81] = 18;
+    u32(0xc80 + 10, 825000); u32(0xc80 + 14, 1250000);
+    return rom;
+}
 }

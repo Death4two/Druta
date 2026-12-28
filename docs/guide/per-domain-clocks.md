@@ -10,6 +10,7 @@ four ways to change them. Which one you see depends on the card.
 | [XBAR ratio](#xbar-ratio) | RTX 50, where the driver lists the ratio | No | Until the driver restarts |
 | [Setting a clock directly](#set-a-clock-directly) | Maxwell and older, where the driver has the call | No | Until the driver changes that clock |
 | [Firmware clock controls](#firmware-clock-controls) | Pascal; Maxwell and older with a supported performance table | GPU only | Until the driver restarts |
+| [BIOS power, current and voltage limits](#bios-power-current-and-voltage-limits) | Kepler and Maxwell | GPU only | Until the driver restarts |
 
 ## Live offsets
 
@@ -126,10 +127,31 @@ GTX 480 and a GTX 580, not on a card. GeForce 8 cards with an early BIOS table h
 HOST and UTILS are not in the Kepler and Maxwell tables. HOST can be [set directly](#set-a-clock-directly).
 UTILS can only be read.
 
-To change them:
+### BIOS power, current and voltage limits
+
+On **Kepler and Maxwell** the same edit can also change the limits in the BIOS. In Classic they are
+beside the clocks under **Advanced > BIOS clock, power and voltage limits**. In Focused the power
+limits are under **Power and cooling** and the voltage limits on the voltage page.
+
+- **Power:** minimum, rated and maximum of each limit in the power table. **Board power** is the
+  limit for the whole card. The BIOS does not say what the others cover, so they have a number
+  and their rated value. A higher board maximum may not help while one of them is lower.
+- **Current:** the same three values, for limits that the BIOS marks as current. The GTX 980 Ti
+  has three. None of the Kepler BIOS files checked has one.
+- **Voltage:** minimum and maximum of **REL**, **ALT**, **OV** and **VMIN**. The driver works out
+  each limit from the chip's leakage and temperature, then keeps it between these two values. The
+  sliders cover the range that the BIOS gives for the voltage regulator. A limit that is zero in
+  the BIOS is not shown.
+
+Higher limits add heat and can damage the card. After raising a maximum, set the power slider too.
+Checked on BIOS files of the GTX 750 Ti, 780 Ti, 980 and 980 Ti, **not on a card**. The panel
+**Experimental Maxwell power table** is separate: it raises the board maximum and stays until you
+remove it.
+
+### Apply a change
 
 1. Move the sliders. Several states and ratios can be changed together.
-2. Press **Review clock changes** and read the list.
+2. Press **Review clock changes** (**Review BIOS changes** if a limit is among them) and read the list.
 3. Press **Apply and refresh selected GPU**. Druta closes, restarts the GPU,
    checks the loaded image, removes its temporary registry records and reopens.
    Other tuning is cleared. XOC, Rail limits and I2C rail are ticked again if

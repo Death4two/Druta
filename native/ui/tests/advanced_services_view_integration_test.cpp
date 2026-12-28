@@ -567,6 +567,21 @@ void front_page_clocks(Presentation presentation) {
     check(text.find(classic ? "control domain 5 offset" : "VIDEO") != std::string::npos,
           "Independent legacy Video remains on its original offset path");
 
+    using Kind = PascalClockKind;
+    table->fields.insert(table->fields.end(), {{PascalClockDomain::power_limit, 5, 250000, 0, 1999000, Kind::state, 1000, true},
+        {PascalClockDomain::volt_rel, 0, 1137500, 825000, 1250000, Kind::minimum, 6250},
+        {PascalClockDomain::volt_rel, 0, 1200000, 825000, 1250000, Kind::maximum, 6250}});
+    if (!classic) {
+        text = frame(state);
+        check(text.find("BIOS power and current limits") != std::string::npos && text.find("Board power (250.0 W)") != std::string::npos &&
+              text.find("BIOS voltage limits") == std::string::npos, "The daily page has the BIOS power limits and no voltage");
+        state.page = Page::rails;
+        text = frame(state);
+        check(text.find("BIOS voltage limits") != std::string::npos && text.find("REL max") != std::string::npos &&
+              text.find("Board power (250.0 W)") == std::string::npos, "The voltage page has the BIOS voltage limits and no power");
+        state.page = Page::daily;
+    }
+
     live->data.clock_architecture = 4;
     live->data.advanced_controls.clear();
     table->state_targets = false;

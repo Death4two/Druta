@@ -242,6 +242,22 @@ void tests() {
         derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
         "Boost table edits did not survive the receipt");
  }
+ for (uint32_t architecture : {2u, 3u}) {
+  Bench b;
+  b.current.target.architecture = b.current.identity.architecture = architecture;
+  const auto original = test::legacy_limits_fixture(architecture);
+  b.current.image = original;
+  const auto receipt=make_pascal_clock_receipt(b.current,{{PascalClockDomain::power_limit,2,265000,450000,{},PascalClockKind::maximum},
+   {PascalClockDomain::power_limit,2,250000,400000},{PascalClockDomain::volt_rel,0,1200000,1212500,{},PascalClockKind::maximum}});
+  const auto copy=decode_weight_receipt(encode_weight_receipt(receipt));
+  check(copy.clocks.size()==3&&derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
+        "Power and voltage limits did not survive the receipt");
+  PowerWeightTransaction worker(b.api(), nullptr, b.current.adapter);
+  check(worker.run(PowerWeightOperation::apply, receipt).ok && b.current.image == derive_weight_receipt(receipt).clock_plan.image &&
+        b.current.image != original, "Cannot activate the BIOS limits");
+  check(worker.run(PowerWeightOperation::remove, b.durable).ok && b.current.image == original && !b.active,
+        "Restore must recover the original BIOS limits");
+ }
  {
   Bench b;const auto r=b.make();
   const auto copy=decode_weight_receipt(encode_weight_receipt(r));

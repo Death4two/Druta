@@ -6,6 +6,7 @@
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <utility>
 
@@ -30,11 +31,17 @@ const char* domain_name(PascalClockDomain domain, bool state_targets) {
         case PascalClockDomain::leg: return "LEG";
         case PascalClockDomain::vps: return "VPS";
         case PascalClockDomain::gpu_cache: return "GPU CACHE";
+        case PascalClockDomain::volt_rel: return "REL";
+        case PascalClockDomain::volt_alt: return "ALT";
+        case PascalClockDomain::volt_ov: return "OV";
+        case PascalClockDomain::volt_min: return "VMIN";
         default: return "";
     }
 }
 
 std::string field_name(PascalClockDomain domain, PascalClockKind kind, bool state_targets) {
+    if (firmware_group(domain) == FirmwareGroup::power)
+        return kind == PascalClockKind::minimum ? tr("Minimum") : kind == PascalClockKind::maximum ? tr("Maximum") : tr("Rated");
     std::string name = domain_name(domain, state_targets);
     if (kind == PascalClockKind::minimum) name += std::string(" ") + tr("min");
     if (kind == PascalClockKind::maximum) name += std::string(" ") + tr("max");
@@ -43,6 +50,18 @@ std::string field_name(PascalClockDomain domain, PascalClockKind kind, bool stat
 
 std::string state_name(int pstate) {
     return pstate == -1 ? tr("All states") : "P" + std::to_string(pstate);
+}
+
+const char* limit_unit(PascalClockDomain domain) {
+    return domain == PascalClockDomain::power_limit ? "W" : domain == PascalClockDomain::current_limit ? "A" : "mV";
+}
+
+std::string limit_name(const PascalClockTable& table, int row) {
+    for (const auto& field : table.fields)
+        if (field.pstate == row && field.board && firmware_group(field.domain) == FirmwareGroup::power) return tr("Board power");
+    char text[96];
+    std::snprintf(text, sizeof text, tr("Limit %d"), row);
+    return text;
 }
 
 template<class Rows, class Field>
@@ -61,7 +80,14 @@ bool has_writable_pascal_clock(const PascalClockTable* table, PascalClockDomain 
     });
 }
 
+bool has_firmware_group(const PascalClockTable* table, FirmwareGroup group) {
+    return table && table->ok && std::any_of(table->fields.begin(), table->fields.end(), [&](const auto& field) {
+        return firmware_group(field.domain) == group && writable(field);
+    });
+}
+
 double pascal_clock_display_value(const PascalClockField& field, int raw) {
+    if (firmware_group(field.domain) != FirmwareGroup::clocks) return raw / 1000.0;
     return pascal_clock_percent(field.pstate, field.kind) || !pascal_clock_doubled(field.domain) ? raw : raw * 0.5;
 }
 
@@ -144,13 +170,16 @@ void draw_field(PascalClockViewState& view, const PascalClockTable& table, const
     ImGui::TableSetColumnIndex(1);
     ImGui::BeginDisabled(!editable || stale);
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::SliderInt("##slider", &value, field.minimum, field.maximum, " ", ImGuiSliderFlags_NoInput))
+    if (ImGui::SliderInt("##slider", &value, field.minimum, field.maximum, " ", ImGuiSliderFlags_NoInput)) {
+        value = std::clamp((value + field.step / 2) / field.step * field.step, field.minimum, field.maximum);
         view.stage(field, value);
+    }
     ImGui::TableSetColumnIndex(2);
     double number = pascal_clock_display_value(field, value);
-    const double step = pascal_clock_display_value(field, 1);
+    const double step = pascal_clock_display_value(field, field.step);
     ImGui::SetNextItemWidth(-1);
-    if (ImGui::InputDouble("##value", &number, step, 0.0, ratio ? "%.0f" : "%.1f",
+    if (ImGui::InputDouble("##value", &number, step, 0.0,
+                           ratio ? "%.0f" : firmware_group(field.domain) == FirmwareGroup::voltage ? "%.2f" : "%.1f",
                            ImGuiInputTextFlags_EnterReturnsTrue) && std::isfinite(number)) {
         view.stage(field, pascal_clock_raw_value(field, number));
     }
@@ -176,7 +205,7 @@ void draw_controls(PascalClockViewState& state, const PascalClockTable& table, b
     std::vector<int> states;
     bool ratios = false, shared_limits = false;
     for (const auto& field : table.fields) {
-        if (!writable(field)) continue;
+        if (!writable(field) || firmware_group(field.domain) != FirmwareGroup::clocks) continue;
         if (field.pstate == -1) (table.state_targets ? shared_limits : ratios) = true;
         else if (std::find(states.begin(), states.end(), field.pstate) == states.end())
             states.push_back(field.pstate);
@@ -192,7 +221,7 @@ void draw_controls(PascalClockViewState& state, const PascalClockTable& table, b
     const float frame_height = ImGui::GetFrameHeight();
     const float input_chrome = 2 * (style.FramePadding.x + frame_height + style.ItemInnerSpacing.x);
     float label_width = 0;
-    for (const auto& field : table.fields)
+    for (const auto& field : table.fields) if (firmware_group(field.domain) == FirmwareGroup::clocks)
         label_width = std::max(label_width, ImGui::CalcTextSize(field_name(field.domain, field.kind, table.state_targets).c_str()).x);
     const float target_width = ImGui::CalcTextSize("9999.9 MHz").x;
     enum class Group { states, limits, ratios };
@@ -200,7 +229,8 @@ void draw_controls(PascalClockViewState& state, const PascalClockTable& table, b
         const bool ratio = group == Group::ratios;
         const auto shown = [&](const PascalClockField& field) {
             const bool percent = pascal_clock_percent(field.pstate, field.kind);
-            return field.pstate == pstate && writable(field) && percent == ratio &&
+            return firmware_group(field.domain) == FirmwareGroup::clocks &&
+                field.pstate == pstate && writable(field) && percent == ratio &&
                 (ratio || (field.kind != PascalClockKind::state) == (group == Group::limits));
         };
         if (std::none_of(table.fields.begin(), table.fields.end(), shown)) return;
@@ -262,9 +292,69 @@ void draw_controls(PascalClockViewState& state, const PascalClockTable& table, b
 }
 }
 
+namespace {
+template<class Shown>
+void draw_limit_table(PascalClockViewState& state, const PascalClockTable& table, bool editable, const char* title,
+                      const char* unit, const Shown& shown) {
+    float label = 0;
+    for (const auto& field : table.fields)
+        if (shown(field)) label = std::max(label, ImGui::CalcTextSize(field_name(field.domain, field.kind, true).c_str()).x);
+    const auto& style = ImGui::GetStyle();
+    const float input = std::ceil(ImGui::CalcTextSize("9999.99").x +
+        2 * (style.FramePadding.x + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x)) + 1;
+    if (!ImGui::BeginTable(title, 3, ImGuiTableFlags_SizingStretchProp)) return;
+    ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed, label);
+    ImGui::TableSetupColumn(title, ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    ImGui::TableSetupColumn(unit, ImGuiTableColumnFlags_WidthFixed, input);
+    ImGui::TableHeadersRow();
+    for (const auto& field : table.fields)
+        if (shown(field)) draw_field(state, table, field, editable, {}, false);
+    ImGui::EndTable();
+}
+
+void draw_power_limits(PascalClockViewState& state, const PascalClockTable& table, bool editable) {
+    std::vector<int> rows;
+    int board = -1;
+    for (const auto& field : table.fields) {
+        if (firmware_group(field.domain) != FirmwareGroup::power || !writable(field)) continue;
+        if (std::find(rows.begin(), rows.end(), field.pstate) == rows.end()) rows.push_back(field.pstate);
+        if (field.board) board = field.pstate;
+    }
+    if (std::find(rows.begin(), rows.end(), state.selected_limit) == rows.end())
+        state.selected_limit = board >= 0 ? board : rows.front();
+    // Nothing in the table names the other rows, so each shows its rated value beside its number.
+    const auto caption = [&](int row) {
+        std::string text = limit_name(table, row);
+        for (const auto& field : table.fields) {
+            if (field.pstate != row || field.kind != PascalClockKind::state ||
+                firmware_group(field.domain) != FirmwareGroup::power) continue;
+            char value[48];
+            std::snprintf(value, sizeof value, " (%.1f %s)", field.current / 1000.0, limit_unit(field.domain));
+            text += value;
+        }
+        return text;
+    };
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    if (ImGui::BeginCombo(tr_label("Power or current limit"), caption(state.selected_limit).c_str())) {
+        for (int row : rows) {
+            const bool selected = row == state.selected_limit;
+            if (ImGui::Selectable(caption(row).c_str(), selected)) state.selected_limit = row;
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    const char* unit = "W";
+    for (const auto& field : table.fields)
+        if (field.pstate == state.selected_limit && field.domain == PascalClockDomain::current_limit) unit = "A";
+    draw_limit_table(state, table, editable, tr("BIOS limit"), unit, [&](const PascalClockField& field) {
+        return firmware_group(field.domain) == FirmwareGroup::power && field.pstate == state.selected_limit && writable(field);
+    });
+}
+}
+
 PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const PascalClockTable* table,
                                uint64_t generation, bool edit_enabled, bool apply_enabled,
-                               const std::optional<PascalClockReference>& reference) {
+                               const std::optional<PascalClockReference>& reference, std::optional<FirmwareGroup> group) {
     PascalClockApply confirmed;
     state.sync(generation);
     ImGui::PushID("PascalClockSliders");
@@ -273,9 +363,25 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
             const auto row = matching_row(table->fields, draft);
             return row != table->fields.end() && row->current == draft.value;
         }), state.drafts.end());
-        draw_controls(state, *table, edit_enabled, reference);
+        const auto draws = [&](FirmwareGroup wanted) {
+            return (!group || *group == wanted) && has_firmware_group(table, wanted);
+        };
+        if (draws(FirmwareGroup::clocks)) draw_controls(state, *table, edit_enabled, reference);
+        if (draws(FirmwareGroup::power)) {
+            if (!group) ImGui::SeparatorText(tr("BIOS power and current limits"));
+            draw_power_limits(state, *table, edit_enabled);
+        }
+        if (draws(FirmwareGroup::voltage)) {
+            if (!group) ImGui::SeparatorText(tr("BIOS voltage limits"));
+            draw_limit_table(state, *table, edit_enabled, tr("BIOS voltage limit"), "mV", [](const PascalClockField& field) {
+                return firmware_group(field.domain) == FirmwareGroup::voltage && writable(field);
+            });
+        }
     }
-    if (!state.drafts.empty()) {
+    const auto drafted = [&](FirmwareGroup wanted) {
+        return std::any_of(state.drafts.begin(), state.drafts.end(), [&](const auto& edit) { return firmware_group(edit.domain) == wanted; });
+    };
+    if (group ? drafted(*group) : !state.drafts.empty()) {
         const bool current = state.current(table);
         const bool can_apply = current && edit_enabled && apply_enabled;
         if (!can_apply) state.reviewing = false;
@@ -295,7 +401,8 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
             ImGui::TextWrapped(tr("On XP x64, use F8 to enter Safe Mode and run Druta's manual cleanup if the display fails."));
         }
         ImGui::BeginDisabled(!can_apply || state.reviewing);
-        if (ImGui::Button(tr_label("Review clock changes"))) state.reviewing = true;
+        const bool limits = drafted(FirmwareGroup::power) || drafted(FirmwareGroup::voltage);
+        if (ImGui::Button(limits ? tr_label("Review BIOS changes") : tr_label("Review clock changes"))) state.reviewing = true;
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button(tr_label("Discard drafts"))) state.discard();
@@ -303,6 +410,13 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
             for (const auto& edit : state.drafts) {
                 const auto row = matching_row(table->fields, edit);
                 if (row == table->fields.end()) continue;
+                if (firmware_group(edit.domain) != FirmwareGroup::clocks) {
+                    const bool power = firmware_group(edit.domain) == FirmwareGroup::power;
+                    const auto name = (power ? limit_name(*table, edit.pstate) + "  " : std::string()) + field_name(edit.domain, edit.kind, true);
+                    ImGui::Text("%s   %.2f to %.2f %s", name.c_str(), pascal_clock_display_value(*row, edit.expected),
+                                pascal_clock_display_value(*row, edit.value), limit_unit(edit.domain));
+                    continue;
+                }
                 const bool ratio = pascal_clock_percent(edit.pstate, edit.kind);
                 const char* format = ratio ? "%s  %s %s   %.0f%% to %.0f%%" : "%s  %s %s   %.1f to %.1f MHz";
                 ImGui::Text(format, state_name(edit.pstate).c_str(), field_name(edit.domain, edit.kind, table->state_targets).c_str(),
@@ -318,6 +432,9 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
             }
             ImGui::TextWrapped(tr("Apply restarts the selected GPU. An unstable clock can leave the display black. "
                                "Druta records the original settings before applying the edit."));
+            if (limits)
+                ImGui::TextWrapped(tr("Higher power, current or voltage limits add heat and can damage the card. "
+                                   "Know what its power stage, cables and cooling can carry."));
             ImGui::TextWrapped(tr("If Windows cannot start normally, open an administrator command prompt in Safe Mode "
                                "and run druta-ui.exe --recover-clock-overrides from the Druta folder."));
             if (ImGui::Button(tr_label("Apply and refresh selected GPU"))) confirmed = state.confirm(table, can_apply);

@@ -218,6 +218,77 @@ void run_legacy_boost() {
         check(inspect_pascal_clocks(damaged, architecture).fields.size() == 18, "A boost pointer outside the image is ignored");
     }
 }
+void run_legacy_limits() {
+    using Kind = PascalClockKind;
+    const auto count = [](const PascalClockTable& table, FirmwareGroup group) {
+        return std::count_if(table.fields.begin(), table.fields.end(), [&](const auto& field) { return firmware_group(field.domain) == group; });
+    };
+    for (uint32_t architecture : {2u, 3u}) {
+        const auto rom = test::legacy_limits_fixture(architecture);
+        const auto table = inspect_pascal_clocks(rom, architecture);
+        const auto* board = find(table, Domain::power_limit, 2);
+        const auto* other = find(table, Domain::power_limit, 0, Kind::maximum);
+        const auto* current = find(table, Domain::current_limit, 3, Kind::maximum);
+        check(table.ok && count(table, FirmwareGroup::clocks) == 42 && count(table, FirmwareGroup::power) == (architecture == 2 ? 6 : 9) &&
+              board && board->board && board->current == 250000 && board->maximum == 1999000 && other && !other->board &&
+              other->current == 75000 && !find(table, Domain::power_limit, 1) && (architecture == 2 ? !current : current && current->current == 30000),
+              "The power table lists its used rows, the board's row and the rows in mA");
+        const auto* rel = find(table, Domain::volt_rel, 0, Kind::maximum);
+        const auto* ov = find(table, Domain::volt_ov, 0, Kind::minimum);
+        const auto* alt = find(table, Domain::volt_alt, 0, Kind::minimum);
+        check(count(table, FirmwareGroup::voltage) == 6 && rel && rel->current == 1200000 && rel->minimum == 825000 && rel->maximum == 1250000 &&
+              ov && ov->current == 1212500 && alt && alt->current == 1175000 && !find(table, Domain::volt_min, 0, Kind::minimum),
+              "The voltage limits decode inside the regulator's range, and an unused one stays out");
+        if (!board || !rel) continue;
+
+        const std::vector<PascalClockEdit> edits{{Domain::power_limit, 2, 250000, 400000}, {Domain::power_limit, 2, 265000, 450000, {}, Kind::maximum},
+                                                 {Domain::volt_rel, 0, 1200000, 1212500, {}, Kind::maximum}, {Domain::gpc, 0, 2785, 3001, {}, Kind::maximum}};
+        const auto plan = plan_pascal_clocks(rom, edits, architecture);
+        const auto word = [](const std::vector<uint8_t>& image, size_t at) {
+            return image[at] | uint32_t(image[at + 1]) << 8 | uint32_t(image[at + 2]) << 16 | uint32_t(image[at + 3]) << 24;
+        };
+        const size_t row = test::legacy_power_row(architecture, 2), voltage = test::legacy_voltage_row(2) + 6;
+        check(plan.ok && word(plan.image, row + 2) == 150000 && word(plan.image, row + 6) == 400000 && word(plan.image, row + 10) == 450000 &&
+              plan.image[row + 14] == 0xa5 && word(plan.image, voltage) == (1212500u | 0x5a400000u),
+              "Limits change with a clock in one edit, and the bits above a voltage stay as they are");
+        if (!plan.ok) continue;
+        auto reverse = edits;
+        for (auto& edit : reverse) std::swap(edit.expected, edit.value);
+        check(plan_pascal_clocks(plan.image, reverse, architecture, &table).image == rom, "Undoing the limits restores the exact image");
+
+        check(!plan_pascal_clocks(rom, {{Domain::power_limit, 2, 250000, 270000}}, architecture).ok &&
+              !plan_pascal_clocks(rom, {{Domain::power_limit, 2, 150000, 251000, {}, Kind::minimum}}, architecture).ok &&
+              !plan_pascal_clocks(rom, {{Domain::volt_alt, 0, 1212500, 1168750, {}, Kind::maximum}}, architecture).ok,
+              "Limits out of order are refused");
+        check(!plan_pascal_clocks(rom, {{Domain::power_limit, 2, 265000, 2000000, {}, Kind::maximum}}, architecture).ok &&
+              !plan_pascal_clocks(rom, {{Domain::volt_rel, 0, 1200000, 1256250, {}, Kind::maximum}}, architecture).ok &&
+              !plan_pascal_clocks(rom, {{Domain::power_limit, 2, 265001, 300000, {}, Kind::maximum}}, architecture).ok,
+              "Values outside the range and stale values are refused");
+
+        // Each table stands alone.
+        auto damaged = rom;
+        damaged[test::legacy_power_at] = 0x40;
+        auto partial = inspect_pascal_clocks(damaged, architecture);
+        check(partial.ok && count(partial, FirmwareGroup::power) == 0 && count(partial, FirmwareGroup::voltage) == 6 &&
+              count(partial, FirmwareGroup::clocks) == 42, "An unknown power table leaves clocks and voltages editable");
+        damaged = rom;
+        damaged[test::legacy_voltage_at] = 0x30;
+        partial = inspect_pascal_clocks(damaged, architecture);
+        check(partial.ok && count(partial, FirmwareGroup::voltage) == 0 && count(partial, FirmwareGroup::power) > 0,
+              "An unknown voltage map leaves the rest editable");
+        damaged = rom;
+        damaged[0x300] = 0x7f;
+        partial = inspect_pascal_clocks(damaged, architecture);
+        check(partial.ok && count(partial, FirmwareGroup::power) > 0 && count(partial, FirmwareGroup::voltage) == 6 &&
+              plan_pascal_clocks(damaged, {{Domain::power_limit, 2, 250000, 260000}}, architecture).ok,
+              "An unknown performance table leaves the limits editable");
+        damaged = rom;
+        damaged[0xc80] = 0x40;
+        partial = inspect_pascal_clocks(damaged, architecture);
+        rel = find(partial, Domain::volt_rel, 0, Kind::maximum);
+        check(rel && rel->minimum == 1137500 && rel->maximum == 1212500, "Without a regulator range the voltages stay inside the BIOS's own values");
+    }
+}
 // One edit changes one word of the image, its undo restores the image, and the ranges stay the original ones.
 bool round_trip(const std::vector<uint8_t>& rom, uint32_t architecture, Domain domain, size_t at) {
     const auto table = inspect_pascal_clocks(rom, architecture);
@@ -359,6 +430,7 @@ void run() {
     run_clock_previews();
     run_legacy_targets();
     run_legacy_boost();
+    run_legacy_limits();
     run_fermi_and_tesla();
     constexpr int ratio_max = 200;
     constexpr size_t sys_ratio_byte = 0x200 + 8 + 21 + 14, xbar_ratio_byte = sys_ratio_byte + 3;

@@ -23,7 +23,8 @@ struct Frame {
 
 Frame frame(PascalClockViewState& state, const PascalClockTable* table, uint64_t generation,
             const char* click = nullptr, bool edit = true, bool apply = true,
-            const std::optional<PascalClockReference>& reference = std::nullopt) {
+            const std::optional<PascalClockReference>& reference = std::nullopt,
+            std::optional<FirmwareGroup> group = {}) {
     constexpr const char* window = "Pascal clocks test";
     if (click) {
         const auto* w = ImGui::FindWindowByName(window);
@@ -36,7 +37,7 @@ Frame frame(PascalClockViewState& state, const PascalClockTable* table, uint64_t
     ImGui::SetNextWindowSize({1100, 740});
     ImGui::Begin(window);
     ImGui::LogToBuffer();
-    f.apply = draw_pascal_clock_sliders(state, table, generation, edit, apply, reference);
+    f.apply = draw_pascal_clock_sliders(state, table, generation, edit, apply, reference, group);
     f.text = ImGui::GetCurrentContext()->LogBuffer.c_str();
     ImGui::LogFinish();
     ImGui::End();
@@ -117,6 +118,44 @@ int main() {
         const auto review = frame(legacy, &targets, 1, "Review clock changes").text + frame(legacy, &targets, 1).text;
         check(review.find("1392.5 to 1600.0 MHz") != std::string::npos && review.find("89% to 95%") != std::string::npos,
               "The review names both the limit and the ratio");
+
+        PascalClockViewState limits;
+        targets.fields.insert(targets.fields.end(), {
+            {PascalClockDomain::power_limit, 0, 66000, 0, 1999000, Kind::state, 1000},
+            {PascalClockDomain::power_limit, 5, 150000, 0, 1999000, Kind::minimum, 1000, true},
+            {PascalClockDomain::power_limit, 5, 250000, 0, 1999000, Kind::state, 1000, true},
+            {PascalClockDomain::power_limit, 5, 265000, 0, 1999000, Kind::maximum, 1000, true},
+            {PascalClockDomain::current_limit, 7, 20000, 0, 500000, Kind::state, 100},
+            {PascalClockDomain::volt_rel, 0, 1137500, 825000, 1250000, Kind::minimum, 6250},
+            {PascalClockDomain::volt_rel, 0, 1200000, 825000, 1250000, Kind::maximum, 6250}});
+        const auto all = frame(limits, &targets, 1).text;
+        for (const char* text : {"GPC max", "BIOS power and current limits", "Board power (250.0 W)", "Rated", "BIOS voltage limits", "REL max", "1200.00"})
+            check(all.find(text) != std::string::npos, text);
+        const auto clocks = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::clocks).text;
+        const auto power = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::power).text;
+        const auto voltage = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::voltage).text;
+        check(clocks.find("GPC max") != std::string::npos && clocks.find("Board power") == std::string::npos && clocks.find("REL") == std::string::npos &&
+              power.find("Board power") != std::string::npos && power.find("GPC") == std::string::npos && power.find("REL") == std::string::npos &&
+              voltage.find("REL min") != std::string::npos && voltage.find("Board power") == std::string::npos && voltage.find("GPC") == std::string::npos,
+              "Each group shows only its own fields");
+        limits.selected_limit = 7;
+        check(frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::power).text.find("Limit 7 (20.0 A)") != std::string::npos,
+              "A current limit reads in amperes");
+        check(pascal_clock_raw_value(targets.fields[9], 300) == 300000 && pascal_clock_raw_value(targets.fields[13], 1212.5) == 1212500 &&
+              pascal_clock_display_value(targets.fields[13], 1200000) == 1200, "Limits read in W and mV");
+        limits.stage(targets.fields[9], 300000);
+        check(!limits.current(&targets) && frame(limits, &targets, 1).text.find("A power or current limit is out of order") != std::string::npos,
+              "A rated limit above its maximum cannot be reviewed");
+        limits.stage(targets.fields[10], 320000);
+        limits.stage(targets.fields[13], 1212500);
+        check(frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::clocks).text.find("Review") == std::string::npos,
+              "The clock section has no review for limits alone");
+        const auto checked = frame(limits, &targets, 1, "Review BIOS changes").text + frame(limits, &targets, 1).text;
+        check(checked.find("Board power  Rated   250.00 to 300.00 W") != std::string::npos &&
+              checked.find("REL max   1200.00 to 1212.50 mV") != std::string::npos && checked.find("can damage the card") != std::string::npos,
+              "The review names each limit in its unit and warns about damage");
+        const auto applied = frame(limits, &targets, 1, "Apply and refresh selected GPU").apply;
+        check(applied.edits.size() == 3, "Power and voltage limits apply together");
     }
 
     PascalClockViewState state;

@@ -12,11 +12,22 @@ enum class PascalClockDomain {
     gpc, xbar, sys, tfaw, trc, trfc, tras, trp, tcl, twl, trcd_rd, trcd_wr, rpre, wpre, cdlr,
     twr, w2r_bus, r2w_bus, pdex, pden2pdex, aond, tccdl, tccds, trefi, trrd, wrcrc,
     l2, memory, hub, video, pwr, display,
-    core, shader, host, leg, vps, gpu_cache  // Fermi and Tesla
+    core, shader, host, leg, vps, gpu_cache,  // Fermi and Tesla
+    // Kepler and Maxwell limits. pstate is the row of the power table, and 0 for a voltage.
+    power_limit, current_limit, volt_rel, volt_alt, volt_ov, volt_min
 };
+
+enum class FirmwareGroup { clocks, power, voltage };
+inline FirmwareGroup firmware_group(PascalClockDomain domain) {
+    using D = PascalClockDomain;
+    if (domain == D::power_limit || domain == D::current_limit) return FirmwareGroup::power;
+    return domain == D::volt_rel || domain == D::volt_alt || domain == D::volt_ov || domain == D::volt_min ?
+        FirmwareGroup::voltage : FirmwareGroup::clocks;
+}
 
 // state: a performance-state value, or Pascal's shared ratio at pstate -1.
 // The others come from the Kepler and Maxwell boost table; there pstate -1 means every state.
+// A power or current limit has its rated value as state, beside its minimum and maximum.
 enum class PascalClockKind { state, minimum, maximum, ratio };
 inline bool pascal_clock_percent(int pstate, PascalClockKind kind) {
     return kind == PascalClockKind::ratio || (kind == PascalClockKind::state && pstate == -1);
@@ -66,10 +77,13 @@ inline PascalTimingSample with_tfaw(PascalTimingSample sample, int cycles) {
 
 // pstate -1 denotes the shared master-program ratio in percent.
 // State fields: HAL 2 maxima or v0x40 independent targets, in MHz or doubled MHz.
+// Power is in mW, current in mA and voltage in uV.
 struct PascalClockField {
     PascalClockDomain domain;
     int pstate, current, minimum, maximum;
     PascalClockKind kind = PascalClockKind::state;
+    int step = 1;
+    bool board = false;  // the power row that the table names as the board's total
 };
 
 struct PascalClockTable {

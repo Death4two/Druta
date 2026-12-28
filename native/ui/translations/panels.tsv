@@ -1024,3 +1024,16 @@ Every voltage control of this card.	Todos os controles de tensão desta placa.	�
 Power and cooling	Energia e refrigeração	功耗与散热	功耗與散熱
 Offsets and rail limits	Offsets e limites das linhas	偏移与供电轨限制	偏移與供電軌限制
 Board voltage controller (I2C)	Controlador de tensão da placa (I2C)	板载电压控制器 (I2C)	板載電壓控制器 (I2C)
+Power or current limit	Limite de potência ou corrente	功耗或电流限制	功耗或電流限制
+Limit %d	Limite %d	限制 %d	限制 %d
+BIOS limit	Limite do BIOS	BIOS 限制	BIOS 限制
+BIOS voltage limit	Limite de tensão do BIOS	BIOS 电压限制	BIOS 電壓限制
+BIOS power and current limits	Limites de potência e corrente do BIOS	BIOS 功耗和电流限制	BIOS 功耗和電流限制
+BIOS voltage limits	Limites de tensão do BIOS	BIOS 电压限制	BIOS 電壓限制
+BIOS clock, power and voltage limits	Limites de clock, potência e tensão do BIOS	BIOS 频率、功耗和电压限制	BIOS 時脈、功耗和電壓限制
+Review BIOS changes	Revisar ajustes do BIOS	检查 BIOS 更改	檢查 BIOS 變更
+Unlock tuning controls to apply BIOS changes.	Desbloqueie os controles para aplicar os ajustes do BIOS.	解锁控制以应用 BIOS 更改。	解除控制鎖定以套用 BIOS 變更。
+Restore original BIOS values and refresh GPU	Restaurar valores originais do BIOS e reiniciar a GPU	还原原始 BIOS 值并重启 GPU	還原原始 BIOS 值並重新啟動 GPU
+A power or current limit is out of order: minimum, rated, maximum.	Um limite de potência ou corrente está fora de ordem: mínimo, nominal, máximo.	功耗或电流限制的顺序不正确：最小值、额定值、最大值。	功耗或電流限制的順序不正確：最小值、額定值、最大值。
+A voltage minimum is above its maximum.	Um mínimo de tensão está acima do máximo.	电压最小值高于最大值。	電壓最小值高於最大值。
+Higher power, current or voltage limits add heat and can damage the card. Know what its power stage, cables and cooling can carry.	Limites maiores de potência, corrente ou tensão geram mais calor e podem danificar a placa. Saiba o que o circuito de alimentação, os cabos e a refrigeração suportam.	提高功耗、电流或电压限制会增加发热，并可能损坏显卡。请了解供电、线缆和散热的承受能力。	提高功耗、電流或電壓限制會增加發熱，並可能損壞顯示卡。請了解供電、線材和散熱的承受能力。

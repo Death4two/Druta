@@ -1482,7 +1482,8 @@ std::vector<uint32_t> replaced_clock_offsets(const SessionSnapshot& snapshot);
 bool front_clock_fields(const SessionSnapshot& snapshot);
 void queue_front_pascal_clock_read(ViewState& state);
 void front_pascal_clock_panel(ViewState& state);
-void pascal_clock_panel(ViewState& state, bool front = false);
+void pascal_clock_panel(ViewState& state, bool front = false, std::optional<FirmwareGroup> group = {});
+void firmware_limits_panel(ViewState& state, FirmwareGroup group);
 bool show_pascal_clocks(const ViewState& state);
 const char* advanced_clock_title(const SessionSnapshot& snapshot);
 void live_identity(const SessionSnapshot& snapshot);
@@ -1547,7 +1548,7 @@ void focused_clocks(ViewState& state) {
         if (requested) ImGui::SetNextItemOpen(true);
         full = ImGui::CollapsingHeader(advanced_clock_title(s));
         if (requested) ImGui::SetScrollHereY(0.0f);
-        if (full) pascal_clock_panel(state);
+        if (full) pascal_clock_panel(state, false, FirmwareGroup::clocks);
     }
     state.open_pascal_clocks_requested = false;
     // The full table lists the running state too, so only one of the two is drawn.
@@ -1564,6 +1565,7 @@ void focused_power(ViewState& state) {
     if (s.data.enforced_power_w)
         ImGui::TextWrapped(tr("NVML enforced power limit: %s. This is separate from the configured request and actual draw."),
             number_text(s.data.enforced_power_w, "W").c_str());
+    firmware_limits_panel(state, FirmwareGroup::power);
     ImGui::Separator();
     focused_draft_buttons(state);
 }
@@ -2652,7 +2654,7 @@ void firmware_timing_panel(ViewState& state) {
     ImGui::SeparatorText(tr("nvtune timings"));
 }
 
-void pascal_clock_panel(ViewState& state, bool front) {
+void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGroup> group) {
     auto& s = *state.live;
     const bool busy = s.busy || s.opening;
     const auto* receipt = selected_override(state);
@@ -2664,7 +2666,8 @@ void pascal_clock_panel(ViewState& state, bool front) {
         !s.data.pascal_clock_active_receipt.empty() && receipt->id == s.data.pascal_clock_active_receipt;
     std::string restart_reason;
     const bool can_restart = restart_device_target(s, restart_reason, state.app_actions.administrator).has_value();
-    ImGui::PushID("pascal-clock-panel");
+    const bool limits = group && *group != FirmwareGroup::clocks;
+    ImGui::PushID(!limits ? "pascal-clock-panel" : *group == FirmwareGroup::power ? "bios-power-panel" : "bios-voltage-panel");
     if (!front || !s.data.pascal_clock_fresh) {
         ImGui::BeginDisabled(busy || !s.data.connected);
         if (ImGui::Button(tr("Read clock table"))) state.power_weights_intents.push_back({PowerWeightsIntent::Operation::read_clocks, {}});
@@ -2684,8 +2687,9 @@ void pascal_clock_panel(ViewState& state, bool front) {
     const auto* table = front ? front_clock_table(s) : s.data.pascal_clocks.get();
     auto apply = draw_pascal_clock_sliders(state.pascal_clock_view, table, s.generation,
                                            editable, editable && state.controls_unlocked && can_restart,
-                                           clock_preview_reference(state));
-    if (editable && !state.controls_unlocked) ImGui::TextWrapped(tr("Unlock tuning controls to apply clock changes."));
+                                           clock_preview_reference(state), group);
+    if (editable && !state.controls_unlocked)
+        ImGui::TextWrapped("%s", limits ? tr("Unlock tuning controls to apply BIOS changes.") : tr("Unlock tuning controls to apply clock changes."));
     if (!busy && !can_restart && (!front || front_clock_fields(s) || (receipt && receipt->is_pascal_clocks())))
         ImGui::TextWrapped("%s", restart_reason.c_str());
     if (!apply.edits.empty())
@@ -2709,7 +2713,7 @@ void pascal_clock_panel(ViewState& state, bool front) {
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::BeginDisabled(busy || !state.controls_unlocked || !can_restart);
-            if (ImGui::Button(tr("Restore original clocks and refresh GPU")))
+            if (ImGui::Button(limits ? tr("Restore original BIOS values and refresh GPU") : tr("Restore original clocks and refresh GPU")))
                 state.power_weights_intents.push_back(PowerWeightsIntent::for_receipt(PowerWeightsIntent::Operation::remove,*receipt,s.generation,front));
             ImGui::EndDisabled();
         }
@@ -2727,7 +2731,14 @@ void front_pascal_clock_panel(ViewState& state) {
     const char* caption = s.data.pascal_clocks && s.data.pascal_clocks->state_targets ?
         tr("Clock targets") : tr("Clock ceilings and ratios");
     ImGui::SeparatorText(caption);
-    pascal_clock_panel(state, true);
+    pascal_clock_panel(state, true, FirmwareGroup::clocks);
+}
+
+// The power or voltage part of the same BIOS edit, for the page that has the other controls of that kind.
+void firmware_limits_panel(ViewState& state, FirmwareGroup group) {
+    if (!has_firmware_group(front_clock_table(*state.live), group)) return;
+    ImGui::SeparatorText(group == FirmwareGroup::power ? tr("BIOS power and current limits") : tr("BIOS voltage limits"));
+    pascal_clock_panel(state, true, group);
 }
 
 const char* advanced_clock_title(const SessionSnapshot& snapshot) {
@@ -3045,6 +3056,8 @@ void focused_voltage(ViewState& state) {
     draw_daily_rail_controls(s, state.controls_unlocked, false, state.advanced_view, state.commands);
     if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s", state.advanced_view.notice.c_str());
     focused_draft_buttons(state);
+    queue_front_pascal_clock_read(state);
+    firmware_limits_panel(state, FirmwareGroup::voltage);
     ImGui::Separator();
 
     const bool tables=std::exchange(state.open_voltage_tables_requested,false);
@@ -3138,8 +3151,10 @@ void classic_advanced_sections(ViewState& state) {
     if (ClassicSection section{tr("Registry / BIOS overrides"), 0,
         tr("Applying changes refreshes the selected GPU. Relationship weights and board maximum overrides persist until removed. "
         "Firmware clock settings last for the driver session.")}) {
+        const auto arch = s.data.clock_architecture;
+        const bool board_limits = arch && (*arch == DC_ARCH_KEPLER || *arch == DC_ARCH_MAXWELL);
         if (show_pascal_clocks(state))
-            sub(advanced_clock_title(*state.live), clocks, true, [&]{ pascal_clock_panel(state); });
+            sub(board_limits ? tr("BIOS clock, power and voltage limits") : advanced_clock_title(s), clocks, true, [&]{ pascal_clock_panel(state); });
         if(show_maxwell_power_panel(state))
             sub(tr("Experimental Maxwell power table"), weights||ceiling, true, [&]{ board_maximum_panel(state, false); });
         else {

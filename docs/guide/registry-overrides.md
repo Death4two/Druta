@@ -77,7 +77,9 @@ understand is missing or read-only.
 
 On Fermi cards (GTX 400 and 500) the editor has one setting, **Always use the high memory
 voltage**. The driver then never lowers the memory voltage at lower memory clocks. No Fermi card has
-been tested with it. Other cards before the GTX 10 series have no settings here.
+been tested with it. Other cards before the GTX 10 series have no settings here. On Kepler and
+Maxwell, change the BIOS power, current and voltage limits
+[together with the clocks](per-domain-clocks.md#bios-power-current-and-voltage-limits).
 
 Beside the editor are the older panels **Power relationship weights** and
 **Board maximum**; Maxwell cards have **Experimental Maxwell power table**

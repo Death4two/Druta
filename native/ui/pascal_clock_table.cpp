@@ -13,6 +13,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace druta::ui {
 namespace {
@@ -144,7 +145,8 @@ private:
     }
 };
 
-struct LocatedField { PascalClockField field; size_t offset; };
+// mask: the bits of a 32-bit word that hold the value, or 0 for the layouts of the clock tables.
+struct LocatedField { PascalClockField field; size_t offset; uint32_t mask = 0; };
 struct Decoded { PascalClockTable table; std::vector<LocatedField> located; };
 
 // GP10x BIOS clock-domain HAL 2 maps indices 0, 1, 3 to GPC2, XBAR2, SYS2.
@@ -258,6 +260,13 @@ void add_states(Decoded& out, const Directory& dir, const Programs& tables,
     }
 }
 
+void add_table(const Directory& dir, std::vector<Span>& tables, Span table) {
+    dir.own(table, true);
+    require(std::none_of(tables.begin(), tables.end(), [&](Span other) { return table.overlaps(other); }),
+            "Two BIOS tables overlap");
+    tables.push_back(table);
+}
+
 // The BIOS clock index shared by the Kepler and Maxwell performance and boost tables.
 constexpr std::array<PascalClockDomain, 9> legacy_clocks{
     PascalClockDomain::gpc, PascalClockDomain::xbar, PascalClockDomain::l2, PascalClockDomain::memory,
@@ -283,7 +292,7 @@ ClockColumns clock_columns(unsigned list) {
 // Boost limits, and the share of the graphics clock that XBAR, L2 and SYS run at while boosting.
 // Entry: clock index in bits 0-4 (16 disables it), state in bits 5-9 (16 means every state), minimum,
 // maximum. Each dependent clock follows as index, percent, minimum, maximum.
-std::vector<LocatedField> legacy_boost(const Directory& dir, Span perf, const std::set<int>& states) {
+std::vector<LocatedField> legacy_boost(const Directory& dir, std::vector<Span>& tables, const std::set<int>& states) {
     std::vector<LocatedField> out;
     const auto pointer = dir.pointer('P', 0x30, true);
     if (!pointer) return out;
@@ -294,9 +303,7 @@ std::vector<LocatedField> legacy_boost(const Directory& dir, Span perf, const st
     require(b[at] == 0x11 && header >= 6 && entry >= 6 && (!subs || sub >= 6) && count <= 32 && subs <= 32,
             "Unrecognized boost table layout");
     const unsigned stride = entry + sub * subs;
-    const Span extent{at, header + count * stride};
-    dir.own(extent, true);
-    require(!extent.overlaps(perf), "Boost and performance tables overlap");
+    add_table(dir, tables, {at, header + count * stride});
     const auto add = [&](unsigned clock, int pstate, PascalClockKind kind, int value, size_t offset) {
         LocatedField located{{legacy_clocks[clock], pstate, value, value, value, kind}, offset};
         require(std::none_of(out.begin(), out.end(), [&](const auto& old) {
@@ -347,6 +354,96 @@ std::optional<int> legacy_memory_top(const Directory& dir, int highest) {
         if (low <= highest && highest <= high && high <= int(frequency_mask)) top = std::max(top.value_or(0), high);
     }
     return top;
+}
+
+// The power table: byte 0 is the version, then header size, row size and rows. A row is its class in bits 0-3
+// (0 and 7 are unused), the unit in bit 4 (1 is mA), the sensor input, then minimum, rated and maximum.
+// nvlddmkm.sys 391.35 reads version 0x20 at 0x68C00C and 0x30 at 0x68C96C.
+std::vector<LocatedField> legacy_power(const Directory& dir, std::vector<Span>& tables) {
+    constexpr int highest_mw = 1999000, highest_ma = 500000;
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 0x2c);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 4}, true);
+    const unsigned version = b[at], header = b[at + 1], stride = b[at + 2], count = b[at + 3];
+    const unsigned total = version == 0x20 ? 9 : 10;
+    require((version == 0x20 || version == 0x30) && header >= 4 && stride >= 22 && count <= 32,
+            "Unrecognized power table layout");
+    add_table(dir, tables, {at, header + count * stride});
+    for (unsigned i = 0; i < count; ++i) {
+        const size_t row = at + header + i * stride;
+        const unsigned type = b[row] & 15;
+        const uint32_t low = le32(b, row + 2), rated = le32(b, row + 6), high = le32(b, row + 10);
+        if (!type || type == 7 || !high || low > rated || rated > high || high > INT32_MAX) continue;
+        const bool current = b[row] & 16;
+        PascalClockField field{current ? PascalClockDomain::current_limit : PascalClockDomain::power_limit,
+                               int(i), 0, 0, std::max(int(high), current ? highest_ma : highest_mw)};
+        field.step = current ? 100 : 1000;
+        field.board = header > total && b[at + total] == i;
+        const auto add = [&](PascalClockKind kind, uint32_t value, unsigned offset) {
+            field.kind = kind;
+            field.current = int(value);
+            out.push_back({field, row + offset, UINT32_MAX});
+        };
+        add(PascalClockKind::minimum, low, 2);
+        add(PascalClockKind::state, rated, 6);
+        add(PascalClockKind::maximum, high, 10);
+    }
+    return out;
+}
+
+// The voltage limits: rows of the voltage map (BIT P + 0x20) that its header names. The driver computes each limit
+// from the chip's leakage and temperature, then holds it between the minimum and maximum of the row, both signed
+// 22-bit microvolts. nvlddmkm.sys 391.35 reads this version at 0x6A4E34. The voltage table (BIT P + 0x0C) has the
+// range of the regulator.
+std::vector<LocatedField> legacy_voltage(const Directory& dir, std::vector<Span>& tables) {
+    using D = PascalClockDomain;
+    constexpr uint32_t mask = 0x3fffff, sign = 0x200000;
+    constexpr int highest_uv = 2000000;
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 0x20);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 4}, true);
+    const unsigned header = b[at + 1], stride = b[at + 2], count = b[at + 3];
+    require(b[at] == 0x20 && header >= 9 && stride >= 34, "Unrecognized voltage map layout");
+    add_table(dir, tables, {at, header + count * stride});
+    std::set<unsigned> rows;
+    int lowest = INT32_MAX, highest = 0;
+    for (const auto& [domain, selector] : {std::pair{D::volt_rel, 7u}, {D::volt_alt, 12u}, {D::volt_ov, 8u}, {D::volt_min, 9u}}) {
+        if (selector >= header) continue;
+        const unsigned index = b[at + selector];
+        if (index >= count || !rows.insert(index).second) continue;
+        const size_t row = at + header + index * stride;
+        const uint32_t low = le32(b, row + 2) & mask, high = le32(b, row + 6) & mask;
+        if (!low || !high || (low | high) & sign || low > high) continue;
+        lowest = std::min(lowest, int(low));
+        highest = std::max(highest, int(high));
+        for (const auto& [kind, value, offset] : {std::tuple{PascalClockKind::minimum, low, 2u}, {PascalClockKind::maximum, high, 6u}})
+            out.push_back({{domain, 0, int(value), 0, 0, kind, 6250}, row + offset, mask});
+    }
+    if (out.empty()) return out;
+    try {
+        const auto range = dir.pointer('P', 0x0c);
+        if (range) {
+            dir.own({*range, 18}, true);
+            if (b[*range] == 0x50 && b[*range + 1] >= 18) {
+                const uint32_t low = le32(b, *range + 10), high = le32(b, *range + 14);
+                if (low && low < high && high <= uint32_t(highest_uv)) {
+                    lowest = std::min(lowest, int(low));
+                    highest = std::max(highest, int(high));
+                }
+            }
+        }
+    } catch (const std::exception&) {}
+    for (auto& located : out) {
+        located.field.minimum = lowest;
+        located.field.maximum = highest;
+    }
+    return out;
 }
 
 struct StateTable { Span extent; std::set<int> states; bool memory_band = true; };
@@ -414,21 +511,43 @@ StateTable column_states(Decoded& out, const Directory& dir, size_t at, bool kep
     return table;
 }
 
-void add_legacy_targets(Decoded& out, const Directory& dir, uint32_t architecture, const PascalClockTable* original) {
+StateTable add_state_targets(Decoded& out, const Directory& dir, uint32_t architecture, bool kepler) {
     const auto perf = dir.pointer('P', 0, true);
     require(perf.has_value(), "Missing performance table pointer");
     const auto& b = dir.bytes;
     const size_t at = *perf;
     dir.own({at, 6}, true);
-    const bool kepler = architecture == DC_ARCH_KEPLER || architecture == DC_ARCH_MAXWELL;
     dir.own({at, std::max<size_t>(b[at + 1], 6)}, true);
     const bool words = architecture == DC_ARCH_TESLA && (b[at] == 0x25 || b[at] == 0x30 || b[at] == 0x35);
-    const auto table = words ? tesla_states(out, dir, at) : column_states(out, dir, at, kepler);
-    // The boost table is separate: without one the state targets stay editable.
-    if (kepler) try {
-        const auto boost = legacy_boost(dir, table.extent, table.states);
-        out.located.insert(out.located.end(), boost.begin(), boost.end());
-    } catch (const std::exception&) {}
+    return words ? tesla_states(out, dir, at) : column_states(out, dir, at, kepler);
+}
+
+void add_legacy_targets(Decoded& out, const Directory& dir, uint32_t architecture, const PascalClockTable* original) {
+    const bool kepler = architecture == DC_ARCH_KEPLER || architecture == DC_ARCH_MAXWELL;
+    StateTable table{};
+    std::vector<Span> tables;
+    // Each table stands alone: one that is missing or has another layout leaves the others editable.
+    std::string clock_error;
+    try {
+        table = add_state_targets(out, dir, architecture, kepler);
+        tables.push_back(table.extent);
+    } catch (const std::exception& e) {
+        if (!kepler) throw;
+        clock_error = e.what();
+        out.located.clear();
+    }
+    if (kepler) {
+        const auto add = [&](auto read) {
+            try {
+                const auto fields = read();
+                out.located.insert(out.located.end(), fields.begin(), fields.end());
+            } catch (const std::exception&) {}
+        };
+        if (clock_error.empty()) add([&] { return legacy_boost(dir, tables, table.states); });
+        add([&] { return legacy_power(dir, tables); });
+        add([&] { return legacy_voltage(dir, tables); });
+        if (out.located.empty()) throw std::runtime_error(clock_error.empty() ? "No firmware clock fields" : clock_error);
+    }
     out.table.state_targets = true;
     if (original) {
         require(original->ok && original->state_targets && original->device_id == out.table.device_id,
@@ -453,13 +572,14 @@ void add_legacy_targets(Decoded& out, const Directory& dir, uint32_t architectur
     auto fields = out.located;
     for (auto& located : fields) {
         auto& f = located.field;
+        if (firmware_group(f.domain) != FirmwareGroup::clocks) continue;
         if (f.kind == PascalClockKind::ratio) {
             f.minimum = minimum_ratio;
             f.maximum = maximum_ratio;
             continue;
         }
         int highest = f.current;
-        for (const auto& [peer, unused] : out.located) {
+        for (const auto& [peer, unused_at, unused_mask] : out.located) {
             if (peer.domain != f.domain || (peer.kind != f.kind && !(limit_kind(peer.kind) && limit_kind(f.kind)))) continue;
             f.minimum = std::min(f.minimum, peer.current);
             highest = std::max(highest, peer.current);
@@ -622,11 +742,17 @@ const char* pascal_clock_conflict(const std::vector<PascalClockField>& fields, c
         return edit == edits.end() ? field.current : edit->value;
     };
     for (const auto& low : fields) {
-        if (low.kind != PascalClockKind::minimum) continue;
-        for (const auto& high : fields)
-            if (high.kind == PascalClockKind::maximum && high.domain == low.domain && high.pstate == low.pstate &&
-                value(low) > value(high))
-                return "A boost minimum is above its maximum.";
+        const auto group = firmware_group(low.domain);
+        const bool power = group == FirmwareGroup::power;
+        if (low.kind != PascalClockKind::minimum && !(power && low.kind == PascalClockKind::state)) continue;
+        for (const auto& high : fields) {
+            const bool above = high.kind == PascalClockKind::maximum ||
+                (power && low.kind == PascalClockKind::minimum && high.kind == PascalClockKind::state);
+            if (!above || high.domain != low.domain || high.pstate != low.pstate || value(low) <= value(high)) continue;
+            return power ? "A power or current limit is out of order: minimum, rated, maximum." :
+                group == FirmwareGroup::voltage ? "A voltage minimum is above its maximum." :
+                "A boost minimum is above its maximum.";
+        }
     }
     return nullptr;
 }
@@ -798,7 +924,10 @@ PascalClockPlan plan_pascal_clocks(const Bytes& image, const std::vector<PascalC
             require(edit.expected == f.current, "Captured clock field changed since inspection");
             require(f.current >= f.minimum && f.current <= f.maximum, "Captured clock exceeds the qualified range");
             require(edit.value >= f.minimum && edit.value <= f.maximum, "Clock setting exceeds the qualified range");
-            if (pascal_clock_percent(f.pstate, f.kind)) {
+            if (it->mask) {
+                const uint32_t word = (le32(image, it->offset) & ~it->mask) | (uint32_t(edit.value) & it->mask);
+                for (unsigned j = 0; j < 4; ++j) patched[it->offset + j] = static_cast<uint8_t>(word >> (8 * j));
+            } else if (pascal_clock_percent(f.pstate, f.kind)) {
                 patched[it->offset] = static_cast<uint8_t>(edit.value);
             } else if (decoded.table.state_targets) {
                 // A boost limit is a whole word, but none that reaches here uses the two upper bits.
