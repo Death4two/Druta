@@ -188,6 +188,7 @@ void row(uint64_t key, const char* label, const ControlState& c, const char* sto
     if (!label_cell) hint(c.detail);
     ImGui::TableNextColumn();
     const float width = ImGui::GetContentRegionAvail().x;
+    const bool tenths = action.advanced && action.advanced->kind == AdvancedKind::xbar_ratio;
     const bool slider = c.low && c.high && std::isfinite(*c.low) && std::isfinite(*c.high)
         && *c.low < *c.high && (keep_slider || verbose || width > u(190));
     const bool stacked = slider && !verbose && width <= u(190);
@@ -197,7 +198,8 @@ void row(uint64_t key, const char* label, const ControlState& c, const char* sto
     ImGui::BeginDisabled(!gate && !soft_gate);
     if (slider) {
         ImGui::SetNextItemWidth(verbose || stacked ? -1 : width - u(92) - ImGui::GetStyle().ItemSpacing.x);
-        if (whole_number_slider("##slider", d.value, *c.low, *c.high, verbose ? " " : "%lld", ImGuiSliderFlags_NoInput)) {
+        if (tenths ? percent_slider("##slider", d.value, *c.low, *c.high, "%.1f", ImGuiSliderFlags_NoInput) :
+            whole_number_slider("##slider", d.value, *c.low, *c.high, verbose ? " " : "%lld", ImGuiSliderFlags_NoInput)) {
             d.dirty = true; d.initialized = true;
         }
         flash_gate(); editing = ImGui::IsItemActive(); if (!verbose && !stacked) ImGui::SameLine();
@@ -206,7 +208,7 @@ void row(uint64_t key, const char* label, const ControlState& c, const char* sto
     ImGui::SetNextItemWidth(verbose || stacked ? -1 : slider ? u(92) : -1);
     const auto tone = input_tone ? input_tone(d.value) : std::nullopt;
     if (tone) ImGui::PushStyleColor(ImGuiCol_Text, *tone);
-    if (whole_number_input("##value", d.value)) { d.dirty = true; d.initialized = true; }
+    if (tenths ? ImGui::InputDouble("##value", &d.value, 0, 0, "%.2f") : whole_number_input("##value", d.value)) { d.dirty = true; d.initialized = true; }
     if (tone) ImGui::PopStyleColor();
     flash_gate(); d.editing = editing || ImGui::IsItemActive();
     ImGui::EndDisabled();
@@ -666,6 +668,7 @@ void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool ve
         if (c.id.kind == AdvancedKind::clock_domain &&
             std::find(replaced.begin(), replaced.end(), c.id.domain) != replaced.end()) return false;
         if (group == OffsetGroup::all) return true;
+        if (c.id.kind == AdvancedKind::xbar_ratio) return group == OffsetGroup::daily_clocks;
         if (c.id.kind != AdvancedKind::clock_domain) return false;
         return group == OffsetGroup::additional_memory ? c.id.domain == 2 : c.id.domain != 2;
     };
@@ -679,8 +682,9 @@ void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool ve
                 if (!c.observed_clocks.empty() || c.clock_check == ClockCheck::known_pattern)
                     name = clock_domain_label(s, c).text;
                 if (clock_check_row(s, c, name.c_str(), unlocked, verbose, commands)) continue;
-                const bool xoc_required = c.id.kind == AdvancedKind::msvdd || (c.id.kind == AdvancedKind::clock_domain && c.id.domain == 2);
-                row(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain, name.c_str(), c.state, tr("Stock"), cmd, s, unlocked, verbose, state, commands, c.binding, false,
+                const bool ratio = c.id.kind == AdvancedKind::xbar_ratio;
+                const bool xoc_required = ratio || c.id.kind == AdvancedKind::msvdd || (c.id.kind == AdvancedKind::clock_domain && c.id.domain == 2);
+                row(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain, name.c_str(), c.state, ratio ? tr("Initial") : tr("Stock"), cmd, s, unlocked, verbose, state, commands, c.binding, false,
                     !xoc_required || (s.data.xoc_known && s.data.xoc_enabled), xoc_required);
             }
             ImGui::EndTable();
@@ -816,7 +820,10 @@ void draw_clock_domain_controls(const SessionSnapshot& s, bool unlocked, bool cl
     const std::vector<uint32_t>& replaced) {
     ensure_generation(s, state);
     const auto controls = classic_clock_domain_order(s.data);
-    if (controls.empty() || (!in_open_table && !table("classic-domain-offsets", classic))) return;
+    const auto ratio = std::find_if(s.data.advanced_controls.begin(), s.data.advanced_controls.end(),
+        [](const AdvancedControl& c) { return c.id.kind == AdvancedKind::xbar_ratio; });
+    const bool has_ratio = ratio != s.data.advanced_controls.end();
+    if ((controls.empty() && !has_ratio) || (!in_open_table && !table("classic-domain-offsets", classic))) return;
     for (const auto* control : controls) {
         const auto& c = *control;
         if (std::find(replaced.begin(), replaced.end(), c.id.domain) != replaced.end()) continue;
@@ -829,6 +836,11 @@ void draw_clock_domain_controls(const SessionSnapshot& s, bool unlocked, bool cl
         const auto live = clock_domain_live(s, c);
         row(1000 + c.id.domain, label.text.c_str(), c.state, tr("Stock"), cmd, s, unlocked, classic, state, commands, c.binding, false,
             !xoc_required || (s.data.xoc_known && s.data.xoc_enabled), xoc_required, nullptr, &live, &tone);
+    }
+    if (has_ratio) {
+        Command cmd; cmd.advanced = ratio->id;
+        row(1000 + static_cast<uint64_t>(ratio->id.kind) * 100 + ratio->id.domain, ratio->label.c_str(), ratio->state, tr("Initial"), cmd, s,
+            unlocked, classic, state, commands, ratio->binding, false, s.data.xoc_known && s.data.xoc_enabled, true);
     }
     if (!in_open_table) ImGui::EndTable();
 }
@@ -875,7 +887,7 @@ void draw_daily_rail_controls(const SessionSnapshot& s, bool unlocked, bool clas
         }
         rail_row(r, s, unlocked, classic, state, commands);
     }
-    for (const auto& c : s.data.advanced_controls) if (include_offsets && c.id.kind != AdvancedKind::clock_domain) {
+    for (const auto& c : s.data.advanced_controls) if (include_offsets && (c.id.kind == AdvancedKind::nvvdd || c.id.kind == AdvancedKind::msvdd)) {
         Command cmd; cmd.advanced = c.id;
         const auto live = rail_offset_live(s, c);
         const bool msvdd = c.id.kind == AdvancedKind::msvdd;

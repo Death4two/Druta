@@ -56,7 +56,8 @@ struct ControlState {
     std::optional<double> current, low, high, stock, step;
     std::string unit, detail;
 };
-enum class AdvancedKind { clock_domain, nvvdd, msvdd };
+// xbar_ratio: domain is the relation index, the request a percentage of the core clock.
+enum class AdvancedKind { clock_domain, nvvdd, msvdd, xbar_ratio };
 struct AdvancedId { AdvancedKind kind = AdvancedKind::clock_domain; uint32_t domain = 0; };
 enum class ClockCheck { unavailable, candidate, known_pattern, verified, recovery };
 struct AdvancedControl {

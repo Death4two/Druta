@@ -153,7 +153,8 @@ inline constexpr u32 ThermalSettings = 0xE3640A56, ThermalSensors = 0x65FE3AAD, 
                      FanCoolersSetControl = 0xA58971A5, VfpCurve = 0x21537AD4, BoostTableGet = 0x23F1B133,
                      BoostTableSet = 0x0733E009, ClkDomCtlGet = 0xF58938F5, ClkDomCtlSet = 0xD14B69CF,
                      ClkMeasureFreq = 0x527FC458, VoltRailsCtlGet = 0xA3070DB0, VoltRailsCtlSet = 0x87C55C8A,
-                     VoltRailsAbs = 0x5D0634EE, ForcePstate = 0x025BFB10;
+                     VoltRailsAbs = 0x5D0634EE, ForcePstate = 0x025BFB10, ClkPropInfo = 0xE826E4F0,
+                     ClkPropGet = 0xCBFF71D0, ClkPropSet = 0xEF3D20EA;
 }  // namespace id
 
 // ---- rigs: each adds one feature's getters and setters over state ---------------------------------
@@ -267,6 +268,19 @@ struct ClockDomains {
 private:
     std::size_t word(u32 control, int field) const;
     bool blackwell_;
+};
+
+// Blackwell's clock propagation table: the core-to-XBAR ratio among other relations.
+struct ClockRatios {
+    explicit ClockRatios(Card& card);
+    struct Relation {
+        u32 type, source, target, ratio;  // ratio is 16.16, for type 0
+    };
+    std::map<u32, Relation> relations{{0, {2, 1, 3, 0}}, {1, {0, 0, 1, 0xE660}}, {10, {0, 0, 1, 0xCCC0}}};
+    int info_status = 0, get_status = 0, set_status = 0;
+    bool ignore_set = false, bad_inverse = false, drift = false;
+    u32 reads = 0;
+    std::vector<std::vector<u32>> sets;
 };
 
 // Both rail getters and the setter over one record set.

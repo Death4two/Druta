@@ -987,6 +987,24 @@ TEST(session_reset_all_covers_every_msvdd_request_it_knows_of) {
     CHECK_EQ(bench.domains.entries[5].msvdd_uv, 20000);
 }
 
+TEST(session_reset_all_returns_a_changed_xbar_ratio) {
+    Tuned bench(10);
+    ClockRatios ratios(bench.card);
+    dc_gpu* gpu = bench.card.open();
+    const auto listed = [](const Steps& steps) {
+        const auto names = steps.names();
+        return std::count(names.begin(), names.end(), "XBAR ratio") == 1;
+    };
+    auto ratio = sized<dc_xbar_ratio>();
+    dc_outcome out{};
+    CHECK(dc_gpu_xbar_ratio_get(gpu, &ratio, &out) == DC_OK);
+    CHECK(!listed(bench.reset()) && ratios.sets.empty());
+    CHECK(dc_gpu_xbar_ratio_set(gpu, ratio.relation, 0xF000, &out) == DC_OK && out.ok);
+    const Steps steps = bench.reset();
+    CHECK(listed(steps) && steps.at("XBAR ratio").ok);
+    CHECK_EQ(ratios.relations[1].ratio, 0xE660u);
+}
+
 TEST(session_reset_all_needs_room_and_a_known_power_default) {
     Tuned bench;
     bench.clocks.offsets[0].offset = 60;

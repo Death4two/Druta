@@ -189,6 +189,15 @@ on voltage rail 1 (MSVDD) and only GPC on rail 0, so argument 1 is probably that
 lower XBAR request makes the same XBAR clock need more voltage, and the others may then run
 faster. This voltage step was not measured.
 
+The **XBAR ratio** row writes that first relation. `0xCBFF71D0` reads and `0xEF3D20EA`
+writes a block of 67420 bytes, version `0x1075C`: the relation mask is at `+0x04`, the
+records at `+0x64` with stride `0x108`, and a type 0 record has its ratio at `+0x04` as
+unsigned 16.16. Druta selects one relation, changes one dword and compares the readback. It
+takes the first type 0 relation from GPC to XBAR and accepts the table only if the listed
+ratio and inverse multiply to 1. The RTX 5090 lists four more such relations (0.80, 1.2, 1.5
+and 2.0); its measured clocks match the first. The effect of a write on the clocks has not
+been measured yet.
+
 On the RTX 4080 SUPER only the programmed clocks showed the change. On the RTX 3070 Ti
 control 1 moved private domains 1, 2, 5 and 21 together. This is
 why the application checks a row on the card before it offers a slider: at P0 it

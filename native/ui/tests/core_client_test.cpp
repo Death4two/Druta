@@ -1696,6 +1696,58 @@ TEST_NOINLINE void clock_batch_tests(CoreApi api) {
     client->close();
 }
 
+uint32_t ratio_raw = 0xE660;
+int ratio_writes = 0;
+bool ratio_read_fails = false, ratio_refuses = false;
+dc_status DC_CALL ratio_get(dc_gpu*, dc_xbar_ratio* out, dc_outcome* why) {
+    if (ratio_read_fails) { std::strcpy(why->message, "ratio read failed"); return DC_E_UNAVAILABLE; }
+    out->relation = 3; out->ratio = ratio_raw; out->initial = 0xE660; return DC_OK;
+}
+dc_status DC_CALL ratio_set(dc_gpu*, uint32_t relation, uint32_t value, dc_outcome* out) {
+    CHECK(relation == 3); ++ratio_writes; if (!ratio_refuses) ratio_raw = value; out->ok = !ratio_refuses; return DC_OK;
+}
+TEST_NOINLINE void xbar_ratio_tests(CoreApi api, const wchar_t* directory) {
+    api.xbar_ratio = ratio_get; api.xbar_ratio_set = ratio_set;
+    xoc_flag = 0;
+    auto backend = create_core_backend_for_test(api); std::string error; CHECK(backend->open("0000:02:00.0", error));
+    const auto row = [&] {
+        const auto data = backend->read(true);
+        const auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [](const AdvancedControl& a) { return a.id.kind == AdvancedKind::xbar_ratio; });
+        CHECK(it != data.advanced_controls.end()); return *it;
+    };
+    auto shown = row();
+    CHECK(shown.id.domain == 3 && shown.state.current == 89.99 && shown.state.stock == 89.99 && shown.state.unit == "%");
+    CHECK(shown.state.low == 80.0 && shown.state.high == 120.0 && !shown.state.writable && shown.state.stock_writable);
+    Command apply; apply.operation = Command::Operation::apply; apply.advanced = shown.id; apply.value = 92.1; apply.expected_binding = shown.binding;
+    Command initial = apply; initial.operation = Command::Operation::stock;
+    Command undo; undo.operation = Command::Operation::undo;
+    Command xoc; xoc.operation = Command::Operation::set_xoc; xoc.enabled = true;
+    CHECK(!backend->execute(apply).ok && ratio_writes == 0);  // needs XOC
+    CHECK(backend->execute(xoc).ok && row().state.writable);
+    for (const double outside : {79.9, 120.1, -1.0, 1e12, std::nan("")}) { apply.value = outside; CHECK(!backend->execute(apply).ok); }
+    // Applying the number the row shows must not nudge the exact stored value.
+    apply.value = 89.99; CHECK(backend->execute(apply).ok && ratio_writes == 0 && ratio_raw == 0xE660);
+    apply.value = 92.1; auto result = backend->execute(apply);
+    CHECK(result.ok && ratio_raw == 60359 && result.readback == 92.1 && row().state.current == 92.1);
+    // Undo and Initial return the exact value, also after XOC is off again.
+    xoc.enabled = false; CHECK(backend->execute(xoc).ok && !row().state.writable);
+    CHECK(backend->execute(undo).ok && ratio_raw == 0xE660);
+    ratio_raw = 60359; CHECK(backend->execute(initial).ok && ratio_raw == 0xE660);
+    CHECK(backend->execute(undo).ok && ratio_raw == 60359); ratio_raw = 0xE660;
+    // A failed read keeps the last value and stops new requests.
+    row(); ratio_read_fails = true; shown = row();
+    CHECK(shown.state.availability == Availability::transient && shown.state.current == 89.99 && !shown.state.writable);
+    CHECK(!backend->execute(initial).ok); ratio_read_fails = false;
+    xoc.enabled = true; CHECK(backend->execute(xoc).ok);
+    ratio_refuses = true; CHECK(!backend->execute(apply).ok && ratio_raw == 0xE660); ratio_refuses = false;
+    // Profiles say that they leave it out.
+    Command save; save.operation = Command::Operation::save_profile; wchar_t file[MAX_PATH]{};
+    CHECK(GetTempFileNameW(directory, L"rat", 0, file) != 0); save.profile_path = file;
+    result = backend->execute(save); CHECK(result.ok && result.message.find("XBAR ratio (not saved in profiles)") != std::string::npos);
+    for (const auto& entry : read_profile(save.profile_path).value("advanced", ProfileJson::array())) CHECK(entry["kind"] != "xbar_ratio");
+    DeleteFileW(file);
+    backend->close(); xoc_flag = 0;
+}
 TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     static struct {
         int acquired = 0, released = 0, headroom = 0, offsets = 0;
@@ -2588,6 +2640,7 @@ int main() {
     known_clock_pattern_tests(effect_api, directory);
     clock_batch_tests(effect_api);
     clock_auto_p0_hold_tests(effect_api);
+    xbar_ratio_tests(effect_api, directory);
     xoc_flag = 1; auto ab = create_core_backend_for_test(effect_api); CHECK(ab->open("0000:02:00.0", error) && xoc_flag == 0); auto adv = ab->read(true); CHECK(adv.advanced_controls.size() == 4 && adv.xoc_known && !adv.xoc_enabled);
     auto memory_label = std::find_if(adv.advanced_controls.begin(), adv.advanced_controls.end(), [](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == 2; }); CHECK(memory_label != adv.advanced_controls.end() && memory_label->label == "Additional memory offset" && memory_label->state.low == -500 && memory_label->state.high == 1000);
     auto find_domain = [](const LiveData& data, uint32_t id) -> ControlState { auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [id](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == id; }); CHECK(it != data.advanced_controls.end()); return it == data.advanced_controls.end() ? ControlState{} : it->state; };

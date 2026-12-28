@@ -653,3 +653,86 @@ TEST(clkdom_blackwell_counters_are_checked_for_plausibility) {
     CHECK(std::string(rows[2].name) == "sys" && !rows[2].has_value);   // one failure leaves the others
     CHECK(std::string(rows[3].name) == "memory" && rows[3].value_khz == 14800000);
 }
+
+namespace {
+struct Ratio {
+    dc_status status;
+    dc_xbar_ratio value;
+    std::string why;
+};
+Ratio xbar_ratio(dc_gpu* gpu) {
+    Ratio out{DC_OK, sized<dc_xbar_ratio>(), ""};
+    dc_outcome why{};
+    out.status = dc_gpu_xbar_ratio_get(gpu, &out.value, &why);
+    out.why = why.message;
+    return out;
+}
+Result set_ratio(dc_gpu* gpu, u32 relation, u32 ratio) {
+    dc_outcome out{};
+    const dc_status status = dc_gpu_xbar_ratio_set(gpu, relation, ratio, &out);
+    return take(status, out);
+}
+}  // namespace
+
+TEST(clkdom_xbar_ratio_changes_one_dword_of_one_relation) {
+    Bench bench(10);
+    ClockRatios ratios(bench.card);
+    dc_gpu* gpu = bench.card.open();
+    const Ratio first = xbar_ratio(gpu);
+    CHECK(first.status == DC_OK && first.value.relation == 1 && first.value.ratio == 0xE660 && first.value.initial == 0xE660);
+    CHECK(set_ratio(gpu, 1, 0xF000).ok);
+    REQUIRE(ratios.sets.size() == 1);
+    List expected(0x1075C / 4);
+    expected[0] = 0x1075C, expected[1] = 1u << 1;
+    const std::size_t record = (0x64 + 0x108) / 4;
+    expected[record + 1] = 0xF000, expected[record + 2] = 0xC0DE0000;  // the unknown field goes back as read
+    CHECK(ratios.sets[0] == expected);
+    CHECK_EQ(ratios.relations[10].ratio, 0xCCC0u);
+    const Ratio after = xbar_ratio(gpu);
+    CHECK(after.value.ratio == 0xF000 && after.value.initial == 0xE660);
+    CHECK(set_ratio(gpu, 1, 0xF000).ok && ratios.sets.size() == 1);  // already there: nothing is sent
+    CHECK(bench.card.named("ClkPropInfo").size() == 1);
+}
+
+TEST(clkdom_xbar_ratio_refusals_write_nothing) {
+    Bench bench(10);
+    ClockRatios ratios(bench.card);
+    dc_gpu* gpu = bench.card.open();
+    CHECK(!set_ratio(gpu, 0, 0xF000).ok && !set_ratio(gpu, 10, 0xF000).ok);
+    CHECK(!set_ratio(gpu, 1, 0).ok && !set_ratio(gpu, 1, 0x40001).ok);
+    ratios.drift = true;
+    CHECK(!set_ratio(gpu, 1, 0xF000).ok);
+    ratios.drift = false, ratios.get_status = -1;
+    CHECK(!set_ratio(gpu, 1, 0xF000).ok);
+    CHECK_EQ(xbar_ratio(gpu).status, DC_E_UNAVAILABLE);
+    ratios.get_status = 0;
+    CHECK(xbar_ratio(gpu).status == DC_OK && ratios.sets.empty());
+    ratios.set_status = -5;
+    CHECK(!set_ratio(gpu, 1, 0xF000).ok);
+    ratios.set_status = 0, ratios.ignore_set = true;
+    CHECK(set_ratio(gpu, 1, 0xF000).text.find("readback differs") != std::string::npos);
+}
+
+TEST(clkdom_xbar_ratio_needs_blackwell_and_the_understood_table) {
+    {
+        Bench ada(8);
+        ClockRatios ratios(ada.card);
+        CHECK_EQ(xbar_ratio(ada.card.open()).status, DC_E_UNAVAILABLE);
+        CHECK(ada.card.named("ClkPropInfo").empty());
+    }
+    {
+        Bench bench(10);
+        ClockRatios ratios(bench.card);
+        ratios.bad_inverse = true;
+        CHECK_EQ(xbar_ratio(bench.card.open()).status, DC_E_UNAVAILABLE);
+    }
+    Bench bench(10);
+    ClockRatios ratios(bench.card);
+    ratios.info_status = -1;
+    dc_gpu* gpu = bench.card.open();
+    for (int k = 0; k < 6; ++k) CHECK_EQ(xbar_ratio(gpu).status, DC_E_UNAVAILABLE);
+    CHECK_EQ(bench.card.named("ClkPropInfo").size(), std::size_t{3});  // bounded
+    ratios.info_status = 0;
+    CHECK(dc_gpu_refresh_capabilities(gpu, nullptr) == DC_OK);
+    CHECK_EQ(xbar_ratio(gpu).status, DC_OK);
+}

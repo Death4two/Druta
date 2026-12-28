@@ -940,6 +940,7 @@ std::optional<CapabilityError> ClkDom::refresh_capabilities() {
     retry_attempts_ = 0;
     retry_due_.reset();
     offset_read_pending_ = false;
+    ratio_attempts_ = 0;
     return previous;
 }
 

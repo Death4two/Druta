@@ -93,6 +93,13 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
         }
     }
 
+    // The XBAR ratio: what the driver listed first in this session. Cards without one have no step.
+    if (const auto [ratio, why] = p.clkdom.read_xbar_ratio(); ratio) {
+        if (ratio->ratio != ratio->initial) add("XBAR ratio", p.clkdom.set_xbar_ratio(ratio->relation, ratio->initial));
+    } else if (p.clkdom.xbar_ratio_known()) {
+        fail("XBAR ratio", "XBAR ratio was not reset: " + why);
+    }
+
     // The rail limits: exact first-read values of this session, never claimed as factory stock.
     // _volt_rail_profile() runs twice, as in Python: the second sees the first-read record the
     // read in between may have captured (and reads the architecture again).

@@ -86,6 +86,8 @@ struct CoreApi {
     decltype(&dc_gpu_clkdom_control_label) clkdom_label = nullptr;
     decltype(&dc_gpu_clkdom_requests) clkdom_requests = nullptr;
     decltype(&dc_gpu_clkdom_offset_set) clkdom_set = nullptr;
+    decltype(&dc_gpu_xbar_ratio_get) xbar_ratio = nullptr;
+    decltype(&dc_gpu_xbar_ratio_set) xbar_ratio_set = nullptr;
     decltype(&dc_gpu_clkdom_is_blackwell) clkdom_blackwell = nullptr;
     decltype(&dc_gpu_clkdom_pairing) clkdom_pairing = nullptr;
     decltype(&dc_gpu_rail_offset_capability) rail_cap = nullptr;

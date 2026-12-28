@@ -26,6 +26,18 @@ typedef struct dc_public_clock_readings {
 } dc_public_clock_readings;
 DC_API dc_status DC_CALL dc_gpu_public_clock_readings(dc_gpu* gpu, dc_public_clock_readings* out);
 
+/* Blackwell: the ratio of the XBAR clock to the core clock, as unsigned 16.16 (65536 is 100 %).
+ * initial is what the driver listed when this session first read it. DC_E_UNAVAILABLE leaves the
+ * reason in why. The setter changes that one relation and checks the exact readback. */
+typedef struct dc_xbar_ratio {
+    uint32_t size;
+    uint32_t relation;
+    uint32_t ratio;
+    uint32_t initial;
+} dc_xbar_ratio;
+DC_API dc_status DC_CALL dc_gpu_xbar_ratio_get(dc_gpu* gpu, dc_xbar_ratio* out, dc_outcome* why);
+DC_API dc_status DC_CALL dc_gpu_xbar_ratio_set(dc_gpu* gpu, uint32_t relation, uint32_t ratio, dc_outcome* out);
+
 /* One row of read_clock_domains. has_* == 0 is Python's None. */
 typedef struct dc_clock_domain_row {
     uint32_t domain;

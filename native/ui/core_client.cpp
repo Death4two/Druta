@@ -475,6 +475,7 @@ class Client final : public IBackend {
         uint64_t max_hold_only=0;
         bool manual_hold=false, takes_hold=false;
         int32_t clock_mode = 0;
+        int32_t ratio_initial = 0;
     };
     std::vector<Undo> undo_;
     uint64_t hold_request_serial_ = 0;
@@ -1332,7 +1333,52 @@ class Client final : public IBackend {
     static bool layout_equal(const dc_clkdom_layout& a, const dc_clkdom_layout& b) {
         return a.version == b.version && a.block_size == b.block_size && a.header == b.header && a.stride == b.stride && a.mask_dword == b.mask_dword && a.mode == b.mode && a.freq_khz == b.freq_khz && a.has_nvvdd_uv == b.has_nvvdd_uv && a.nvvdd_uv == b.nvvdd_uv && a.has_msvdd_uv == b.has_msvdd_uv && a.msvdd_uv == b.msvdd_uv;
     }
+    // The XBAR ratio's row works in percent. Two decimals tell any two typed tenths apart, and the
+    // stored 16.16 value stays exact: a request equal to the shown number means that stored value.
+    static double ratio_percent(int32_t ratio) { return std::round(ratio / 6.5536) / 100.0; }
+    static int32_t ratio_value(double percent, int32_t current) {
+        return percent == ratio_percent(current) ? current : static_cast<int32_t>(std::nearbyint(percent * 655.36));
+    }
+    // A software editing range around the usual 90 %, not a hardware limit.
+    static constexpr double ratio_low = 80, ratio_high = 120;
+    static double advanced_value(AdvancedKind kind, int32_t raw) { return kind == AdvancedKind::xbar_ratio ? ratio_percent(raw) : raw / 1000.0; }
+    bool ratio_capture(AdvancedId which, Undo& capture, std::string& why) {
+        dc_xbar_ratio ratio{}; ratio.size = sizeof(ratio); dc_outcome out{};
+        if (!api_.xbar_ratio || !api_.xbar_ratio_set) { why = "XBAR ratio interface unavailable"; return false; }
+        if (retry(api_.xbar_ratio, gpu_, &ratio, &out) != DC_OK) { why = out.message[0] ? out.message : "XBAR ratio unreadable"; return false; }
+        if (ratio.relation != which.domain || ratio.ratio > INT32_MAX || ratio.initial > INT32_MAX) { why = "The XBAR ratio's clock relation changed"; return false; }
+        capture = {}; capture.control = ControlId::count; capture.advanced_entry = true; capture.advanced = which;
+        capture.value = static_cast<int32_t>(ratio.ratio); capture.ratio_initial = static_cast<int32_t>(ratio.initial); return true;
+    }
+    void read_ratio() {
+        auto& rows = last_.advanced_controls;
+        auto it = std::find_if(rows.begin(), rows.end(), [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::xbar_ratio; });
+        AdvancedId id{AdvancedKind::xbar_ratio, 0};
+        if (it != rows.end()) id = it->id;
+        else {
+            dc_xbar_ratio ratio{}; ratio.size = sizeof(ratio); dc_outcome out{};
+            if (!api_.xbar_ratio || api_.xbar_ratio(gpu_, &ratio, &out) != DC_OK) return;
+            id.domain = ratio.relation;
+        }
+        Undo capture{}; std::string why; bool xoc = false;
+        const bool known = current_xoc(xoc);
+        if (!ratio_capture(id, capture, why)) {
+            if (it == rows.end()) return;
+            it->state.availability = Availability::transient; it->state.detail = why; it->state.writable = false; return;
+        }
+        if (it == rows.end()) { rows.push_back({}); it = rows.end() - 1; it->id = id; it->label = "XBAR ratio (% of core)"; }
+        it->binding = advanced_binding(id, capture.advanced_layout, 0);
+        auto& state = it->state; state = {};
+        state.availability = Availability::available; state.unit = "%"; state.step = 0.1;
+        state.current = ratio_percent(capture.value); state.stock = ratio_percent(capture.ratio_initial);
+        state.low = std::min({ratio_low, *state.current, *state.stock}); state.high = std::max({ratio_high, *state.current, *state.stock});
+        state.writable = known && xoc && api_.lock && api_.unlock; state.stock_writable = api_.lock && api_.unlock;
+        state.detail = known && xoc ? "XBAR runs at this share of the core clock. SYS and VIDEO can move with it. Too high can crash the driver or blank the screen; "
+            "restarting the PC clears it. The slider range is a software editing range, not a hardware limit. Profiles do not save it." :
+            "The XBAR ratio requires XOC session mode; Initial remains available";
+    }
     bool advanced_capture(AdvancedId which, Undo& capture, std::string& why, std::string* read_only = nullptr) {
+        if (which.kind == AdvancedKind::xbar_ratio) return ratio_capture(which, capture, why);
         if ((which.kind != AdvancedKind::clock_domain && which.kind != AdvancedKind::nvvdd && which.kind != AdvancedKind::msvdd) || which.domain >= DC_CLKDOM_SLOTS || !api_.clkdom_ok || !api_.clkdom_layout || !api_.clkdom_domains || !api_.clkdom_ok(gpu_)) { why = "Clock control capability unavailable"; return false; }
         dc_clkdom_layout layout{}; layout.size = sizeof(layout);
         if (retry(api_.clkdom_layout, gpu_, &layout) != DC_OK) { why = "Clock control layout unavailable"; return false; }
@@ -1403,6 +1449,12 @@ class Client final : public IBackend {
         bool xoc = false; const bool known = current_xoc(xoc);
         // A profile stores every readable request. One that already holds writes nothing, so it needs no gate.
         const bool unchanged = target == before.value;
+        if (id.kind == AdvancedKind::xbar_ratio) {
+            if (unchanged || target == before.ratio_initial || restoring) return true;
+            if (!known || !xoc) { why = "The XBAR ratio requires XOC session mode"; return false; }
+            if (target < std::lround(ratio_low * 655.36) || target > std::lround(ratio_high * 655.36)) { why = "The XBAR ratio is outside 80 to 120 %"; return false; }
+            return true;
+        }
         if (id.kind == AdvancedKind::clock_domain) {
             if (!unchanged && !restoring && !(allow_stock_escape && target == 0)) {
                 const auto binding = advanced_binding(id, before.advanced_layout, before.clock_mode);
@@ -1520,7 +1572,8 @@ class Client final : public IBackend {
             }
         };
         if (!details) return;
-        { auto old = rows; for (const auto& row : old) refresh(row.id, row.label); }
+        read_ratio();
+        { auto old = rows; for (const auto& row : old) if (row.id.kind != AdvancedKind::xbar_ratio) refresh(row.id, row.label); }
         if (details && api_.clkdom_domains && api_.clkdom_controls && api_.clkdom_offered) {
             uint32_t controls[DC_CLKDOM_SLOTS]{}; size_t n = 0;
             if (retry(api_.clkdom_controls, gpu_, controls, static_cast<size_t>(DC_CLKDOM_SLOTS), &n) == DC_OK && n <= DC_CLKDOM_SLOTS) for (size_t i = 0; i < n; ++i) {
@@ -1790,8 +1843,10 @@ class Client final : public IBackend {
         if (undoing && (!layout_equal(before.advanced_layout, undo_.back().advanced_layout) || before.clock_mode != undo_.back().clock_mode)) { result.message = "Offset layout or mode changed; Undo retained"; return result; }
         if(!undoing&&catalog_memory_guard_&&id.kind==AdvancedKind::clock_domain&&id.domain==2&&cmd.expected_request_raw&&before.value!=*cmd.expected_request_raw){result.message="Additional memory request changed before catalog dispatch; no write issued";return result;}
         if(undoing&&undo_.back().attempted_memory&&before.value!=undo_.back().value&&before.value!=*undo_.back().attempted_memory){result.message="Selected additional memory request changed outside the catalog attempt; Undo retained";return result;}
-        double value = undoing ? undo_.back().value / 1000.0 : (cmd.operation == Command::Operation::stock ? 0.0 : cmd.value);
-        const double raw = value * 1000.0;
+        const bool ratio = id.kind == AdvancedKind::xbar_ratio;
+        double value = undoing ? advanced_value(id.kind, undo_.back().value) : cmd.operation == Command::Operation::stock ? (ratio ? ratio_percent(before.ratio_initial) : 0.0) : cmd.value;
+        if (ratio && (!std::isfinite(value) || value < 0 || value > 400)) { result.message = "The XBAR ratio request is not valid; no write issued"; return result; }
+        const double raw = !ratio ? value * 1000.0 : undoing ? undo_.back().value : cmd.operation == Command::Operation::stock ? before.ratio_initial : ratio_value(value, before.value);
         if (!std::isfinite(raw) || raw < INT32_MIN || raw > INT32_MAX || std::abs(raw - std::nearbyint(raw)) > 0.000001 || (id.kind == AdvancedKind::clock_domain && std::trunc(value) != value)) { result.message = "Offset is not exactly representable; no write issued"; return result; }
         Undo preflight{}; const bool stock = !undoing && cmd.operation == Command::Operation::stock;
         const bool strict = advanced_preflight(id, static_cast<int32_t>(std::nearbyint(raw)), preflight, why, false, undoing);
@@ -1799,17 +1854,18 @@ class Client final : public IBackend {
         if (!layout_equal(before.advanced_layout, preflight.advanced_layout) || before.value != preflight.value) { result.message = "Offset changed during preflight; no write issued"; return result; }
         result.requested = value;
         if (before.value == std::nearbyint(raw)) { result.ok = true; result.readback = value; result.message = "Offset already matches"; if (undoing) undo_.pop_back(); return result; }
-        if(!undoing)before_history("advanced-offset",[this,id]{return history_advanced(id);},!stock);
+        if(!undoing&&!ratio)before_history("advanced-offset",[this,id]{return history_advanced(id);},!stock);
         const bool undo_allowed = !stock || strict;
         if(!undoing&&catalog_memory_guard_&&id.kind==AdvancedKind::clock_domain&&id.domain==2)before.attempted_memory=static_cast<int32_t>(std::nearbyint(raw));
         if (!undoing && undo_allowed) remember(before);
         dc_outcome out{}; dc_status status;
         if (id.kind == AdvancedKind::clock_domain) status = api_.clkdom_set(gpu_, id.domain, value, &out);
+        else if (ratio) status = api_.xbar_ratio_set(gpu_, id.domain, static_cast<uint32_t>(raw), &out);
         else if (id.kind == AdvancedKind::msvdd && !undoing && cmd.operation == Command::Operation::stock && api_.msvdd_reset) status = api_.msvdd_reset(gpu_, id.domain, &out);
         else status = api_.rail_set(gpu_, value, id.domain, id.kind == AdvancedKind::nvvdd ? 0 : 1, &out);
         result.may_have_changed = true; Undo after{};
         if (!identity(identity_now) || !advanced_capture(id, after, why) || !layout_equal(before.advanced_layout, after.advanced_layout)) { result.message = "Offset readback or geometry unavailable; Undo retained"; return result; }
-        result.readback = after.value / 1000.0; result.ok = status == DC_OK && out.ok && after.value == std::nearbyint(raw);
+        result.readback = advanced_value(id.kind, after.value); result.ok = status == DC_OK && out.ok && after.value == std::nearbyint(raw);
         result.message = out.message[0] ? out.message : (result.ok ? "Offset applied" : "Offset write failed"); if (after.value != std::nearbyint(raw)) result.message += "; request readback differs";
         if (!undo_allowed) result.message += "; prior request cannot be undone under the current session bounds";
         if (undoing && result.ok) undo_.pop_back(); return result;
@@ -2180,7 +2236,7 @@ class Client final : public IBackend {
     }
     dc_gpu_identity history_identity(){dc_gpu_identity id{};if(!identity(id)||!id.uuid[0])throw std::runtime_error("Fresh paired UUID required for disk Undo");return id;}
     ProfileJson history_daily(const std::vector<ControlId>& controls){const auto id=history_identity();ProfileJson doc={{"format","druta-native-daily"},{"version",1},{"target",{{"uuid",id.uuid},{"slot",id.slot}}},{"controls",ProfileJson::object()}};for(auto control:controls){ProfileItem item;std::string why;if(!profile_item(control,nullptr,item,why))throw std::runtime_error(why);const char* key=control==ControlId::memory?"memory":control==ControlId::boost?"boost":control==ControlId::fan?"fan":control==ControlId::power?"power":"core";doc["controls"][key]=item.data;}return doc;}
-    ProfileJson history_advanced(AdvancedId which){const auto id=history_identity();Undo captured;std::string why;if(!advanced_capture(which,captured,why))throw std::runtime_error(why);const char* kind=which.kind==AdvancedKind::clock_domain?"clock_domain":which.kind==AdvancedKind::nvvdd?"nvvdd":"msvdd";return {{"format","druta-native-daily"},{"version",2},{"target",{{"uuid",id.uuid},{"slot",id.slot}}},{"controls",ProfileJson::object()},{"advanced",ProfileJson::array({{{"kind",kind},{"domain",which.domain},{"value",captured.value},{"unit",which.kind==AdvancedKind::clock_domain?"kHz":"uV"}}})}};}
+    ProfileJson history_advanced(AdvancedId which){if(which.kind==AdvancedKind::xbar_ratio)throw std::runtime_error("The XBAR ratio is not stored in profiles");const auto id=history_identity();Undo captured;std::string why;if(!advanced_capture(which,captured,why))throw std::runtime_error(why);const char* kind=which.kind==AdvancedKind::clock_domain?"clock_domain":which.kind==AdvancedKind::nvvdd?"nvvdd":"msvdd";return {{"format","druta-native-daily"},{"version",2},{"target",{{"uuid",id.uuid},{"slot",id.slot}}},{"controls",ProfileJson::object()},{"advanced",ProfileJson::array({{{"kind",kind},{"domain",which.domain},{"value",captured.value},{"unit",which.kind==AdvancedKind::clock_domain?"kHz":"uV"}}})}};}
     ProfileJson history_fan(){const auto id=history_identity();dc_fan_state current{};current.size=sizeof(current);if(retry(api_.fan_state,gpu_,&current)!=DC_OK)throw std::runtime_error("Requested fan policies unavailable for disk Undo");return capture_fan_profile(id,current);}
     ProfileJson history_curve(){const auto id=history_identity();auto data=std::make_unique<LiveData>();data->identity=id;data->connected=true;dc_vf_delta_snapshot snapshot{};std::string why;if(!curve_table(snapshot,data->curve,why,&data->curve_layout))throw std::runtime_error(why);dc_request_envelopes bounds{};bounds.size=sizeof(bounds);if(retry(api_.envelopes,&bounds)!=DC_OK||bounds.max_abs_delta_khz<=0)throw std::runtime_error("Curve envelope unavailable for disk Undo");data->curve_freq_div=snapshot.freq_div;data->curve_max_abs_delta_khz=bounds.max_abs_delta_khz;return capture_curve_profile(*data);}
     // Where NVML's nominal board limit is the only power control, that limit is the whole request.
@@ -2469,6 +2525,7 @@ class Client final : public IBackend {
                 read_advanced(true); ProfileJson advanced = ProfileJson::array();
                 for (const auto& entry : last_.advanced_controls) {
                     Undo captured{}; std::string why;
+                    if (entry.id.kind == AdvancedKind::xbar_ratio) { if (!omitted.empty()) omitted += "; "; omitted += "XBAR ratio (not saved in profiles)"; continue; }
                     if (entry.state.availability != Availability::available || !entry.state.writable || !advanced_capture(entry.id, captured, why) || !advanced_preflight(entry.id, captured.value, captured, why)) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (" + (why.empty() ? "not currently qualified" : why) + ")"; continue; }
                     const char* kind = entry.id.kind == AdvancedKind::clock_domain ? "clock_domain" : entry.id.kind == AdvancedKind::nvvdd ? "nvvdd" : "msvdd";
                     advanced.push_back({{"kind", kind}, {"domain", entry.id.domain}, {"value", captured.value}, {"unit", entry.id.kind == AdvancedKind::clock_domain ? "kHz" : "uV"}});

@@ -724,6 +724,23 @@ void known_clock_slider(bool verbose) {
         shown.find("Verify at P0") != std::string::npos && h.commands.empty(),
         "only the known field gets an editor and neither field submits a test or write while rendering");
 }
+void xbar_ratio_row(bool classic) {
+    Harness h; h.unlocked = true; h.s.data.xoc_enabled = true;
+    h.s.data.power_policies.clear(); h.s.data.rail_controls.clear();
+    auto percent = control(89.99, "%"); percent.low = 80; percent.high = 120; percent.stock = 89.99; percent.step = 0.1;
+    h.s.data.advanced_controls = {{{AdvancedKind::xbar_ratio, 0}, "XBAR ratio (% of core)", percent, "ratio"}};
+    const int key = 1300;
+    h.frame(classic, true, 900);
+    h.state.drafts[key].value = 92.1; h.state.drafts[key].dirty = true;
+    h.activate_row("advanced-offsets", key, "Apply", classic);
+    check(h.commands.size() == 1 && h.commands[0].advanced && h.commands[0].advanced->kind == AdvancedKind::xbar_ratio
+        && near(h.commands[0].value, 92.1), "the XBAR ratio keeps its tenths");
+    h.commands.clear(); h.s.data.xoc_enabled = false;
+    h.activate_row("advanced-offsets", key, "Apply", classic);
+    check(h.commands.empty(), "the XBAR ratio needs XOC");
+    h.activate_row("advanced-offsets", key, "Initial", classic);
+    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock, "Initial stays available without XOC");
+}
 void classic_clock_domain_labels_and_order() {
     SessionSnapshot s = snapshot();
     // Adapter order differs from Python's knob order; control 7 is one Python does not list.
@@ -1100,6 +1117,7 @@ int main() {
         rail_sliders_use_whole_number_grid(false);
         rail_sliders_use_whole_number_grid(true);
         classic_rail_summary_and_link();
+        xbar_ratio_row(false); xbar_ratio_row(true);
         classic_clock_domain_labels_and_order();
         known_clock_slider(false);
         known_clock_slider(true);

@@ -741,6 +741,48 @@ ClockDomains::ClockDomains(Card& card, bool blackwell) : blackwell_(blackwell) {
     });
 }
 
+// ---- ClockRatios --------------------------------------------------------------------------------------
+
+ClockRatios::ClockRatios(Card& card) {
+    card.nvapi[id::ClkPropInfo] = bind<int(void*, void*)>([this, &card](void*, void* data) {
+        auto* words = static_cast<u32*>(data);
+        card.log("ClkPropInfo", {words[0]});
+        if (words[0] != 0x15798) return -9;
+        if (info_status) return info_status;
+        for (const auto& [index, r] : relations) {
+            words[2 + index / 32] |= 1u << index % 32;
+            u32* record = words + (0x8E8 + index * 0x150) / 4;
+            record[0] = r.type, record[1] = r.source | r.target << 8 | 1u << 16;
+            if (r.type) continue;
+            record[2] = r.ratio;
+            record[3] = bad_inverse ? r.ratio : static_cast<u32>(4294967296.0 / r.ratio);
+        }
+        return 0;
+    });
+    card.nvapi[id::ClkPropGet] = bind<int(void*, void*)>([this, &card](void*, void* data) {
+        auto* words = static_cast<u32*>(data);
+        card.log("ClkPropGet", {words[1]});
+        if (words[0] != 0x1075C) return -9;
+        if (get_status) return get_status;
+        for (const auto& [index, r] : relations) {
+            if (!(words[1 + index / 32] >> index % 32 & 1)) continue;
+            u32* record = words + (0x64 + index * 0x108) / 4;
+            record[0] = r.type, record[1] = r.ratio, record[2] = 0xC0DE0000 + (drift ? ++reads : 0);
+        }
+        return 0;
+    });
+    card.nvapi[id::ClkPropSet] = bind<int(void*, void*)>([this, &card](void*, void* data) {
+        const auto* words = static_cast<const u32*>(data);
+        sets.emplace_back(words, words + 0x1075C / 4);
+        card.log("ClkPropSet", {words[1]});
+        if (set_status) return set_status;
+        if (ignore_set) return 0;
+        for (auto& [index, r] : relations)
+            if (words[1 + index / 32] >> index % 32 & 1) r.ratio = words[(0x64 + index * 0x108) / 4 + 1];
+        return 0;
+    });
+}
+
 // ---- Rails --------------------------------------------------------------------------------------------
 
 Rails::Rails(Card& card) {

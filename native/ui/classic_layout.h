@@ -96,6 +96,10 @@ inline bool whole_number_input(const char* label, double& value, ImGuiInputTextF
     value = static_cast<double>(integer);
     return true;
 }
+// A share of another clock needs tenths: 1 % of XBAR is two clock steps.
+inline bool percent_slider(const char* label, double& value, double low, double high, const char* format, ImGuiSliderFlags flags) {
+    return ImGui::SliderScalar(label, ImGuiDataType_Double, &value, &low, &high, format, flags);
+}
 // Python knob_cols tables take no width of their own: they fill what the
 // enclosing cell or window offers and ImGui narrows the last fixed column to it.
 inline bool begin_classic_knob_table(const char* id) {

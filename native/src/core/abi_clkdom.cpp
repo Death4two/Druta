@@ -77,6 +77,27 @@ DC_API dc_status DC_CALL dc_gpu_public_clock_readings(dc_gpu* handle, dc_public_
     } catch (...) { return DC_E_FAILED; }
 }
 
+DC_API dc_status DC_CALL dc_gpu_xbar_ratio_get(dc_gpu* handle, dc_xbar_ratio* out, dc_outcome* why) {
+    if (!handle || !out || out->size != sizeof(*out) || !why) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        const auto [ratio, error] = handle->clkdom.read_xbar_ratio();
+        druta::abi::put_outcome({ratio.has_value(), error}, why);
+        if (!ratio) return DC_E_UNAVAILABLE;
+        *out = {sizeof(*out), ratio->relation, ratio->ratio, ratio->initial};
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
+DC_API dc_status DC_CALL dc_gpu_xbar_ratio_set(dc_gpu* handle, uint32_t relation, uint32_t ratio, dc_outcome* out) {
+    if (!handle || !out) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        druta::abi::put_outcome(handle->clkdom.set_xbar_ratio(relation, ratio), out);
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
 DC_API dc_status DC_CALL dc_gpu_msvdd_domains_get(dc_gpu* handle, uint32_t which, uint32_t* out,
                                                   size_t capacity, size_t* count) {
     if (!handle || which > 1 || !count || (!out && capacity)) return DC_E_ARGUMENT;

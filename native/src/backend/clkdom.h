@@ -80,6 +80,14 @@ struct RailOffsetCapability {
     std::string reason;
 };
 
+// The ratio of the XBAR clock to the core clock, as unsigned 16.16.
+struct XbarRatio {
+    std::uint32_t relation = 0;  // index in the driver's clock propagation table
+    std::uint32_t ratio = 0;
+    std::uint32_t initial = 0;   // what the table listed when this session first read it
+};
+bool plausible_clock_ratio(std::uint32_t ratio);
+
 // clkdom_layout's failure record: (kind, text), or unset.
 struct CapabilityError {
     std::string kind;  // "unavailable" | "unsupported_layout" | "read_failure" | "unsupported_response"
@@ -137,6 +145,11 @@ public:
     Outcome set_rail_offset_mv(double mv, std::int64_t domain, std::int64_t rail);
     Outcome reset_msvdd_offset_mv(std::int64_t domain);
 
+    // Blackwell's GPC to XBAR ratio (clkdom_ratio.cpp): the value, or why there is none.
+    std::pair<std::optional<XbarRatio>, std::string> read_xbar_ratio();
+    Outcome set_xbar_ratio(std::uint32_t relation, std::uint32_t ratio);
+    bool xbar_ratio_known() const { return ratio_relation_.has_value(); }
+
     // retry_clock_capabilities(now): at most two delayed read-only retries; true when something recovered.
     bool retry_clock_capabilities(double now);
     // refresh_capabilities: releases every discovery cache; returns the previous capability error.
@@ -149,6 +162,7 @@ public:
     const std::set<std::uint32_t>& msvdd_domains_written() const { return msvdd_written_; }
 
 private:
+    std::string find_xbar_ratio();
     std::pair<int, ClkDomBlock> get_for_layout(std::uint32_t mask, const ClkDomLayout& layout);
     std::pair<int, ClkDomBlock> probe_control(std::uint32_t control);
     bool compact_wire() const { return wire_layout_ == &kClkDomLayoutCompactTuring; }
@@ -173,6 +187,9 @@ private:
     unsigned retry_attempts_ = 0;
     std::optional<double> retry_due_;
     std::set<std::uint32_t> msvdd_seen_, msvdd_written_;
+    std::optional<std::uint32_t> ratio_relation_;
+    std::uint32_t ratio_initial_ = 0;
+    unsigned ratio_attempts_ = 0;  // failed table reads; refresh_capabilities allows more
 };
 
 }  // namespace druta::backend

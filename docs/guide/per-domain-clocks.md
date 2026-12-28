@@ -2,11 +2,12 @@
 
 Besides core and memory, a GPU has clocks for the crossbar (XBAR), system (SYS),
 video and the host interface (HOST), which takes in the work the CPU sends. Druta offers
-two ways to change them. Which one you see depends on the card.
+three ways to change them. Which one you see depends on the card.
 
 | Method | Cards | Restart | Lasts |
 | --- | --- | --- | --- |
 | [Live offsets](#live-offsets) | Where the driver has a per-domain control table | No | Until the driver restarts |
+| [XBAR ratio](#xbar-ratio) | RTX 50, where the driver lists the ratio | No | Until the driver restarts |
 | [Firmware clock controls](#firmware-clock-controls) | Pascal; Kepler and Maxwell with a supported performance table | GPU only | Until the driver restarts |
 
 ## Live offsets
@@ -36,6 +37,19 @@ offset without moving any clock; such a row stays unverified.
 On Turing, offset row 0 moves the core and everything that follows it, so an
 XBAR offset is a shift against the core clock. Pascal has no live XBAR or SYS
 offset.
+
+## XBAR ratio
+
+On RTX 50 the driver runs XBAR at a share of the core clock, about 90 %. **XBAR ratio
+(% of core)** changes that share. It needs **Unlock controls** and **XOC**, and sits with
+the clock offsets. **Initial** returns the value the driver listed when Druta first read
+the card; it and **Undo** work without XOC.
+
+Change it in small steps. SYS, video and other clocks can move with XBAR, and a ratio the
+chip cannot hold can crash the driver or blank the screen. Restarting the PC should clear
+it. Profiles leave it out, so it is never applied at startup. The slider's 80 to 120 % is an
+editing range, not a limit the card reported. Druta checks that the driver stored the
+request; whether XBAR follows is for you to see on the XBAR tile.
 
 ## Firmware clock controls
 
