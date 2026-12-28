@@ -100,7 +100,8 @@ These change the clock tables of the running firmware image through a driver
 option. The BIOS chip on the card is not written.
 
 Open them under **Control > Clock offsets** or **Advanced** (Classic), or in the
-**Clocks** section of **Daily tuning** (Focused).
+**Clocks** section of **Daily tuning** (Focused). For Maxwell and older they are in a section that
+starts closed: **Clock targets**, or **Firmware clock targets** in Focused.
 
 **Pascal** has, for each performance state, ceilings for GPC, XBAR and SYS /
 Video, up to 200 % of the original. Two further sliders set XBAR and SYS as 1 to

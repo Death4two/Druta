@@ -421,6 +421,14 @@ void draft_resync() {
         // A core offset between two clock bins runs as the bin below it, and the row says so.
         type(); s->last_action_requested=55; s->last_action_readback=45; s->data.controls[static_cast<size_t>(ControlId::core)].current=45; done(Command::Operation::apply);
         check(!core.dirty && core.value==45,"an applied core offset shows the clock bin it was rounded down to");
+        // So does a voltage offset the driver stored in its own step, unless another value was typed since.
+        AdvancedControl volt; volt.id={AdvancedKind::driver_voltage,0}; volt.label="Core voltage offset, P0 (mV)"; volt.binding="v";
+        volt.state.availability=Availability::available; volt.state.current=37.5; volt.state.low=-100; volt.state.high=75; volt.state.writable=true;
+        s->data.advanced_controls.push_back(volt); s->last_action_requested=31.76; s->last_action_readback=37.5;
+        const auto key=1000+static_cast<uint64_t>(AdvancedKind::driver_voltage)*100; auto& mv=v.advanced_view.drafts[key];
+        mv={31.76,true,true,false,"v"}; done(Command::Operation::apply); check(!mv.dirty,"an applied voltage offset shows the step the driver stored");
+        mv={50,true,true,false,"v"}; done(Command::Operation::apply); check(mv.dirty && mv.value==50,"a voltage typed since then stays");
+        s->data.advanced_controls.pop_back();
         core.value=60; core.dirty=true; frame(v); done(Command::Operation::apply); check(core.dirty && core.value==60,"a value typed since then stays");
         s->last_action_requested.reset(); s->last_action_readback.reset(); s->data.controls[static_cast<size_t>(ControlId::core)].current=10; core.dirty=false; frame(v);
         type(); s->data.undo_metadata_only=true; frame(v); frame(v); done(Command::Operation::undo); check(core.dirty,"undoing a label leaves it too");

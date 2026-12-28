@@ -560,6 +560,10 @@ void front_page_clocks(Presentation presentation) {
     live->data.advanced_controls = {{{AdvancedKind::clock_domain, 3}, "SYS"},
                                     {{AdvancedKind::clock_domain, 5}, "VIDEO"}};
     text = frame(state);
+    check(text.find(classic ? "Clock targets" : "Firmware clock targets") != std::string::npos && text.find("Nominal target") == std::string::npos &&
+          has_live_offsets(text), "The BIOS clock targets are a closed section");
+    state.open_pascal_clocks_requested = true;
+    text = frame(state);
     check(text.find("Nominal target") != std::string::npos && text.find("SYS / Video") == std::string::npos &&
           has_live_offsets(text), "Qualified legacy SYS exposes a nominal target and keeps both live offsets");
     check(classic ? text.find("control domain 3 offset") == std::string::npos : text.find("SYS") == text.rfind("SYS"),

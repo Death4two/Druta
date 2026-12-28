@@ -609,11 +609,19 @@ void sync_live_drafts(ViewState& state) {
             for (auto& entry : state.advanced_view.drafts) entry.second.dirty = entry.second.editing = false;
         }
         // A core offset between two clock bins was applied as the bin below it; the row shows that one.
+        // The driver rounds a voltage offset or a directly set clock to its own step in the same way.
+        const auto rounded = [&](const auto& draft, const std::optional<double>& current) {
+            return snapshot.last_action_ok && snapshot.last_action_operation == Command::Operation::apply && snapshot.last_action_requested &&
+                snapshot.last_action_readback && snapshot.last_action_requested != snapshot.last_action_readback && !draft.editing &&
+                draft.value == *snapshot.last_action_requested && current == snapshot.last_action_readback;
+        };
         auto& core = state.drafts[static_cast<size_t>(ControlId::core)];
-        if (snapshot.last_action_ok && snapshot.last_action_operation == Command::Operation::apply && snapshot.last_action_requested &&
-            snapshot.last_action_readback && snapshot.last_action_requested != snapshot.last_action_readback && !core.editing &&
-            core.value == *snapshot.last_action_requested && snapshot.data.controls[static_cast<size_t>(ControlId::core)].current == snapshot.last_action_readback)
-            core.dirty = false;
+        if (rounded(core, snapshot.data.controls[static_cast<size_t>(ControlId::core)].current)) core.dirty = false;
+        for (const auto& c : snapshot.data.advanced_controls) {
+            if (c.id.kind != AdvancedKind::driver_voltage && c.id.kind != AdvancedKind::direct_clock) continue;
+            const auto draft = state.advanced_view.drafts.find(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain);
+            if (draft != state.advanced_view.drafts.end() && rounded(draft->second, c.state.current)) draft->second.dirty = false;
+        }
     }
     for (size_t i = 0; i < state.drafts.size(); ++i) {
         auto& draft = state.drafts[i];
@@ -1481,7 +1489,7 @@ void interactive_curve_plot(ViewState& state, std::optional<float> fixed_height 
 std::vector<uint32_t> replaced_clock_offsets(const SessionSnapshot& snapshot);
 bool front_clock_fields(const SessionSnapshot& snapshot);
 void queue_front_pascal_clock_read(ViewState& state);
-void front_pascal_clock_panel(ViewState& state);
+void front_pascal_clock_panel(ViewState& state, bool open = false);
 void pascal_clock_panel(ViewState& state, bool front = false, std::optional<FirmwareGroup> group = {});
 void firmware_limits_panel(ViewState& state, FirmwareGroup group);
 bool show_pascal_clocks(const ViewState& state);
@@ -1551,8 +1559,9 @@ void focused_clocks(ViewState& state) {
         if (full) pascal_clock_panel(state, false, FirmwareGroup::clocks);
     }
     state.open_pascal_clocks_requested = false;
-    // The full table lists the running state too, so only one of the two is drawn.
-    if (!full) front_pascal_clock_panel(state);
+    // The full table lists the running state too, so only one of the two is drawn. BIOS clock targets
+    // have just the closed section above.
+    if (!full && !(show_pascal_clocks(state) && s.data.pascal_clocks && s.data.pascal_clocks->state_targets)) front_pascal_clock_panel(state);
     if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s", state.advanced_view.notice.c_str());
 }
 
@@ -2723,14 +2732,15 @@ void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGrou
     ImGui::PopID();
 }
 
-void front_pascal_clock_panel(ViewState& state) {
+void front_pascal_clock_panel(ViewState& state, bool open) {
     const auto& s = *state.live;
     const auto* receipt = selected_override(state);
     if (!front_clock_fields(s) && !(receipt && receipt->is_pascal_clocks()) &&
         (!front_clock_candidate(s) || s.data.pascal_clock_availability != Availability::transient)) return;
-    const char* caption = s.data.pascal_clocks && s.data.pascal_clocks->state_targets ?
-        tr("Clock targets") : tr("Clock ceilings and ratios");
-    ImGui::SeparatorText(caption);
+    if (s.data.pascal_clocks && s.data.pascal_clocks->state_targets) {
+        if (open) ImGui::SetNextItemOpen(true);
+        if (!ImGui::CollapsingHeader(tr_label("Clock targets"))) return;
+    } else ImGui::SeparatorText(tr("Clock ceilings and ratios"));
     pascal_clock_panel(state, true, FirmwareGroup::clocks);
 }
 
@@ -3247,8 +3257,9 @@ void route_focused_page(ViewState& state) {
     if (state.page == Page::i2c || state.open_voltage_policy_requested || state.open_voltage_tables_requested ||
         state.open_voltage_limits_requested) state.page = Page::rails;
     else if (state.open_pascal_clocks_requested) {
-        // Asked for on Daily tuning, it means the short table that is always shown there.
-        state.open_pascal_clocks_requested = state.page == Page::advanced;
+        // Asked for on Daily tuning, it means the short table that is always shown there; BIOS clock targets have none.
+        const bool targets = state.live && state.live->data.pascal_clocks && state.live->data.pascal_clocks->state_targets;
+        state.open_pascal_clocks_requested = state.page == Page::advanced || targets;
         state.page = Page::daily;
     }
 }
@@ -3655,8 +3666,8 @@ void classic_daily(ViewState& state) {
         ImGui::TableSetupColumn(tr("Clocks and limits"), ImGuiTableColumnFlags_WidthFixed, column_width);
         if (!stacked) ImGui::TableSetupColumn(tr("Rails"), ImGuiTableColumnFlags_WidthFixed, column_width);
         ImGui::TableNextColumn();
-        if (state.open_pascal_clocks_requested) ImGui::SetNextItemOpen(true);
-        state.open_pascal_clocks_requested = false;
+        const bool open_clocks = std::exchange(state.open_pascal_clocks_requested, false);
+        if (open_clocks) ImGui::SetNextItemOpen(true);
         if (ImGui::CollapsingHeader(tr("Clock offsets"), ImGuiTreeNodeFlags_DefaultOpen)) {
             if (classic_knob_table("classic-clock-offsets")) {
                 live_control_row(state, ControlId::core, tr("Core clock offset (MHz)"), true);
@@ -3671,7 +3682,7 @@ void classic_daily(ViewState& state) {
                                            true, replaced_clock_offsets(s));
                 ImGui::EndTable();
             }
-            front_pascal_clock_panel(state);
+            front_pascal_clock_panel(state, open_clocks);
         }
         section_gap();
         if (ImGui::CollapsingHeader(tr("Limits"), ImGuiTreeNodeFlags_DefaultOpen)) {
