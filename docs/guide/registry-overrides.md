@@ -8,7 +8,8 @@ chip on the card is never changed.
 These are the only settings in Druta that stay after a restart. They stay until
 you restore them.
 
-Find it under **Advanced > Registry / BIOS overrides**.
+Find it under **Advanced > Registry / BIOS overrides** (Focused: **Advanced > BIOS fields
+and driver settings**).
 
 ## Change something
 
@@ -26,7 +27,8 @@ with the preview. If they do not match, it undoes the change by itself.
 
 Applying needs administrator rights and **Unlock controls**. Your ordinary tuning
 is cleared by the GPU restart and not reapplied. Edits of the voltage equations are the
-exception: Druta sends the voltage boost and the rail offsets again, also when you undo them.
+exception: Druta sends the present voltage boost and rail offsets again, also when you undo
+them. If that is not possible, the message says so.
 
 ## Undo
 

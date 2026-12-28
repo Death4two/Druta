@@ -23,7 +23,7 @@ profile. The selector shows and changes the assignments.
 | **Full tune** | Everything Druta can capture together |
 
 Click an empty slot to save into it, or right-click a used one to replace it.
-Focused has **Save profile...** and **Load profile...** in the **File** menu.
+Focused has **Save profile...** and **Load profile...** at the top of the window.
 
 ## Apply on startup
 
@@ -46,7 +46,7 @@ Click its icon to open the window.
 - It is skipped when Druta cannot save a complete Undo point first, for example on
   a full disk.
 - If the driver does not answer yet, Druta tries again for a minute.
-- **Profile actions > Disable startup profile** removes the task even if the file
+- **Profile actions > Disable startup profile** (Classic) removes the task even if the file
   or the card is gone.
 
 ## Profile catalog

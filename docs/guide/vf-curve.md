@@ -1,8 +1,8 @@
 # The V/F curve editor
 
 The curve tells the card which clock to run at which voltage. Classic shows the
-editor below the controls and can open it in its own window; Focused has a **V/F
-curve** page.
+editor below the controls and can open it in its own window; in Focused,
+**Open V/F curve** under **Daily tuning** opens it.
 
 Edits are staged. Nothing reaches the card until you press **Apply V/F curve to
 GPU** (Focused: **Apply curve**). The line above the button says what will be
@@ -22,7 +22,7 @@ written and turns red if the plan lowers the top of the curve.
 | Drag empty space, wheel | Pan, zoom; **Fit view** resets |
 
 These undo steps belong to the editor. To undo a curve that was written, use
-**Undo last write**. **Revert edits** drops all staged edits. **Read curve** loads
+**Undo last write** (Focused: **Undo hardware write**). **Revert edits** drops all staged edits. **Read curve** loads
 the card's curve again and clears the edit history. **Reset curve to stock**
 removes every offset from the card.
 

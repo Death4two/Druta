@@ -459,6 +459,58 @@ TEST(transaction_refuses_settings_waiting_in_the_registry) {
     CHECK(contains(refusal([&] { prepare(machine.card.gpu, power(520), machine); }), "last saved state"));
 }
 
+TEST(transaction_restore_never_sends_requests_from_before) {
+    const Json minimum{{"changes", {{"voltage.0.VMIN", 756250}}}};
+    using Offsets = decltype(Machine().voltage.offsets);
+    for (const Json& edit : {kCeiling, minimum}) {
+        // The first restore dies before it has read the present requests.
+        Machine machine;
+        const Json active = machine.apply(edit);
+        machine.voltage.offsets = {};
+        machine.voltage.boost = 0;
+        machine.quiet();
+        machine.on_observe = [] { throw Crash{}; };
+        try { machine.run(active, true); } catch (const Crash&) {}
+        machine.on_observe = [] {};
+        CHECK_EQ(state_of(machine.run(recovery_receipt(machine, kSlot), true)), "restored");
+        CHECK(machine.voltage.boost == 0 && machine.voltage.offsets == Offsets{});
+    }
+    {   // After a restart only the driver's own adjustment is left of what the edit captured.
+        Machine machine;
+        machine.voltage.offsets = {};
+        machine.voltage.offsets[1][0] = 25000;
+        machine.voltage.boost = 0;
+        const Json active = machine.apply(kStartupEdit);
+        machine.boot();
+        const Json restored = machine.run(active, true);
+        CHECK_EQ(restored["state"], "restored");
+        CHECK(contains(restored["message"], "no voltage boost or rail offsets were sent again"));
+        CHECK(machine.voltage.boost == 0 && machine.voltage.offsets == Offsets{});
+    }
+    {   // A receipt of an older version holds no requests: the present ones still survive.
+        Machine machine;
+        const Original original(machine);
+        Json active = machine.apply(minimum);
+        active["voltage_replay_contracts"] = Json::object();
+        machine.save(path_of(active), active);
+        CHECK_EQ(state_of(machine.run(load_receipt(machine, path_of(active)), true)), "restored");
+        CHECK(machine.voltage.boost == original.boost && machine.voltage.offsets == original.offsets);
+    }
+    for (const Json& edit : {kCeiling, minimum}) {  // no setter: nothing can be sent, and the message says so
+        Machine machine;
+        machine.voltage.offsets = {};
+        machine.voltage.boost = 0;
+        machine.card.nvapi.erase(fake::id::VoltRailsCtlSet);
+        machine.card.close();
+        machine.card.open();
+        const Json active = machine.apply(edit);
+        machine.voltage.boost = 50;
+        const Json restored = machine.run(active, true);
+        CHECK_EQ(restored["state"], "restored");
+        CHECK(contains(restored["message"], "could not be sent again") || contains(restored["message"], "were sent again"));
+    }
+}
+
 TEST(transaction_sends_the_voltage_requests_once_per_phase) {
     const Json minimum{{"changes", {{"voltage.0.VMIN", 756250}}}};
     for (const Json& edit : {kCeiling, kStartupEdit, minimum}) {

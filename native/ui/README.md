@@ -12,7 +12,7 @@ Run `druta-ui.exe`; nothing is installed. Windows asks once for administrator ap
 every write to the card needs. Without it Druta only monitors.
 
 Pick the card at the top. Moving a slider or typing a value only stages it. The card changes
-when you press **Apply** beside it. **Undo last write** puts back what the last write
+when you press **Apply** beside it. **Undo last write** (Focused: **Undo hardware write**) puts back what the last write
 changed, and **Reset controls** returns the ordinary controls to stock.
 
 **Layout** switches between **Verbose (Classic)**, with everything on a few dense tabs, and

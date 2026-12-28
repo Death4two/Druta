@@ -69,13 +69,13 @@ is already applied.
 
 ## Undo and reset
 
-**Undo last write** (Classic: **Profile actions**; Focused: **File**) puts back
+**Undo last write** (Classic: **Profile actions**; Focused: the **Undo hardware write** button) puts back
 what the last write changed. Druta saves that state before it writes; if it
 cannot save it, it does not write, except for an explicit **Stock** or **Auto**. The newest 20 automatic undo files are kept
 in the profile library. **Undo from history...** picks an older one.
 
-**Reset controls** takes the ordinary controls back to stock and asks for a
-second press.
+**Reset controls** takes the ordinary controls back to stock. Classic asks for a second
+press; Focused resets at once.
 
 A setting that the driver confirms is a request. It is not a measurement: the
 clock, power or voltage the card really reaches is shown separately, and

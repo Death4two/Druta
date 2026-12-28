@@ -13,7 +13,7 @@ void check(bool ok,const char* why){if(!ok){++failures;std::printf("FAIL: %s\n",
 struct Fake {
     dc_gpu_identity id{};
     uint32_t arch=7;bool exports=true,legacy_supported=false,legacy_owned=false;
-    bool set_ok=true,reset_ok=true,legacy_hold_ok=true,legacy_release_ok=true,throw_after_set=false;
+    bool set_ok=true,reset_ok=true,legacy_hold_ok=true,legacy_refused=false,legacy_release_ok=true,throw_after_set=false;
     bool bad_geometry=false,last_missing=false,mutate_identity_in_caps=false;
     int arch_failures=0,caps_failures=0,table_failures=0,status_failures=0,last_failures=0,legacy_read_failures=0;
     int status_failures_after_set=0,status_failures_after_reset=0;
@@ -54,7 +54,7 @@ dc_status DC_CALL reset(dc_gpu* g,int32_t pascal_noop,dc_outcome* out){auto& x=f
     out->ok=x.reset_ok;if(x.reset_ok){x.range.reset();x.last.reset();}x.status_failures=x.status_failures_after_reset;return DC_OK;}
 dc_status DC_CALL legacy_supported(dc_gpu* g,int32_t* out){*out=f(g).legacy_supported;return DC_OK;}
 dc_status DC_CALL legacy_owned(dc_gpu* g,int32_t* out){auto& x=f(g);if(x.legacy_read_failures-->0)return DC_E_UNAVAILABLE;*out=x.legacy_owned;return DC_OK;}
-dc_status DC_CALL legacy_hold(dc_gpu* g,dc_outcome* out){auto& x=f(g);++x.holds;x.legacy_owned=true;out->ok=x.legacy_hold_ok;return DC_OK;}
+dc_status DC_CALL legacy_hold(dc_gpu* g,dc_outcome* out){auto& x=f(g);++x.holds;x.legacy_owned=!x.legacy_refused;out->ok=x.legacy_hold_ok;if(x.legacy_refused)std::strcpy(out->message,"P0 request refused (NVAPI status -104)");return DC_OK;}
 dc_status DC_CALL legacy_release(dc_gpu* g,dc_outcome* out){auto& x=f(g);++x.releases;out->ok=x.legacy_release_ok;if(x.legacy_release_ok)x.legacy_owned=false;return DC_OK;}
 FrequencyLockApi api(Fake& x){exports_fake=&x;FrequencyLockApi a;
     a.lock=lock;a.unlock=unlock;a.identity=identity;a.architecture=architecture;a.export_address=exports;a.capabilities=caps;
@@ -106,6 +106,8 @@ void legacy_cleanup() {
     x.legacy_read_failures=1;check(service.release().ok && x.releases==1 && !service.needs_cleanup(),"legacy owned-status transient read recovers before release");
     x.legacy_hold_ok=false;check(!service.hold_legacy_p0().ok && service.needs_cleanup() && !service.data().ownership.confirmed,"failed legacy verification retains an unreleased session request");
     x.legacy_release_ok=false;check(!service.release().ok && service.needs_cleanup(),"failed legacy release cannot lose ownership record");
+    {Fake y;y.arch=2;y.legacy_supported=true;y.legacy_refused=true;y.legacy_hold_ok=false;FrequencyLock refused(api(y),y.gpu(),y.id);
+    const auto r=refused.hold_legacy_p0();check(!r.ok && r.message.find("-104")!=std::string::npos && !refused.needs_cleanup(),"a refused P0 request gives the driver's reason and leaves nothing to release");}
     x.legacy_release_ok=true;check(service.release().ok && !service.needs_cleanup(),"explicit legacy recovery releases only its handle-owned request");
     x.legacy_owned=true;const auto before=x.holds;check(!service.hold_legacy_p0().ok && x.holds==before,"untracked same-handle P0 ownership requires coordinated handover first");
     check(service.release().ok && x.legacy_owned,"service never releases untracked legacy ownership");

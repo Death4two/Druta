@@ -556,6 +556,19 @@ Json without_startup(const Json& present, const Json& saved) {
     check_saved_startup(saved);
     check_requests(present);
     const Json &before = saved["before"]["requests"], &after = saved["after_requests"];
+    // As a start leaves them: nothing set but the adjustment, whichever way it is.
+    const auto untouched = [&](const Json& capture) {
+        if (capture["boost_percent"] != 0) return false;
+        for (const auto& item : capture["public"].items()) {
+            const Json words = public_six(capture, item.key()), &affected = saved["affected_indices"];
+            const bool adjusted = std::find(affected.begin(), affected.end(), Json(item.key())) != affected.end();
+            for (std::size_t i = 0; i < words.size(); ++i)
+                if (words[i] != 0 && !(i == 0 && adjusted && words[i] == kStartupOffset)) return false;
+        }
+        return true;
+    };
+    // The user's requests ended with a restart since the edit; the captured ones must not come back.
+    if (untouched(present) && !untouched(before)) return Json();
     Json offsets = Json::object();
     for (const Json& rail : saved["affected_indices"]) {
         const auto index = rail.get<std::string>();

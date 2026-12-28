@@ -136,6 +136,7 @@ int main() {
         Bus b; b.arch = 6; b.sub = 0xa016u << 16 | 0x1b4c; b.limit = 1068.75; b.regs = {{{8, 0x7a}, {0}}, {{8, 0x6e}, {10}}, {{8, 0x6f}, {8}}, {{8, 0x9a}, {8}}, {{8, 0x9b}, {0}}};
         auto d = make_board_voltage(b, {1, 8}, I2cFamily::galax_hof); assert(d->probe() && near(*field(d->read(false), "core").minimum, 1075));
         assert(d->apply({"memory", 52}, normal).ok && b.byte(8, 0x6f) == 18 && d->apply({"memory", 0, true}, normal).ok && b.byte(8, 0x6f) == 8);
+        assert(near(*field(d->read(true), "core").maximum, 2000) && !d->apply({"core", 2200}, xoc).ok);
         assert(d->apply({"core", 1100}, normal).ok && b.byte(8, 0x7a) == 88 && d->restore().ok && b.byte(8, 0x7a) == 0);
         b.arch = 3; b.dev = 0x13c0; auto o = make_board_voltage(b, {1, 8}, I2cFamily::galax_hof); assert(o->probe());
         assert(o->apply({"core", -25}, normal).ok && b.byte(8, 0x6e) == 5 && o->restore().ok && b.byte(8, 0x6e) == 10);
@@ -176,7 +177,7 @@ int main() {
         assert(v.fields.size() == 4 && near(*field(v, "pex").value, -12.5) && field(v, "v33").stale && !field(v, "v33").writable && !v.readings.empty()); // the unreadable rail is retried, not removed
         b.regs[{0x2c, 0x3e}] = {0}; assert(field(d->read(false), "v33").writable && d->apply({"v33", 50}, normal).ok && b.byte(0x2c, 0x3e) == 10);
         assert(d->apply({"core", 50}, normal).ok && b.byte(0x2c, 0x3b) == 8 && d->apply({"core", -50}, normal).ok && b.byte(0x2c, 0x3b) == 0xf8);
-        assert(d->apply({"memory", -30}, normal).ok && b.byte(0x2c, 0x3c) == 0x42 && d->apply({"memory", 600}, xoc).ok && b.byte(0x2c, 0x3c) == 0x86);
+        assert(d->apply({"memory", -30}, normal).ok && b.byte(0x2c, 0x3c) == 0x42 && !d->apply({"memory", 600}, xoc).ok && d->apply({"memory", 300}, xoc).ok && d->apply({"memory", 400}, xoc).ok && b.byte(0x2c, 0x3c) == 0x84); // 1598 mV measured: not above 2 V
         assert(d->restore().ok && b.byte(0x2c, 0x3b) == 0 && b.byte(0x2c, 0x3c) == 0 && b.byte(0x2c, 0x3d) == 0xfe);
         b.regs = {{{0x44, 0x4a}, {0x29}}, {{0x44, 0x0c}, {0}}, {{0x44, 0x27}, {0x1f}}}; auto u = make_board_voltage(b, {2, 0x44}, I2cFamily::asus_rog);
         assert(u->probe() && !field(u->read(false), "core").writable && !u->apply({"core", 25}, normal).ok);

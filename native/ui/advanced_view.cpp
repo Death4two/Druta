@@ -547,7 +547,7 @@ RailLimitBadge rail_limit_badge(const SessionSnapshot& s) {
         badge.detail += missing;
         if (d.tuning.last_headroom_apply &&
             d.tuning.last_headroom_apply->outcome == HeadroomApplyOutcome::no_set_issued)
-            badge.detail += tr(" The last NVVDD headroom attempt issued no write. See Copy info for details.");
+            badge.detail += tr(" The last NVVDD headroom attempt issued no write.");
         return badge;
     }
     badge.state = RailLimitBadge::State::unavailable;

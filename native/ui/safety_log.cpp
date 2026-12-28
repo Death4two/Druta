@@ -48,8 +48,8 @@ std::string clock_gap_hint(std::optional<bool> architecture, bool held) {
     if (!*architecture)
         return "Druta cannot change this GPU generation's voltage limits, so voltage-limit headroom is not available here.";
     if (held)
-        return "Check that the held point is at or below the voltage ceiling and that headroom is on (Clocks menu).";
-    return "If the card is at its voltage limit, holding a point with headroom (Clocks menu) usually removes this.";
+        return "Check that the held point is at or below the voltage ceiling and that headroom is on (Classic: Clocks menu; Focused: V/F curve window).";
+    return "If the card is at its voltage limit, holding a point with headroom usually removes this.";
 }
 HeadroomNotes SafetyLog::update(const SessionSnapshot& session, bool architecture_read) {
     if (session.generation != generation_) {

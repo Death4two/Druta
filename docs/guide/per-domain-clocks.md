@@ -83,7 +83,7 @@ known.
 
 **This is untested: no Maxwell or older card has run it with Druta yet.** The request ends when
 the driver sets the clock itself, for example when the performance state or the boost clock
-changes, so XBAR, SYS and L2 may go back at once. **Initial** and **Reset all** give the clock back
+changes, so XBAR, SYS and L2 may go back at once. **Initial** and **Reset controls** give the clock back
 what it had. Profiles do not save it. A bad value can blank the screen; restart the PC to clear it.
 
 ## Firmware clock controls

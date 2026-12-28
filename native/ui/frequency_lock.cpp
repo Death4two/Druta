@@ -205,7 +205,8 @@ FrequencyLockResult FrequencyLock::hold_legacy_p0() {
     const bool read=identity_ok() && read_legacy_owned(owned);
     if(read && !owned)data_.ownership={};
     else if(read && status==DC_OK && result.ok){data_.ownership.confirmed=true;data_.ownership.recovery=false;out.ok=true;}
-    out.message=out.ok?"Legacy P0 and top memory band verified; this is not a maximum-core clock lock.":"Legacy P0 was not confirmed; inspect/release its retained session ownership.";
+    if(!out.ok && read && !owned && terminated(result.message) && result.message[0])out.message=result.message;
+    else out.message=out.ok?"Legacy P0 and top memory band verified; this is not a maximum-core clock lock.":"Legacy P0 was not confirmed; inspect/release its retained session ownership.";
     data_.message=out.message;return out;
 }
 FrequencyLockResult FrequencyLock::release_locked() {

@@ -33,7 +33,7 @@ client power interface. This does not change the BIOS limits.
 
 ## Power policy feedback
 
-**Power-policy feedback adjustment** changes how far a policy's control loop may
+**Power-policy feedback adjustment** (Focused: **Power feedback ratios**) changes how far a policy's control loop may
 move above or below its limit. 100 % means exactly the limit. Press **Read**,
 choose a policy, enter **Lower adjustment (%)** or **Upper adjustment (%)** and
 press **Apply now**; **Use reported default** goes back. The lower value cannot
@@ -74,7 +74,7 @@ another program can still hold the same function. Leaving Druta releases them.
 
 ## Diagnostics
 
-Read-only: **Power/current arbitration** lists for each policy the request, the
+Read-only: **Power/current arbitration** (Focused: **Power arbitration**) lists for each policy the request, the
 votes of the driver and firmware, and the resulting limit, and can show how
-policies depend on each other. **Driver policy diagnostics** lists the
+policies depend on each other. **Driver policy diagnostics** (Focused: **PERF diagnostics**) lists the
 performance limits the driver has registered.

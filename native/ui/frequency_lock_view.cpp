@@ -115,8 +115,8 @@ std::vector<FrequencyLockIntent> draw_legacy_p0_gate(const FrequencyLockData& da
             "This is a performance-state hold, not maximum\n"
             "boost. It keeps memory in its top band for timing work.\n\n"
             "Undo last write restores the fan but leaves P0 held.\n"
-            "Release P0, Clocks > Release, Reset all, or exit drops\n"
-            "the hold. Fan duty stays manual until Auto or Reset all.\n"
+            "Release P0, Clocks > Release, Reset controls, or exit drops\n"
+            "the hold. Fan duty stays manual until Auto or Reset controls.\n"
             "If setting the fan fails, a newly acquired hold is released."));
         if(!context.fan_manual_available)ImGui::TextUnformatted(tr("\nManual fan control is unavailable; P0 + fan will not start."));
         ImGui::PopTextWrapPos();ImGui::EndTooltip();

@@ -87,8 +87,8 @@ Absolute values are estimates: the driver stores a signed difference, and Druta
 adds the value it read first. **Initial** returns to that first reading, which
 can already contain earlier tuning.
 
-If no rail is detected, press **Retry** beside the badge. **Copy info** collects
-the details for a bug report. Some cards report only NVVDD.
+If no rail is detected, press **Retry** beside the badge (Focused: **Retry rail detection**). **Copy info**
+in Classic collects the details for a bug report. Some cards report only NVVDD.
 
 MSVDD requests need **XOC**.
 
@@ -100,8 +100,8 @@ removed the loss on both.
 
 While Druta holds a point, it therefore raises the upper limits to the held
 voltage plus 25 mV and puts them back when the hold ends. **Clocks > Keep
-headroom above a held point (strongly recommended)** switches this off; the
-margin can be 6.25 to 100 mV.
+headroom above a held point (strongly recommended)** in Classic and **Hold headroom** in
+Focused's V/F curve window switch this off; the margin can be 6.25 to 100 mV.
 
 - The held point stays the same, but the rail can run up to the margin higher.
 - Without XOC a point up to 1200 mV can be held, with XOC up to 1500 mV. The
@@ -109,7 +109,7 @@ margin can be 6.25 to 100 mV.
 - If the measured rail is above the raised limit, or another program replaces the
   lock, the raise is removed.
 - If Druta ends while a raise is active, the next start tells you and offers to
-  restart the GPU. **Clocks > Restore raised limits now** puts them back by hand.
+  restart the GPU. **Clocks > Restore raised limits now** (Classic) puts them back by hand.
 - Headroom does not need the **Rail limits** box. A held point must already be
   within the present limit.
 
@@ -133,7 +133,8 @@ skipped and named in the log; the hold needs a completed curve step.
 
 Undo releases the hold and puts back the settings.
 
-On Maxwell and older the button is **Lock P0 and max fan**. It holds the top
+On Maxwell and older Classic shows **Lock P0 and max fan** instead; in Focused it is under
+**Frequency locks...**. It holds the top
 memory state, not the highest core clock. **Release P0** ends it; the fan stays
 as set until you press **Auto** or undo.
 

@@ -57,6 +57,9 @@ const Json& group(const Json& receipt, const char* name) {
     return changes.is_object() ? changes : none;
 }
 bool empty(const Json& value) { return value.is_null() || value.empty(); }
+// The edits after which the reported limits also depend on the user's voltage requests.
+constexpr const Family* kVoltageEdits[] = {&voltage_floor_family, &voltage_ceiling_family, &voltage_rel_family};
+
 const Json& changes_of(const Json& receipt, const Family& family) {
     return group(receipt, &family == &voltage_scaffold_family ? kScaffoldChanges : "changes");
 }
@@ -566,11 +569,16 @@ private:
         return fresh;
     }
 
+    bool edits_voltages() const {
+        return std::any_of(std::begin(kVoltageEdits), std::end(kVoltageEdits),
+                           [&](const Family* family) { return !contracts_.of(*family).empty(); });
+    }
     // Months can pass before an override is removed. The requests to send again are then the present
     // ones, not those of the installation. Kept for a restore that is interrupted.
     Json requests_to_keep() {
-        if (contracts_.requests.is_null()) return contracts_.requests;
-        if (used_as_ == "active") {
+        if (contracts_.requests.is_null() && !edits_voltages()) return contracts_.requests;
+        // "restoring" without them: that run ended before it had read them, and so before its first write.
+        if (used_as_ == "active" || (used_as_ == "restoring" && !receipt_.contains("restore_requests"))) {
             try {
                 const Json present = seen(observe({kImage, kRequests}), kRequests);
                 receipt_["restore_requests"] =
@@ -589,22 +597,24 @@ private:
         receipt_["runtime_verified_fields"] = Json::array();
         Contracts compared = contracts_;
         std::string note;
-        if (!installs_offsets() && !contracts_.requests.is_null() &&
-            (requests.is_null() || !same(requested(requests), requested(contracts_.requests)))) {
+        const Json& captured = contracts_.requests;
+        if (requests.is_null() && (!captured.is_null() || edits_voltages()))
+            note = "; no voltage boost or rail offsets were sent again";
+        if (!installs_offsets() && !(requests.is_null() && captured.is_null()) &&
+            (requests.is_null() || captured.is_null() || !same(requested(requests), requested(captured)))) {
             // The reported limits follow the requests, so the captured ones are no measure any more.
-            for (const Family* family : {&voltage_floor_family, &voltage_ceiling_family, &voltage_rel_family})
+            for (const Family* family : kVoltageEdits)
                 compared.families.erase(std::remove_if(compared.families.begin(), compared.families.end(),
                                                        [&](const auto& one) { return one.first == family; }),
                                         compared.families.end());
             compared.startup = Json();
-            note = requests.is_null() ? "; voltage boost and rail offsets could not be read before the restart and "
-                                        "were not sent again"
-                                      : "; the present voltage boost and rail offsets were kept";
+            if (!requests.is_null()) note = "; the present voltage boost and rail offsets were kept";
         }
         try {
             if (!requests.is_null()) fresh = replay(requests, "restore", "before_image_sha256");
         } catch (const std::exception& error) {
-            if (used_as_ != "recovery-required") throw;
+            // A receipt without requests of its own (older versions, no setter) asked for no second attempt.
+            if (used_as_ != "recovery-required" && !captured.is_null()) throw;
             return "; the voltage requests could not be sent again: " + readable(error);
         }
         try {

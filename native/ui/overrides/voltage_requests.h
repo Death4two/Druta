@@ -65,6 +65,7 @@ void validate_startup(const Json& changes, const Json& saved);
 Json validate_startup_receipt(const Json& receipt, const std::string& slot);
 
 // The present requests as they were without the adjustment; a REL offset set since the edit stays.
+// Null when a restart since the edit has already ended every request of the user.
 Json without_startup(const Json& present, const Json& saved);
 
 // After the restart and before the replay: the driver applied the adjustment. Offsets and boost

@@ -54,12 +54,12 @@ part is missing.
 Timings belong to a memory clock. At idle they are much smaller and useless for
 tuning, so read them at P0:
 
-- **Read memory timings (will hold P0)** takes a V/F hold, waits for the full
+- **Read memory timings (will hold P0)** (Focused: **Capture at performance band**) takes a V/F hold, waits for the full
   memory clock, reads and then releases that hold. If no hold is possible it runs
   a small CUDA copy load and reads while it runs. To write afterwards, keep the
   card at P0 yourself, for example with Ctrl+H.
-- **Re-read timings** reads again at the present state, for a check after a write.
-- **Auto-capture at P0** reads once whenever the card reaches a stable P0 by
+- **Re-read timings** (Focused: **Read timings**) reads again at the present state, for a check after a write.
+- **Auto-capture at P0** (Focused: **Auto-capture on stable P0 entry**) reads once whenever the card reaches a stable P0 by
   itself, at most every 30 seconds. It never starts a load or a hold.
 
 Nanoseconds are shown only when the memory type and its clock divisor are known.
@@ -70,7 +70,7 @@ Nanoseconds are shown only when the memory type and its clock divisor are known.
 2. Type new values. A changed value is red. Structural fields and fields whose
    register is only guessed by nvtune cannot be edited.
 3. Preview. Druta shows what would change without writing.
-4. Press **Apply to memory controller**. Druta checks the memory clock again
+4. Press **Apply to memory controller** (Focused: **Apply all staged**). Druta checks the memory clock again
    first; a reading taken earlier does not permit a write at idle.
 
 Fields are written one by one. If one is **dropped** (the hardware ignored it),

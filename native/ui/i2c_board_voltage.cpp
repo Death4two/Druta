@@ -31,7 +31,7 @@ struct Rail {
     std::function<std::string()> blocked;                                // why writes are impossible, or empty
     std::vector<std::pair<std::string, double>> choices;
 };
-constexpr double step_up_mv = 25, vout_margin_mv = 12.5;
+constexpr double highest_mv = 2000, step_up_mv = 25, vout_margin_mv = 12.5;
 constexpr uint32_t evga = 0x3842, galax = 0x1b4c, msi = 0x1462, asus = 0x1043, nvidia = 0x10de;
 
 int down(double value, double step) { return static_cast<int>(std::floor(value / step + 1e-9)); }
@@ -110,6 +110,8 @@ class Board final : public ControllerDriver {
         return r;
     }
     static Rail& ranges(Rail& r, const char* key, const char* label, double step, double low, double high, double xoc_low, double xoc_high) {
+        // A core or memory voltage above 2 V is a typing error, whatever the controller can do.
+        if (!r.offset) { high = std::min(high, highest_mv); xoc_high = std::min(xoc_high, highest_mv); }
         r.key = key; r.label = label; r.step = step; r.low = low; r.high = high; r.xoc_low = xoc_low; r.xoc_high = xoc_high; return r;
     }
     Mv ir_vout() {
@@ -334,14 +336,14 @@ class Board final : public ControllerDriver {
         if (device == 0x1380 || device == 0x13c0) { // GTX 750 Ti and GTX 980 use an offset register
             const int top = device == 0x13c0 ? 210 : 170;
             auto r = step_offset(0x08, 0x6e, 10, top); r.gpu_rail = 0;
-            ranges(r, "core", "Core offset (NVVDD)", 5, -50, 100, -50, 5.0 * (top - 10)); rails.push_back(std::move(r));
+            ranges(r, "core", "Core offset (NVVDD)", 5, -50, 100, -50, std::min(800.0, 5.0 * (top - 10))); rails.push_back(std::move(r));
         } else {
             auto r = byte_rail(0x08, 0x7a, [](uint32_t v) { return v ? Mv(12.5 * v) : Mv{}; },
                 [](double mv) { return uint32_t(std::clamp(down(mv, 12.5), 64, 184)); }, 0);
             r.gpu_rail = 0; r.measured = true; r.present = [this] { return ir_vout(); };
             ranges(r, "core", "Core voltage (NVVDD)", 12.5, 800, core_maximum(arch), 800, 2300); rails.push_back(std::move(r));
         }
-        auto m = step_offset(0x08, 0x6f, 8, 108); ranges(m, "memory", "Memory offset (FBVDD)", 5, -40, 100, -40, 500);
+        auto m = step_offset(0x08, 0x6f, 8, 108); ranges(m, "memory", "Memory offset (FBVDD)", 5, -40, 100, -40, 400);
         rails.push_back(std::move(m)); return true;
     }
     void msi_offset(uint8_t reg, const char* key, const char* label, double high, double xoc_high) {
@@ -636,6 +638,8 @@ public:
         if (!shown || *shown > request.value + 1e-6) return {false, false, false, "This voltage has no code on this controller"};
         if (*target == before) return {true, false, false, rail.label + " already is " + text(*shown)};
         const auto old = rail.decode(before); const auto present = rail.present ? rail.present() : Mv{};
+        if (rail.offset && present && rail.key != "v33" && *present + request.value - old.value_or(0) > highest_mv && request.value > old.value_or(0))
+            return {false, false, false, "This would raise the rail above " + text(highest_mv)};
         // The GPU's rail is taken over at the minimum above; any other rail starts from its present voltage.
         const bool takeover = !old && rail.gpu_rail >= 0;
         if (!old && !takeover && !present) return {false, false, false, "The present voltage could not be read; try again"};

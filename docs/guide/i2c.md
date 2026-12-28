@@ -138,9 +138,9 @@ These boards have voltage controls of their own. Each row is one rail with its o
 | ASUS ROG | GTX 600 to 900 | Offsets for core (+600), memory (-400 to +600), PCIe and PLL (+300), 3.3 V (+200) |
 | ASUS ROG | Other ASUS cards up to RTX 30 with a uP9505 or IR35217 | Core offset -100 to +100 mV (+600) |
 | Galax HOF | GTX 600 and 700 | Core 800 to 1300 mV (1650), memory offset 0 to +100 mV (+400) |
-| Galax HOF | GTX 750 Ti and 980 | Offsets for core (-50 to +100, up to +800 or +1000) and memory (-40 to +100, +500) |
-| Galax HOF | Other GTX 900 to RTX 20 | Core from 800 mV (2300), memory offset -40 to +100 mV (+500) |
-| Galax HOF | RTX 30 | Core 950 to 1200 mV (1600, or 3000 with the part's higher range), MSVDD 950 to 1200 mV (1600) |
+| Galax HOF | GTX 750 Ti and 980 | Offsets for core (-50 to +100, up to +800) and memory (-40 to +100, +400) |
+| Galax HOF | Other GTX 900 to RTX 20 | Core from 800 mV (2000), memory offset -40 to +100 mV (+400) |
+| Galax HOF | RTX 30 | Core 950 to 1200 mV (1600, or 2000 with the part's higher range), MSVDD 950 to 1200 mV (1600) |
 | EVGA K\|NGP\|N RTX 2080 Ti | This card | Core 800 to 1200 mV (1600), memory 1200 to 1350 mV (1750) |
 
 **None of this has run on a card yet.** The registers come from reading the board makers'
@@ -148,6 +148,8 @@ own tuning programs. Start with a small step and check it with a meter.
 
 - There is no Verify. Druta checks the board maker, the generation and the chip, and
   reads every register back.
+- No core or memory voltage above 2 V is accepted. An offset row checks this where the
+  board measures that rail.
 - The first core request cannot go below the highest voltage the GPU can ask for.
   A lower one would starve it under load. After that the row accepts lower values.
 - Voltage rises in steps of at most 25 mV. Where the board measures its output, Druta
