@@ -761,7 +761,8 @@ does not change what the firmware sees.
 overvoltage list for the whole card. Each has an editable flag, a delta in microvolts and the range of that
 delta. `NvAPI_GPU_SetPstates20` (`0x0F4DAE6B`) takes a request with only that entry in it; the overvoltage
 request has no P-states. Druta offers the entries of domain 0, the core. It leaves out entries that are not
-editable. From the drivers' code, no card has confirmed a change.
+editable. On a GT 710 the listed voltage went from 887.5 to 925 mV with a delta of 37.5 mV, so it includes the
+delta. GPU-Z showed 1.1 V in P0 and the owner saw no change; what sets that voltage is not known.
 
 The drivers have no call for memory, PLL or PCIe voltage. 342.01 and 391.35 only know the registry
 value `RmHighFbvddqAlways`, read when the driver starts. Without it, the driver keeps the memory at its

@@ -1542,7 +1542,7 @@ class Client final : public IBackend {
             state.current = entry.offset_uv / 1000.0; state.stock = entry.original_uv / 1000.0;
             state.low = entry.minimum_uv / 1000.0; state.high = entry.maximum_uv / 1000.0;
             state.writable = lockable; state.stock_writable = lockable && entry.offset_uv != entry.original_uv;
-            char listed[64]; std::snprintf(listed, sizeof listed, "The driver lists %.2f mV here. ", entry.voltage_uv / 1000.0);
+            char listed[128]; std::snprintf(listed, sizeof listed, "The driver's table lists %.2f mV here. This is not a measurement: the card can run at a higher voltage. ", entry.voltage_uv / 1000.0);
             state.detail = std::string(entry.voltage_uv ? listed : "") + "The driver reports this range and may round to its own step. Profiles do not save it.";
             rows.push_back(std::move(row));
         }

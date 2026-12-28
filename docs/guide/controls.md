@@ -64,7 +64,9 @@ requests up to +275 mV moved the core voltage one to one; +400 mV gave the same
 On cards whose driver marks them as editable, mostly older ones, two more kinds of row appear.
 **Core overvoltage (mV)** is one offset for the whole card. **Core voltage offset, P0 (mV)** and so on
 belong to one performance state. The range is the one the driver reports, XOC is not needed, and profiles do
-not store them. This was built from the driver and has not been tested on a card.
+not store them. The tooltip shows the voltage in the driver's table, not the measured one. On a GT 710, the
+only card tested so far, the driver stored the offset, but the owner saw no effect: the table listed 887.5 mV
+in P0 while GPU-Z showed 1.1 V.
 
 ### Rail limits
 
