@@ -2693,6 +2693,38 @@ void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGrou
     if (!state.power_weights_view.status.empty()) ImGui::TextWrapped("%s",state.power_weights_view.status.c_str());
 
     const bool editable = !busy && s.data.connected && s.data.pascal_clock_fresh && (!owned || active_clocks);
+    const auto saved_change = [&] {
+        if (receipt && receipt->is_pascal_clocks()) {
+            if (receipt->id == s.data.pascal_clock_original_receipt)
+                ImGui::TextWrapped(tr("The original clock image is running. Verify the clock override to close the previous session."));
+            else {
+                ImGui::TextWrapped(tr("Saved clock override (%s). %s"),receipt->phase.c_str(),receipt->message.c_str());
+                if (active_clocks && s.data.pascal_clock_fresh)
+                    ImGui::TextWrapped(tr("You can adjust the running clocks again. Restore returns to the clocks from before the first apply."));
+                else if (owned)
+                    ImGui::TextWrapped(tr("Read the clock table before editing. If editing is still unavailable, verify the saved override or restore the original clocks."));
+            }
+            if (owned) {
+                ImGui::BeginDisabled(busy);
+                if (ImGui::Button(tr("Verify clock override")))
+                    state.power_weights_intents.push_back(PowerWeightsIntent::for_receipt(PowerWeightsIntent::Operation::verify,*receipt,s.generation,front));
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                ImGui::BeginDisabled(busy || !state.controls_unlocked || !can_restart);
+                if (ImGui::Button(limits ? tr("Restore original BIOS values and refresh GPU") : tr("Restore original clocks and refresh GPU")))
+                    state.power_weights_intents.push_back(PowerWeightsIntent::for_receipt(PowerWeightsIntent::Operation::remove,*receipt,s.generation,front));
+                ImGui::EndDisabled();
+            }
+        } else if (owned) {
+            ImGui::TextWrapped(tr("Resolve the saved power relationship override before applying clock changes."));
+        }
+    };
+    // A saved change that is not settled turns the sliders off: say so above them, with the buttons that settle it.
+    const bool locked = owned && !active_clocks;
+    if (locked) {
+        ImGui::TextColored(amber, "%s", tr("Editing is off until this saved change is settled:"));
+        saved_change();
+    }
     const auto* table = front ? front_clock_table(s) : s.data.pascal_clocks.get();
     auto apply = draw_pascal_clock_sliders(state.pascal_clock_view, table, s.generation,
                                            editable, editable && state.controls_unlocked && can_restart,
@@ -2705,30 +2737,7 @@ void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGrou
         state.power_weights_intents.push_back({PowerWeightsIntent::Operation::prepare_clocks, {},
                                               std::move(apply.edits), front, apply.arm_safe_mode});
 
-    if (receipt && receipt->is_pascal_clocks()) {
-        if (receipt->id == s.data.pascal_clock_original_receipt)
-            ImGui::TextWrapped(tr("The original clock image is running. Verify the clock override to close the previous session."));
-        else {
-            ImGui::TextWrapped(tr("Saved clock override (%s). %s"),receipt->phase.c_str(),receipt->message.c_str());
-            if (active_clocks && s.data.pascal_clock_fresh)
-                ImGui::TextWrapped(tr("You can adjust the running clocks again. Restore returns to the clocks from before the first apply."));
-            else if (owned)
-                ImGui::TextWrapped(tr("Read the clock table before editing. If editing is still unavailable, verify the saved override or restore the original clocks."));
-        }
-        if (owned) {
-            ImGui::BeginDisabled(busy);
-            if (ImGui::Button(tr("Verify clock override")))
-                state.power_weights_intents.push_back(PowerWeightsIntent::for_receipt(PowerWeightsIntent::Operation::verify,*receipt,s.generation,front));
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::BeginDisabled(busy || !state.controls_unlocked || !can_restart);
-            if (ImGui::Button(limits ? tr("Restore original BIOS values and refresh GPU") : tr("Restore original clocks and refresh GPU")))
-                state.power_weights_intents.push_back(PowerWeightsIntent::for_receipt(PowerWeightsIntent::Operation::remove,*receipt,s.generation,front));
-            ImGui::EndDisabled();
-        }
-    } else if (owned) {
-        ImGui::TextWrapped(tr("Resolve the saved power relationship override before applying clock changes."));
-    }
+    if (!locked) saved_change();
     ImGui::PopID();
 }
 

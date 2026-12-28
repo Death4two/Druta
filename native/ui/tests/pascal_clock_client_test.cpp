@@ -164,6 +164,12 @@ int main() {
         CHECK(client->execute(read).ok && client->read(false).pascal_clock_active_receipt.empty());
         c.image = initial_image;
         CHECK(client->execute(read).ok && client->read(false).pascal_clock_original_receipt == receipt->id);
+        // A removal whose last check failed: the original image runs, so only Verify is left to do.
+        receipt->phase = "remove_refresh_pending"; receipt->restoring = receipt->uncertain = true;
+        CHECK(client->execute(read).ok && client->read(false).pascal_clock_original_receipt == receipt->id);
+        c.image = revised.clock_plan.image;
+        CHECK(client->execute(read).ok && client->read(false).pascal_clock_original_receipt.empty() && client->read(false).pascal_clock_active_receipt.empty());
+        c.image = initial_image; receipt->phase = "active"; receipt->restoring = receipt->uncertain = false;
         CHECK(!client->execute(prepare).ok && replacements == 1);
         store_available = false;
         CHECK(!client->execute(read).ok && !client->read(false).pascal_clock_fresh);

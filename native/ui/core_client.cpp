@@ -4697,7 +4697,9 @@ public:
             } else {
                 const bool active = saved && saved->is_pascal_clocks() && saved->phase == "active" &&
                     !saved->uncertain && !saved->restoring && saved->identity.architecture == c.identity.architecture;
-                const bool original_image = active && saved->image == c.image;
+                // After a removal whose last check failed, the original image also says that only the check is left.
+                const bool original_image = saved && saved->is_pascal_clocks() && (active || saved->restoring) &&
+                    saved->identity.architecture == c.identity.architecture && saved->image == c.image;
                 const bool edited_image = active && !original_image && derive_weight_receipt(*saved).clock_plan.image == c.image;
                 std::optional<PascalClockTable> ranges;
                 if (edited_image)

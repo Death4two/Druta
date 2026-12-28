@@ -366,7 +366,10 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
         const auto draws = [&](FirmwareGroup wanted) {
             return (!group || *group == wanted) && has_firmware_group(table, wanted);
         };
-        if (draws(FirmwareGroup::clocks)) draw_controls(state, *table, edit_enabled, reference);
+        // The long list of BIOS clocks would push the power and voltage limits off the page.
+        const bool folded = !group && table->state_targets && (draws(FirmwareGroup::power) || draws(FirmwareGroup::voltage));
+        if (draws(FirmwareGroup::clocks) && (!folded || ImGui::CollapsingHeader(tr_label("Clock targets"))))
+            draw_controls(state, *table, edit_enabled, reference);
         if (draws(FirmwareGroup::power)) {
             if (!group) ImGui::SeparatorText(tr("BIOS power and current limits"));
             draw_power_limits(state, *table, edit_enabled);

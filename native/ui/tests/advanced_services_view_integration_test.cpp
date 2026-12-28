@@ -423,6 +423,18 @@ void reopened_pascal_clocks(Presentation presentation) {
     click("Restore original clocks and refresh GPU", panel);
     check(intents.size() == 1 && intents.front().operation == PowerWeightsIntent::Operation::remove,
           "Restore remains available for the active clock override");
+    text = frame(state);
+    check(text.find("Editing is off") == std::string::npos, "An active override leaves the sliders on");
+    state.power_weights_intents.clear();
+    receipt->phase = "remove_refresh_pending"; receipt->restoring = receipt->uncertain = true;
+    live->data.pascal_clock_active_receipt.clear();
+    live->data.pascal_clock_original_receipt = receipt->id;
+    text = frame(state);
+    const auto reason = text.find("Editing is off until this saved change is settled:");
+    check(reason != std::string::npos && reason < text.find("The original clock image is running.") &&
+          text.find("Verify clock override") < text.find("Performance state"), "A change that is not settled is explained above the grey sliders");
+    click("Verify clock override", panel);
+    check(intents.size() == 1 && intents.front().operation == PowerWeightsIntent::Operation::verify, "and Verify is offered there");
 }
 
 void firmware_timing_page(Presentation presentation) {

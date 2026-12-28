@@ -171,6 +171,10 @@ Apply. Any other restart of the driver does the same.
 The slider range says nothing about stability. On a GTX 1050 Ti a ratio of 105 %
 ran, and 117 % XBAR with 115 % SYS left the screen black.
 
+If the sliders are grey, an earlier change is not settled yet: the panel says so above them. Press
+**Verify clock override**. It restarts Druta, not the GPU, and frees the sliders when the original
+clocks are running. If that fails, use **Restore original clocks and refresh GPU**.
+
 ### If the screen stays black
 
 Wait: while Windows still runs, a helper removes the staged records. If the

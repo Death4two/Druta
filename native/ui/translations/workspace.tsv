@@ -191,6 +191,7 @@ Read the clock table before editing. If editing is still unavailable, verify the
 Verify clock override	Verificar substituição de clock	验证频率覆盖	驗證時脈覆寫
 Restore original clocks and refresh GPU	Restaurar clocks originais e atualizar GPU	恢复原始频率并刷新 GPU	還原原始時脈並重新整理 GPU
 Resolve the saved power relationship override before applying clock changes.	Resolva a substituição de relações de potência salva antes de aplicar clocks.	应用频率更改前请先处理已保存的功耗关系覆盖设置。	套用時脈變更前請先處理已儲存的功耗關係覆寫設定。
+Editing is off until this saved change is settled:	A edição fica desativada até esta alteração salva ser concluída:	在处理完这项已保存的更改之前无法编辑：	在處理完這項已儲存的變更之前無法編輯：
 Clock targets	Clocks alvo	目标频率	目標時脈
 Clock ceilings and ratios	Limites e razões de clock	频率上限与比率	時脈上限與比率
 Firmware clock targets	Clocks alvo do firmware	固件目标频率	韌體目標時脈

@@ -129,7 +129,8 @@ int main() {
             {PascalClockDomain::volt_rel, 0, 1137500, 825000, 1250000, Kind::minimum, 6250},
             {PascalClockDomain::volt_rel, 0, 1200000, 825000, 1250000, Kind::maximum, 6250}});
         const auto all = frame(limits, &targets, 1).text;
-        for (const char* text : {"GPC max", "BIOS power and current limits", "Board power (250.0 W)", "Rated", "BIOS voltage limits", "REL max", "1200.00"})
+        check(all.find("GPC max") == std::string::npos, "Beside power and voltage limits the clock targets start closed");
+        for (const char* text : {"Clock targets", "BIOS power and current limits", "Board power (250.0 W)", "Rated", "BIOS voltage limits", "REL max", "1200.00"})
             check(all.find(text) != std::string::npos, text);
         const auto clocks = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::clocks).text;
         const auto power = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::power).text;
