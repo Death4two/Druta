@@ -1395,6 +1395,26 @@ class Client final : public IBackend {
         for (size_t i = 0; i < count; ++i) if (rows[i].scale && rows[i].khz && rows[i].original) clocks.push_back(rows[i]);
         return true;
     }
+    // The driver answered and no longer lists the control: its step would block every older one.
+    void drop_unlisted_undo(bool undoing, ActionResult& result) {
+        if (!undoing) return;
+        undo_.pop_back(); result.message += ". This Undo step was removed";
+    }
+    // The two kinds that are not part of the clock control table: the request in force now.
+    static bool listed_request(AdvancedKind kind) { return kind == AdvancedKind::direct_clock || kind == AdvancedKind::driver_voltage; }
+    bool listed_capture(AdvancedId which, Undo& capture, std::string& why, bool* listed = nullptr) {
+        capture = {}; capture.control = ControlId::count; capture.advanced_entry = true; capture.advanced = which;
+        if (listed) *listed = true;
+        if (which.kind == AdvancedKind::direct_clock) {
+            std::vector<dc_direct_clock> clocks; if (!direct_read(clocks, why)) return false;
+            for (const auto& c : clocks) if (c.slot == which.domain) { capture.value = c.requested ? static_cast<int32_t>(c.khz) : 0; return true; }
+        } else {
+            std::vector<dc_driver_voltage> found; if (!voltages_read(found, why)) return false;
+            for (const auto& v : found) if (v.id == which.domain) { capture.value = v.offset_uv; return true; }
+        }
+        if (listed) *listed = false;
+        why = "The driver no longer lists this control"; return false;
+    }
     void read_direct_clocks() {
         auto& rows = last_.advanced_controls;
         const auto direct = [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::direct_clock; };
@@ -1428,7 +1448,7 @@ class Client final : public IBackend {
         const auto find = [&] { return std::find_if(clocks.begin(), clocks.end(), [&](const dc_direct_clock& c) { return c.slot == id.domain; }); };
         if (!direct_read(clocks, why)) { result.message = "Clock read failed; no write issued: " + why; return result; }
         auto clock = find();
-        if (clock == clocks.end()) { result.message = "This clock reports no value now; no write issued"; return result; }
+        if (clock == clocks.end()) { result.message = "This clock reports no value now; no write issued"; drop_unlisted_undo(undoing, result); return result; }
         if (!undoing && !binding_matches(cmd, direct_binding(*clock))) { result.message = "Clock binding changed; review the request before applying"; return result; }
         // Undo stores this session's request in kHz, or 0 where the driver had control.
         const bool release = undoing ? undo_.back().value == 0 : cmd.operation == Command::Operation::stock;
@@ -1499,7 +1519,7 @@ class Client final : public IBackend {
         const auto find = [&] { return std::find_if(found.begin(), found.end(), [&](const dc_driver_voltage& v) { return v.id == id.domain; }); };
         if (!voltages_read(found, why)) { result.message = "Voltage read failed; no write issued: " + why; return result; }
         auto entry = find();
-        if (entry == found.end()) { result.message = "The driver takes no request for this voltage now; no write issued"; return result; }
+        if (entry == found.end()) { result.message = "The driver takes no request for this voltage now; no write issued"; drop_unlisted_undo(undoing, result); return result; }
         if (!undoing && !binding_matches(cmd, voltage_binding(*entry))) { result.message = "Voltage range changed; review the request before applying"; return result; }
         const double value = undoing ? undo_.back().value / 1000.0 : cmd.operation == Command::Operation::stock ? entry->original_uv / 1000.0 : cmd.value;
         if (!std::isfinite(value) || value * 1000 < entry->minimum_uv || value * 1000 > entry->maximum_uv) { result.message = "The voltage request is outside the driver's range; no write issued"; return result; }
@@ -3420,6 +3440,10 @@ class Client final : public IBackend {
             for(const auto& f:saved.catalog_timing->fields){const auto n=std::find_if(now.fields.begin(),now.fields.end(),[&](const auto& x){return x.field==f.field;});if(n==now.fields.end()||n->mask!=f.mask||n->offset!=f.offset||n->reg!=f.reg)return false;}return true;
         }
         if(saved.rail_entry){if(!rail_service_)return false;return rail_undo_current(saved.rail,rail_service_->read());}
+        if(saved.advanced_entry&&listed_request(saved.advanced.kind)){auto current=std::make_unique<Undo>();std::string why;bool listed=true;
+            if(!listed_capture(saved.advanced,*current,why,&listed))return !listed;
+            // The driver may program a clock slightly off the request; its own write already checked that.
+            return saved.advanced.kind==AdvancedKind::direct_clock ? (current->value!=0)==(saved.value!=0) : current->value==saved.value;}
         if(saved.advanced_entry){auto current=std::make_unique<Undo>();std::string why;return advanced_capture(saved.advanced,*current,why)&&current->value==saved.value&&layout_equal(current->advanced_layout,saved.advanced_layout);}
         if(saved.curve_entry||(saved.control==ControlId::core&&saved.core_curve_captured)){dc_vf_delta_snapshot curve{};dc_vf_layout layout{};std::vector<dc_vf_point> points;std::string why;
             if(!curve_table(curve,points,why,&layout)||!same_curve(curve,saved.curve)||!same_curve_layout(layout,saved.curve_layout)||!same_curve_mapping(saved.curve_points,points,curve.freq_div))return false;
@@ -3846,8 +3870,10 @@ class Client final : public IBackend {
             if (c==ControlId::core) core_captured=!saved.group.empty();
         }
         Undo curve{}; curve.control=ControlId::count; curve.curve_entry=true;
-        if (!core_captured) { if (captured([&]{ return curve_table(curve.curve,curve.curve_points,why,&curve.curve_layout); })) saved.group.push_back(curve); else omitted+=", V/F curve"; }
-        for (const auto& a:fresh.advanced_controls) { Undo u{}; if (captured([&]{ return advanced_capture(a.id,u,why) && advanced_preflight(a.id,u.value,u,why); })) saved.group.push_back(u); else omitted+=", "+a.label; }
+        if (!core_captured) { if (captured([&]{ return curve_table(curve.curve,curve.curve_points,why,&curve.curve_layout); })) saved.group.push_back(curve); else { if (!omitted.empty()) omitted+=", "; omitted+="V/F curve"; } }
+        for (const auto& a:fresh.advanced_controls) { Undo u{};
+            if (captured([&]{ return listed_request(a.id.kind) ? listed_capture(a.id,u,why) : advanced_capture(a.id,u,why) && advanced_preflight(a.id,u.value,u,why); })) saved.group.push_back(u);
+            else { if (!omitted.empty()) omitted+=", "; omitted+=a.label; } }
         if (rail_service_) { const auto rows=rail_service_->read();
             for (uint32_t rail=0;rail<DC_RAILS_COUNT;++rail) for (uint32_t field=0;field<DC_RAILS_LIMIT_FIELDS;++field) {
                 const auto& r=rows[rail]; if (!r.type || !r.fields[field].requested_uv || r.fields[field].stale) continue;
@@ -3872,6 +3898,7 @@ class Client final : public IBackend {
             const auto rail_now=rail_service_ ? rail_service_->read() : std::array<RailRow,DC_RAILS_COUNT>{};
             auto unchanged=[&](const Undo& before) {
                 if (before.rail_entry) return rail_undo_current(before.rail,rail_now);
+                if (before.advanced_entry && listed_request(before.advanced.kind)) { Undo after{}; return listed_capture(before.advanced,after,why) && before.value==after.value; }
                 if (before.advanced_entry) { Undo after{}; return advanced_capture(before.advanced,after,why) && layout_equal(before.advanced_layout,after.advanced_layout) && before.value==after.value; }
                 if (before.curve_entry) { dc_vf_delta_snapshot after{}; std::vector<dc_vf_point> points;
                     dc_vf_layout layout{}; return curve_table(after,points,why,&layout) && same_curve(before.curve,after) && same_curve_layout(before.curve_layout,layout) && same_curve_mapping(before.curve_points,points,after.freq_div); }

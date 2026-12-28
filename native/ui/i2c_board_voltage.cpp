@@ -278,8 +278,10 @@ class Board final : public ControllerDriver {
         name = "EVGA Classified (IR35xx)";
         const uint32_t chip = v; identity = [=] { return id(0x08, 0x75, chip); };
         evga_ir_core(v == 0x91);
+        // The memory controller's address tells the two board layouts apart; one missed answer must not.
+        const auto at_33 = [&] { for (int n = 0; n < 3; ++n) if (byte(0x33, 0x01, v)) return true; return false; };
         if (v == 0x91) evga_type6_memory_pex();
-        else if (byte(0x33, 0x01, v)) { evga_memory(0x33, 1600); evga_pex(0x31, "pex", "PCIe voltage (PEXVDD)", 1050, 35, 6); }
+        else if (at_33()) { evga_memory(0x33, 1600); evga_pex(0x31, "pex", "PCIe voltage (PEXVDD)", 1050, 35, 6); }
         else { evga_memory(0x32, 1600); evga_pex(0x31, "pex", "PCIe voltage (PEXVDD)", 1050, 64, 3); }
         return true;
     }

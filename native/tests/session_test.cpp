@@ -1172,6 +1172,11 @@ TEST(session_driver_voltage_offsets_follow_the_editable_entries) {
         const Steps steps = bench.reset();
         CHECK(steps.at("driver voltage offsets").ok && volts.uv[16] == 0 && volts.uv[8] == 0);
         CHECK(!bench.reset().has("driver voltage offsets"));
+        // An offset an earlier session left is not this card's own state.
+        volts.uv[16] = 25000; bench.card.close(); gpu = bench.card.open();
+        CHECK(read() == DC_OK && rows[1].offset_uv == 25000 && rows[1].original_uv == 0);
+        CHECK(bench.reset().at("driver voltage offsets").ok && volts.uv[16] == 0);
+        volts.read_status = -1; CHECK(!bench.reset().at("driver voltage offsets").ok); volts.read_status = 0;
         volts.editable = false; CHECK(read() == DC_OK && count == 1 && !set(16, 0));
         volts.read_status = -1; const auto sent = volts.sets.size(); CHECK(read() == DC_E_UNAVAILABLE && !set(8, 1000) && volts.sets.size() == sent);
     }

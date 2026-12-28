@@ -58,7 +58,7 @@ DC_API dc_status DC_CALL dc_gpu_direct_clock_set(dc_gpu* gpu, uint32_t slot, uin
 
 /* Core voltage offsets of the public P-state table, in microvolts: one per P-state (id 0 to 15) and the
  * overvoltage entry of the whole card (id 16). Only entries the driver marks editable are listed.
- * original_uv is the offset before this session's first request.
+ * original_uv is what a reset sends: 0, or the present offset where the range excludes 0.
  * dc_gpu_driver_voltages: DC_E_UNAVAILABLE leaves the reason in why. */
 #define DC_DRIVER_VOLTAGES_MAX 17
 #define DC_DRIVER_OVERVOLTAGE 16u

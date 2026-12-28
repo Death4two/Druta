@@ -3054,6 +3054,11 @@ void draft_behavior() {
     check(near(draft.value, 4.75) && state.has_draft(), "presentation and navigation preserve draft");
     state.revert_draft();
     check(near(draft.value, 5.25) && !state.has_draft(), "local Revert uses latest configured request");
+    state.advanced_view.drafts[1516].dirty = true;
+    check(state.has_draft(), "a clock or voltage offset draft counts as a local draft");
+    state.revert_draft();
+    check(!state.has_draft() && !state.advanced_view.drafts[1516].dirty, "local Revert includes the clock and voltage offset rows");
+    state.advanced_view.drafts.clear();
     check(state.commands.empty(), "local Revert and presentation changes dispatch no hardware command");
 
     memory.availability = Availability::transient;

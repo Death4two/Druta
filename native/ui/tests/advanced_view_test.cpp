@@ -764,10 +764,10 @@ void driver_voltage_row(bool classic) {
     h.s.data.advanced_controls = {{{AdvancedKind::driver_voltage, 16}, "Core overvoltage (mV)", mv, "voltage"}};
     const int key = 1516;
     h.frame(classic, true, 900);
-    h.state.drafts[key].value = 25; h.state.drafts[key].dirty = true;
+    h.state.drafts[key].value = 87.5; h.state.drafts[key].dirty = true;
     h.activate_row("advanced-offsets", key, "Apply", classic);
     check(h.commands.size() == 1 && h.commands[0].advanced && h.commands[0].advanced->kind == AdvancedKind::driver_voltage
-        && h.commands[0].advanced->domain == 16 && near(h.commands[0].value, 25), "the driver's own overvoltage needs no XOC");
+        && h.commands[0].advanced->domain == 16 && near(h.commands[0].value, 87.5), "the driver's own overvoltage needs no XOC");
 }
 void classic_clock_domain_labels_and_order() {
     SessionSnapshot s = snapshot();

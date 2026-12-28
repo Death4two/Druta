@@ -99,6 +99,7 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
         fail("XBAR ratio", "XBAR ratio was not reset: " + why);
     }
 
+    // Driver voltage offsets also go back to 0 when an earlier session left them set.
     // The clocks this session set to a frequency (Maxwell and older).
     if (const Outcome clocks = p.direct_clocks.release_all(); !clocks.message.empty()) add("directly set clocks", clocks);
     if (const Outcome voltages = p.driver_voltages.release_all(); !voltages.message.empty()) add("driver voltage offsets", voltages);

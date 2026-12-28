@@ -3869,6 +3869,7 @@ bool front_clock_capture_ready(const ViewState& state) {
 bool ViewState::has_draft() const {
     if (!preview) {
         for (const auto& draft : drafts) if (draft.dirty) return true;
+        for (const auto& entry : advanced_view.drafts) if (entry.second.dirty) return true;
         return !pascal_clock_view.drafts.empty();
     }
     return core_offset_mhz != 0.0f || memory_offset_mhz != 0.0f
@@ -3880,6 +3881,7 @@ void ViewState::revert_draft() {
         for (auto& draft : drafts) {
             end_draft(draft);
         }
+        for (auto& entry : advanced_view.drafts) entry.second.dirty = entry.second.editing = false;
         pascal_clock_view.discard();
         return;
     }

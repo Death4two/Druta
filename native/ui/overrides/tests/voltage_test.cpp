@@ -366,26 +366,46 @@ TEST(voltage_replay_binds_to_its_voltage_contract) {
     dc_gpu* gpu = rig.open();
     const std::string slot = binding(gpu)["slot"];
     const Json contract{{"before", read_voltage_limits(gpu)}}, none = Json::object();
-    CHECK_EQ(prepare_replay(gpu, slot, none, none), none);
-    const Json saved = prepare_replay(gpu, slot, contract, none);
+    CHECK_EQ(prepare_replay(gpu, slot, none, none, none), none);
+    const Json saved = prepare_replay(gpu, slot, contract, none, none);
     Json receipt{{"voltage_replay_contract_version", 1}, {"voltage_replay_contracts", saved}};
-    CHECK(same(validate_replay(receipt, slot, contract, none), saved));
-    CHECK(refuses([&] { validate_replay(receipt, "0000:02:00.0", contract, none); }));
-    CHECK(refuses([&] { validate_replay(receipt, slot, none, none); }));
+    CHECK(same(validate_replay(receipt, slot, contract, none, none), saved));
+    CHECK(refuses([&] { validate_replay(receipt, "0000:02:00.0", contract, none, none); }));
+    CHECK(refuses([&] { validate_replay(receipt, slot, none, none, none); }));
     Json moved = contract;
     moved["before"]["boost_percent"] = 1;
-    CHECK(refuses([&] { validate_replay(receipt, slot, none, moved); }));
+    CHECK(refuses([&] { validate_replay(receipt, slot, none, moved, none); }));
     receipt.erase("voltage_replay_contract_version");
-    CHECK(refuses([&] { validate_replay(receipt, slot, contract, none); }));
+    CHECK(refuses([&] { validate_replay(receipt, slot, contract, none, none); }));
 
     // Without the setter the restart may only go ahead when there is no boost to lose.
     rig.card.nvapi.erase(fake::id::VoltRailsCtlSet);
     rig.card.close();
     gpu = rig.open();
-    CHECK_EQ(prepare_replay(gpu, slot, contract, none), none);
+    CHECK_EQ(prepare_replay(gpu, slot, contract, none, none), none);
     rig.boost = 20;
     const Json boosted{{"before", read_voltage_limits(gpu)}};
-    CHECK(contains(refusal([&] { prepare_replay(gpu, slot, boosted, none); }), "set boost to 0%"));
+    CHECK(contains(refusal([&] { prepare_replay(gpu, slot, boosted, none, none); }), "set boost to 0%"));
+    const Json minimum{{"before", read_voltage_policy(gpu)}};
+    CHECK(contains(refusal([&] { prepare_replay(gpu, slot, none, none, minimum); }), "set boost to 0%"));
+    rig.boost = 0;
+    CHECK_EQ(prepare_replay(gpu, slot, none, none, minimum), none);
+}
+
+TEST(voltage_replay_binds_to_a_vmin_contract) {
+    Rig rig;
+    dc_gpu* gpu = rig.open();
+    const std::string slot = binding(gpu)["slot"];
+    const Json none = Json::object();
+    Json contract{{"before", read_voltage_policy(gpu)}};
+    const Json saved = prepare_replay(gpu, slot, none, none, contract);
+    const Json receipt{{"voltage_replay_contract_version", 1}, {"voltage_replay_contracts", saved}};
+    CHECK(same(validate_replay(receipt, slot, none, none, contract), saved));
+    contract["before"]["rails"]["0"]["offsets_uv"]["vmin"] = 1;
+    CHECK(refuses([&] { validate_replay(receipt, slot, none, none, contract); }));
+    CHECK(refuses([&] { prepare_replay(gpu, slot, none, none, contract); }));
+    contract["before"]["rails"].erase("0");  // a rail the VMIN policy does not understand
+    CHECK(same(validate_replay(receipt, slot, none, none, contract), saved));
 }
 
 TEST(voltage_startup_adjustment_is_explicit_and_verified_twice) {

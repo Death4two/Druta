@@ -10,13 +10,14 @@ using namespace druta::ui;
 struct Bus final : ControllerIo {
     std::map<std::pair<int, int>, std::vector<uint8_t>> regs;
     std::map<int, uint8_t> index; // CHL8318
-    uint32_t arch = 2, sub = 0, dev = 0; int writes = 0, reads = 0, fail_at = 0; bool lose = false;
+    uint32_t arch = 2, sub = 0, dev = 0; int writes = 0, reads = 0, fail_at = 0; bool lose = false; std::map<std::pair<int, int>, int> missed;
     std::optional<double> limit, core;
     std::vector<std::pair<int, std::vector<uint8_t>>> log;
     std::function<void()> after;
     bool controller_bound() const override { return true; }
     bool read_bytes(I2cRoute r, uint8_t reg, size_t n, std::vector<uint8_t>& out) override {
-        ++reads; const auto f = regs.find({r.addr7, reg}); if (f == regs.end() || f->second.size() < n) return false;
+        ++reads; if (missed[{r.addr7, reg}] > 0) { --missed[{r.addr7, reg}]; return false; }
+        const auto f = regs.find({r.addr7, reg}); if (f == regs.end() || f->second.size() < n) return false;
         out.assign(f->second.begin(), f->second.begin() + n); return true;
     }
     bool write_bytes(I2cFamily family, I2cRoute r, uint8_t reg, const std::vector<uint8_t>& b) override {
@@ -104,6 +105,9 @@ int main() {
         b.after = [&] { const int vid = b.byte(8, 0x79) >> 7 | b.byte(8, 0x7a) << 1; const unsigned raw = unsigned((vid ? (vid + 1) * 5 : 1100) * 2.048); b.regs[{8, 0x9a}] = {uint8_t(raw >> 8)}; b.regs[{8, 0x9b}] = {uint8_t(raw)}; };
         b.after(); auto five = make_board_voltage(b, {1, 8}, I2cFamily::evga_classified); assert(five->probe() && near(*field(five->read(false), "core").step, 5));
         assert(five->apply({"core", 1295}, normal).ok && (b.byte(8, 0x7a) << 1 | b.byte(8, 0x79) >> 7) == 258 && five->restore().ok);
+        // The memory controller's address picks the layout, also when its first answers are missed.
+        b.word(0x33, 1, 0); b.missed[{0x33, 1}] = 2; auto second = make_board_voltage(b, {1, 8}, I2cFamily::evga_classified);
+        assert(second->probe() && second->apply({"memory", 1650}, normal).ok && b.word(0x33, 1) != 0 && b.word(0x32, 1) == 0 && second->restore().ok && b.word(0x33, 1) == 0);
     }
     { // Galax HOF RTX 30: NVVDD and MSVDD, limit raised first, exact restore, and every single write failing once.
         const auto setup = [](Bus& b) {

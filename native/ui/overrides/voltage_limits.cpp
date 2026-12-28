@@ -439,8 +439,11 @@ void check_voltage_limits(const Json& observation) {
 
 void require_restartable(const Json& observation) {
     check_voltage_limits(observation);
+    require_no_boost(observation["boost_percent"]);
+}
+void require_no_boost(const Json& percent) {
     require(
-        observation["boost_percent"].is_null() || observation["boost_percent"] == 0,
+        percent.is_null() || percent == 0,
         "GPU restart resets the nonzero voltage boost request; set boost to 0% before applying BIOS voltage changes");
 }
 

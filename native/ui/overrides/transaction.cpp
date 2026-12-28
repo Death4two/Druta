@@ -206,7 +206,7 @@ Contracts check_contracts(const Json& receipt, const Target& target, bool restor
     // The definitions stand alone, so they take the place of the other edit that captures the limits.
     const Json &scaffold = out.of(voltage_scaffold_family), &rel = out.of(voltage_rel_family),
                &ceiling = scaffold.empty() ? out.of(voltage_ceiling_family) : scaffold;
-    const Json replay = validate_replay(receipt, target.slot, ceiling, rel);
+    const Json replay = validate_replay(receipt, target.slot, ceiling, rel, out.of(voltage_floor_family));
     if (!empty(out.startup)) out.requests = out.startup["before"]["requests"];
     else if (!empty(replay)) out.requests = replay.at("before");
     else if (!restore)
@@ -833,7 +833,7 @@ Json prepare(dc_gpu* gpu, const Json& edit, Host& host) {
     receipt["voltage_replay_contract_version"] = 1;
     receipt["voltage_replay_contracts"] =
         prepare_replay(gpu, target.slot, offsets ? scaffold : receipt[voltage_ceiling_family.contracts],
-                       receipt[voltage_rel_family.contracts]);
+                       receipt[voltage_rel_family.contracts], receipt[voltage_floor_family.contracts]);
     receipt["voltage_startup_contract_version"] = 1;
     receipt["voltage_startup_contracts"] = plan_startup(gpu, receipt["startup_changes"]);
     for (const char* voltage : {voltage_ceiling_family.contracts, voltage_rel_family.contracts,

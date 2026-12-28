@@ -460,9 +460,11 @@ TEST(transaction_refuses_settings_waiting_in_the_registry) {
 }
 
 TEST(transaction_sends_the_voltage_requests_once_per_phase) {
-    for (const Json& edit : {kCeiling, kStartupEdit}) {
+    const Json minimum{{"changes", {{"voltage.0.VMIN", 756250}}}};
+    for (const Json& edit : {kCeiling, kStartupEdit, minimum}) {
         Machine machine;
         const Original original(machine);
+        CHECK(original.boost != 0 && original.offsets != decltype(original.offsets){});  // what a restart would lose
         const Json receipt = prepare(machine.card.gpu, edit, machine);
         CHECK(Json(receipt).dump().size() < kReceiptBytes / 2);
         machine.quiet();

@@ -390,11 +390,24 @@ void bind_replay(const Json& capture, const Json& observation, const std::string
             "Saved voltage replay differs from the captured voltage requests");
 }
 
-Json prepare_replay(dc_gpu* gpu, const std::string& slot, const Json& ceiling_contract, const Json& rel_contract) {
+// A VMIN contract holds the voltage policy alone, for the rails it understands.
+static void bind_floor_replay(const Json& capture, const Json& floor_contract, const std::string& slot) {
+    check_requests(capture);
+    const Json& policy = member(floor_contract, "before");
+    require(capture["complete"] == true && capture["identity"]["slot"] == slot &&
+                same(capture["identity"], member(policy, "identity")) && member(policy, "rails").is_object(),
+            "Voltage replay needs complete requests for the selected GPU");
+    for (const auto& [index, row] : policy["rails"].items())
+        require(same(member(capture["policy"]["rails"], index), row),
+                "Saved voltage replay differs from the captured voltage policy");
+}
+
+Json prepare_replay(dc_gpu* gpu, const std::string& slot, const Json& ceiling_contract, const Json& rel_contract,
+                    const Json& floor_contract) {
     std::vector<const Json*> observations;
     for (const Json* contract : {&ceiling_contract, &rel_contract})
         if (!contract->empty()) observations.push_back(&member(*contract, "before"));
-    if (observations.empty()) return Json::object();
+    if (observations.empty() && floor_contract.empty()) return Json::object();
     Json capture;
     try {
         require(dc_nvapi_interface_present(gpu, kRailControlSet), "Full voltage request SET is unavailable",
@@ -406,14 +419,16 @@ Json prepare_replay(dc_gpu* gpu, const std::string& slot, const Json& ceiling_co
             fail("Voltage request capture failed: " + std::string(error.what()), error.fault);
         // Without a replay the edit is still possible as long as the restart loses nothing.
         for (const Json* observation : observations) require_restartable(*observation);
+        if (!floor_contract.empty()) require_no_boost(read_voltage_boost(gpu));
         return Json::object();
     }
     for (const Json* observation : observations) bind_replay(capture, *observation, slot);
+    if (!floor_contract.empty()) bind_floor_replay(capture, floor_contract, slot);
     return {{"schema", 1}, {"before", std::move(capture)}};
 }
 
 Json validate_replay(const Json& receipt, const std::string& slot, const Json& ceiling_contract,
-                     const Json& rel_contract) {
+                     const Json& rel_contract, const Json& floor_contract) {
     require(receipt.is_object(), "Malformed override receipt");
     const bool versioned = receipt.contains("voltage_replay_contract_version");
     if (!versioned && !receipt.contains("voltage_replay_contracts")) return Json::object();
@@ -424,9 +439,11 @@ Json validate_replay(const Json& receipt, const std::string& slot, const Json& c
     if (no_contract(saved)) return saved;
     require(has_exactly(saved, {"schema", "before"}) && integer_in(saved["schema"], 1, 1),
             "Malformed voltage replay contract");
-    require(!ceiling_contract.empty() || !rel_contract.empty(), "Voltage replay has no bound voltage transaction");
+    require(!ceiling_contract.empty() || !rel_contract.empty() || !floor_contract.empty(),
+            "Voltage replay has no bound voltage transaction");
     for (const Json* contract : {&ceiling_contract, &rel_contract})
         if (!contract->empty()) bind_replay(saved["before"], member(*contract, "before"), slot);
+    if (!floor_contract.empty()) bind_floor_replay(saved["before"], floor_contract, slot);
     return saved;
 }
 

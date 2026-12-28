@@ -39,12 +39,13 @@ Json replay_requests(dc_gpu* gpu, const Json& capture);
 // Throws unless the capture holds exactly the requests of observation (a voltage limits
 // observation) and belongs to the GPU at slot.
 void bind_replay(const Json& capture, const Json& observation, const std::string& slot);
-// The receipt's "voltage_replay_contracts" for the two voltage contracts: {"schema": 1, "before": capture},
+// The receipt's "voltage_replay_contracts" for the voltage contracts: {"schema": 1, "before": capture},
 // or {} without a voltage edit or, at zero boost, without a complete replay capability.
-Json prepare_replay(dc_gpu* gpu, const std::string& slot, const Json& ceiling_contract, const Json& rel_contract);
-// The receipt's saved replay after checking it against the same two contracts; {} when it has none.
+Json prepare_replay(dc_gpu* gpu, const std::string& slot, const Json& ceiling_contract, const Json& rel_contract,
+                    const Json& floor_contract);
+// The receipt's saved replay after checking it against the same contracts; {} when it has none.
 Json validate_replay(const Json& receipt, const std::string& slot, const Json& ceiling_contract,
-                     const Json& rel_contract);
+                     const Json& rel_contract, const Json& floor_contract);
 
 // ---- startup REL adjustment ----------------------------------------------------------------------------------
 

@@ -24,6 +24,7 @@ void check_voltage_limits(const Json& observation);
 // A GPU restart resets the boost request to zero. Refuses an apply that would lose a
 // nonzero one because the requests cannot be replayed.
 void require_restartable(const Json& observation);
+void require_no_boost(const Json& percent);  // null: this GPU reports no boost request
 
 Json voltage_ceiling_contract(const Json& observation, const Json& inspection, const Json& changes);
 Json voltage_rel_contract(const Json& observation, const Json& inspection, const Json& changes);

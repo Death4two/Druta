@@ -1846,14 +1846,20 @@ TEST_NOINLINE void direct_clock_tests(CoreApi api, const wchar_t* directory) {
 }
 dc_driver_voltage voltage_rows[2]{{0, 1050000, 0, -100000, 100000, 0}, {DC_DRIVER_OVERVOLTAGE, 1212500, 0, 0, 87500, 0}};
 std::vector<std::pair<uint32_t, int32_t>> voltage_sets;
-bool voltage_read_fails = false;
+bool voltage_read_fails = false; size_t voltage_count = 2;
 TEST_NOINLINE void driver_voltage_tests(CoreApi api) {
     api.driver_voltages = [](dc_gpu*, dc_driver_voltage* out, size_t capacity, size_t* count, dc_outcome* why) -> dc_status {
         if (voltage_read_fails) { std::strcpy(why->message, "voltage read failed"); return DC_E_UNAVAILABLE; }
-        CHECK(capacity >= 2); std::copy(std::begin(voltage_rows), std::end(voltage_rows), out); *count = 2; return DC_OK;
+        CHECK(capacity >= 2); std::copy(std::begin(voltage_rows), std::end(voltage_rows), out); *count = voltage_count; return DC_OK;
     };
     api.driver_voltage_set = [](dc_gpu*, uint32_t id, int32_t uv, dc_outcome* out) -> dc_status {
         voltage_sets.emplace_back(id, uv); voltage_rows[id ? 1 : 0].offset_uv = uv; out->ok = 1; return DC_OK;
+    };
+    api.direct_clocks = direct_get; api.direct_clock_set = direct_set;
+    api.reset_all = [](dc_gpu*, dc_cl_confirm_fn, void*, dc_cl_policy_inputs_fn, void*, dc_reset_statics_fn, void*, int32_t, dc_reset_step*, uint32_t, uint32_t* count, dc_rails_setter_writes*, dc_error*) -> dc_status {
+        for (auto& v : voltage_rows) v.offset_uv = 0;
+        for (auto& d : direct_rows) d.requested = 0, d.khz = d.original;
+        *count = 0; return DC_OK;
     };
     xoc_flag = 0;
     auto backend = create_core_backend_for_test(api); std::string error; CHECK(backend->open("0000:02:00.0", error));
@@ -1874,7 +1880,24 @@ TEST_NOINLINE void driver_voltage_tests(CoreApi api) {
     CHECK(backend->execute(initial).ok && voltage_rows[1].offset_uv == 0);
     voltage_read_fails = true; const auto sent = voltage_sets.size(); const auto kept = row(16);
     CHECK(kept.state.availability == Availability::transient && !kept.state.writable && !backend->execute(apply).ok && voltage_sets.size() == sent);
-    voltage_read_fails = false; backend->close();
+    voltage_read_fails = false;
+    // Undo after Reset all brings back the offset and the clock this session asked for.
+    CHECK(backend->execute(apply).ok && direct_set(nullptr, 5, 300000, std::make_unique<dc_outcome>().get()) == DC_OK);
+    Command reset; reset.operation = Command::Operation::reset_controls;
+    const auto done = backend->execute(reset);
+    CHECK(done.may_have_changed && voltage_rows[1].offset_uv == 0 && !direct_rows[0].requested);
+    CHECK(done.message.find("Core overvoltage") == std::string::npos && done.message.find("HOST clock") == std::string::npos && done.message.find("controls: ,") == std::string::npos);
+    backend->execute(undo);
+    CHECK(voltage_rows[1].offset_uv == 50000 && direct_rows[0].requested && direct_rows[0].khz == 300000);
+    backend->close(); direct_set(nullptr, 5, 0, std::make_unique<dc_outcome>().get()); voltage_rows[1].offset_uv = 0;
+    // An entry the driver stops listing does not block the older Undo steps.
+    CHECK(backend->open("0000:02:00.0", error)); backend->read(true);
+    auto state = apply; state.advanced = row(0).id; state.expected_binding = row(0).binding; state.value = 12.5;
+    CHECK(backend->execute(state).ok && backend->execute(apply).ok); voltage_count = 1;
+    const auto gone = backend->execute(undo);
+    CHECK(!gone.ok && gone.message.find("Undo step was removed") != std::string::npos && voltage_rows[1].offset_uv == 50000);
+    CHECK(backend->execute(undo).ok && voltage_rows[0].offset_uv == 0 && !backend->read(false).undo_available);
+    voltage_count = 2; voltage_rows[1].offset_uv = 0; backend->close();
 }
 TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     static struct {

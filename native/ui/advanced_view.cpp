@@ -188,7 +188,8 @@ void row(uint64_t key, const char* label, const ControlState& c, const char* sto
     if (!label_cell) hint(c.detail);
     ImGui::TableNextColumn();
     const float width = ImGui::GetContentRegionAvail().x;
-    const bool tenths = action.advanced && action.advanced->kind == AdvancedKind::xbar_ratio;
+    const bool millivolts = action.advanced && action.advanced->kind == AdvancedKind::driver_voltage;
+    const bool tenths = millivolts || (action.advanced && action.advanced->kind == AdvancedKind::xbar_ratio);
     const bool slider = c.low && c.high && std::isfinite(*c.low) && std::isfinite(*c.high)
         && *c.low < *c.high && (keep_slider || verbose || width > u(190));
     const bool stacked = slider && !verbose && width <= u(190);
@@ -198,7 +199,7 @@ void row(uint64_t key, const char* label, const ControlState& c, const char* sto
     ImGui::BeginDisabled(!gate && !soft_gate);
     if (slider) {
         ImGui::SetNextItemWidth(verbose || stacked ? -1 : width - u(92) - ImGui::GetStyle().ItemSpacing.x);
-        if (tenths ? percent_slider("##slider", d.value, *c.low, *c.high, "%.1f", ImGuiSliderFlags_NoInput) :
+        if (tenths ? percent_slider("##slider", d.value, *c.low, *c.high, millivolts ? "%.2f" : "%.1f", ImGuiSliderFlags_NoInput) :
             whole_number_slider("##slider", d.value, *c.low, *c.high, verbose ? " " : "%lld", ImGuiSliderFlags_NoInput)) {
             d.dirty = true; d.initialized = true;
         }
