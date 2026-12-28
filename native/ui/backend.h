@@ -58,7 +58,8 @@ struct ControlState {
 };
 // xbar_ratio: domain is the relation index, the request a percentage of the core clock.
 // direct_clock: domain is the private clock slot, the request a frequency in MHz (Maxwell and older).
-enum class AdvancedKind { clock_domain, nvvdd, msvdd, xbar_ratio, direct_clock };
+// driver_voltage: domain is the P-state, or DC_DRIVER_OVERVOLTAGE; the request an offset in mV.
+enum class AdvancedKind { clock_domain, nvvdd, msvdd, xbar_ratio, direct_clock, driver_voltage };
 struct AdvancedId { AdvancedKind kind = AdvancedKind::clock_domain; uint32_t domain = 0; };
 enum class ClockCheck { unavailable, candidate, known_pattern, verified, recovery };
 struct AdvancedControl {

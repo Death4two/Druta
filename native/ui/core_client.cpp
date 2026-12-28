@@ -1457,6 +1457,64 @@ class Client final : public IBackend {
         if (direct_read(clocks, why) && (clock = find()) != clocks.end()) result.readback = direct_mhz(*clock, clock->khz);
         if (undoing && result.ok) undo_.pop_back(); return result;
     }
+    // The core voltage offsets of the public P-state table; the driver says which exist and how far they go.
+    static std::string voltage_binding(const dc_driver_voltage& row) {
+        return "voltage:" + std::to_string(row.id) + ':' + std::to_string(row.minimum_uv) + ':' + std::to_string(row.maximum_uv);
+    }
+    bool voltages_read(std::vector<dc_driver_voltage>& found, std::string& why) {
+        found.clear();
+        if (!api_.driver_voltages || !api_.driver_voltage_set) { why = "Driver voltage interface unavailable"; return false; }
+        dc_driver_voltage rows[DC_DRIVER_VOLTAGES_MAX]{}; size_t count = 0; dc_outcome out{};
+        if (retry(api_.driver_voltages, gpu_, rows, static_cast<size_t>(DC_DRIVER_VOLTAGES_MAX), &count, &out) != DC_OK || count > DC_DRIVER_VOLTAGES_MAX) {
+            why = out.message[0] ? out.message : "Driver voltage offsets unreadable"; return false;
+        }
+        found.assign(rows, rows + count); return true;
+    }
+    void read_driver_voltages() {
+        auto& rows = last_.advanced_controls;
+        const auto ours = [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::driver_voltage; };
+        std::vector<dc_driver_voltage> found; std::string why;
+        if (!voltages_read(found, why)) {
+            for (auto& row : rows) if (ours(row)) {
+                row.state.availability = Availability::transient; row.state.detail = why; row.state.writable = row.state.stock_writable = false;
+            }
+            return;
+        }
+        rows.erase(std::remove_if(rows.begin(), rows.end(), ours), rows.end());
+        const bool lockable = api_.lock && api_.unlock;
+        for (const auto& entry : found) {
+            AdvancedControl row; row.id = {AdvancedKind::driver_voltage, entry.id}; row.binding = voltage_binding(entry);
+            row.label = entry.id == DC_DRIVER_OVERVOLTAGE ? "Core overvoltage (mV)" : "Core voltage offset, P" + std::to_string(entry.id) + " (mV)";
+            auto& state = row.state; state.availability = Availability::available; state.unit = "mV"; state.step = 0.5;
+            state.current = entry.offset_uv / 1000.0; state.stock = entry.original_uv / 1000.0;
+            state.low = entry.minimum_uv / 1000.0; state.high = entry.maximum_uv / 1000.0;
+            state.writable = lockable; state.stock_writable = lockable && entry.offset_uv != entry.original_uv;
+            char listed[64]; std::snprintf(listed, sizeof listed, "The driver lists %.2f mV here. ", entry.voltage_uv / 1000.0);
+            state.detail = std::string(entry.voltage_uv ? listed : "") + "The driver reports this range and may round to its own step. Profiles do not save it.";
+            rows.push_back(std::move(row));
+        }
+    }
+    ActionResult driver_voltage_action(const Command& cmd, AdvancedId id, bool undoing) {
+        ActionResult result{}; std::vector<dc_driver_voltage> found; std::string why;
+        const auto find = [&] { return std::find_if(found.begin(), found.end(), [&](const dc_driver_voltage& v) { return v.id == id.domain; }); };
+        if (!voltages_read(found, why)) { result.message = "Voltage read failed; no write issued: " + why; return result; }
+        auto entry = find();
+        if (entry == found.end()) { result.message = "The driver takes no request for this voltage now; no write issued"; return result; }
+        if (!undoing && !binding_matches(cmd, voltage_binding(*entry))) { result.message = "Voltage range changed; review the request before applying"; return result; }
+        const double value = undoing ? undo_.back().value / 1000.0 : cmd.operation == Command::Operation::stock ? entry->original_uv / 1000.0 : cmd.value;
+        if (!std::isfinite(value) || value * 1000 < entry->minimum_uv || value * 1000 > entry->maximum_uv) { result.message = "The voltage request is outside the driver's range; no write issued"; return result; }
+        const int32_t uv = static_cast<int32_t>(std::lround(value * 1000)), before_uv = entry->offset_uv;
+        result.requested = value;
+        if (uv == before_uv) { result.ok = true; result.readback = value; result.message = "Voltage offset already matches"; if (undoing) undo_.pop_back(); return result; }
+        if (!undoing) {
+            Undo before{}; before.control = ControlId::count; before.advanced_entry = true; before.advanced = id; before.value = before_uv; remember(before);
+        }
+        dc_outcome out{}; const auto status = api_.driver_voltage_set(gpu_, id.domain, uv, &out);
+        result.may_have_changed = true; result.ok = status == DC_OK && out.ok;
+        result.message = out.message[0] ? out.message : result.ok ? "Voltage offset set" : "Voltage write failed";
+        if (voltages_read(found, why) && (entry = find()) != found.end()) result.readback = entry->offset_uv / 1000.0;
+        if (undoing && result.ok) undo_.pop_back(); return result;
+    }
     void read_ratio() {
         auto& rows = last_.advanced_controls;
         auto it = std::find_if(rows.begin(), rows.end(), [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::xbar_ratio; });
@@ -1683,8 +1741,8 @@ class Client final : public IBackend {
         };
         if (!details) return;
         read_ratio();
-        read_direct_clocks();
-        { auto old = rows; for (const auto& row : old) if (row.id.kind != AdvancedKind::xbar_ratio && row.id.kind != AdvancedKind::direct_clock) refresh(row.id, row.label); }
+        read_direct_clocks(); read_driver_voltages();
+        { auto old = rows; for (const auto& row : old) if (row.id.kind != AdvancedKind::xbar_ratio && row.id.kind != AdvancedKind::direct_clock && row.id.kind != AdvancedKind::driver_voltage) refresh(row.id, row.label); }
         if (details && api_.clkdom_domains && api_.clkdom_controls && api_.clkdom_offered) {
             uint32_t controls[DC_CLKDOM_SLOTS]{}; size_t n = 0;
             if (retry(api_.clkdom_controls, gpu_, controls, static_cast<size_t>(DC_CLKDOM_SLOTS), &n) == DC_OK && n <= DC_CLKDOM_SLOTS) for (size_t i = 0; i < n; ++i) {
@@ -1956,9 +2014,9 @@ class Client final : public IBackend {
         if (!api_.lock || !api_.unlock || api_.lock(gpu_) != DC_OK) { result.message = "Could not lock GPU for offset action"; return result; }
         struct Unlock { CoreApi& api; dc_gpu* gpu; ~Unlock() { api.unlock(gpu); } } unlock{api_, gpu_};
         dc_gpu_identity identity_now{}; Undo before{}; std::string why;
-        if (id.kind == AdvancedKind::direct_clock) {
+        if (id.kind == AdvancedKind::direct_clock || id.kind == AdvancedKind::driver_voltage) {
             if (!identity(identity_now)) { result.message = "Selected GPU identity unavailable; no write issued"; return result; }
-            return direct_clock_action(cmd, id, undoing);
+            return id.kind == AdvancedKind::direct_clock ? direct_clock_action(cmd, id, undoing) : driver_voltage_action(cmd, id, undoing);
         }
         if (!identity(identity_now) || !advanced_capture(id, before, why)) { result.message = "Offset capture failed; no write issued: " + why; return result; }
         if (!undoing && !binding_matches(cmd, advanced_binding(id, before.advanced_layout, before.clock_mode))) { result.message = "Offset binding changed; review the request before applying"; return result; }
@@ -2648,7 +2706,7 @@ class Client final : public IBackend {
                 for (const auto& entry : last_.advanced_controls) {
                     Undo captured{}; std::string why;
                     if (entry.id.kind == AdvancedKind::xbar_ratio) { if (!omitted.empty()) omitted += "; "; omitted += "XBAR ratio (not saved in profiles)"; continue; }
-                    if (entry.id.kind == AdvancedKind::direct_clock) { if (entry.state.stock_writable) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (not saved in profiles)"; } continue; }
+                    if (entry.id.kind == AdvancedKind::direct_clock || entry.id.kind == AdvancedKind::driver_voltage) { if (entry.state.stock_writable) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (not saved in profiles)"; } continue; }
                     if (entry.state.availability != Availability::available || !entry.state.writable || !advanced_capture(entry.id, captured, why) || !advanced_preflight(entry.id, captured.value, captured, why)) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (" + (why.empty() ? "not currently qualified" : why) + ")"; continue; }
                     const char* kind = entry.id.kind == AdvancedKind::clock_domain ? "clock_domain" : entry.id.kind == AdvancedKind::nvvdd ? "nvvdd" : "msvdd";
                     advanced.push_back({{"kind", kind}, {"domain", entry.id.domain}, {"value", captured.value}, {"unit", entry.id.kind == AdvancedKind::clock_domain ? "kHz" : "uV"}});
@@ -2992,7 +3050,8 @@ class Client final : public IBackend {
             // telemetry is zero, or treat a captured limit as a factory value.
             read_advanced(true);
             for (const auto& row : last_.advanced_controls)
-                if (row.id.kind != AdvancedKind::clock_domain && row.state.current && *row.state.current != 0)
+                if ((row.id.kind == AdvancedKind::nvvdd || row.id.kind == AdvancedKind::msvdd || row.id.kind == AdvancedKind::driver_voltage) &&
+                    row.state.current && *row.state.current != 0)
                     throw std::runtime_error("A nonzero voltage offset was detected. Restore stock rails before using this profile.");
         }
         dc_capabilities caps{};

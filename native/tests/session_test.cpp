@@ -1124,6 +1124,59 @@ TEST(session_direct_clocks_stay_off_other_generations_and_drivers_without_the_se
     }
 }
 
+// The voltage rows of the public P-state table, on top of the clock rows the fake already has.
+struct StateVoltages {
+    explicit StateVoltages(Card& card) {
+        card.nvapi_struct<druta::backend::Pstates20V2>(id::Pstates20Get, [this](druta::backend::Pstates20V2& t) {
+            if (read_status) return read_status;
+            if (t.version != druta::backend::nvapi_ver<druta::backend::Pstates20V2>(2)) return -9;
+            t.num_pstates = 3; t.num_clocks = 1; t.num_voltages = 1; t.num_ov_voltages = 1;
+            const u32 states[]{0, 8, 12};
+            for (int i = 0; i < 3; ++i) {
+                t.pstates[i].pstate = states[i];
+                t.pstates[i].voltages[0] = {0, i == 1 ? 1u : 0u, 1050000, {uv[states[i]], i == 1 ? -100000 : 0, i == 1 ? 100000 : 0}};
+            }
+            t.ov_voltages[0] = {0, editable ? 1u : 0u, 1212500, {uv[16], 0, 87500}};
+            return 0;
+        });
+        card.nvapi_struct<druta::backend::Pstates20V2>(id::Pstates20Set, [this](druta::backend::Pstates20V2& t) {
+            CHECK(t.version == druta::backend::nvapi_ver<druta::backend::Pstates20V2>(2) && t.num_clocks == 0 && t.flags == 0);
+            CHECK(t.num_pstates + t.num_ov_voltages == 1 && t.num_voltages == t.num_pstates);
+            const u32 id = t.num_ov_voltages ? 16 : t.pstates[0].pstate;
+            const auto& row = t.num_ov_voltages ? t.ov_voltages[0] : t.pstates[0].voltages[0];
+            CHECK(row.domain == 0); sets.emplace_back(id, row.delta.value);
+            if (status) return status;
+            if (!ignored) uv[id] = garbage && row.delta.value ? 1 : row.delta.value / step * step;
+            return 0;
+        });
+    }
+    std::map<u32, i32> uv; std::vector<std::pair<u32, i32>> sets;
+    int status = 0, read_status = 0; i32 step = 1; bool ignored = false, garbage = false, editable = true;
+};
+
+TEST(session_driver_voltage_offsets_follow_the_editable_entries) {
+    for (const u32 architecture : {DC_ARCH_FERMI, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, 6u}) {
+        Tuned bench(architecture); StateVoltages volts(bench.card); dc_gpu* gpu = bench.card.open();
+        dc_driver_voltage rows[DC_DRIVER_VOLTAGES_MAX]{}; size_t count = 0; dc_outcome out{};
+        const auto read = [&] { return dc_gpu_driver_voltages(gpu, rows, DC_DRIVER_VOLTAGES_MAX, &count, &out); };
+        const auto set = [&](u32 id, i32 uv) { CHECK(dc_gpu_driver_voltage_set(gpu, id, uv, &out) == DC_OK); return out.ok != 0; };
+        CHECK(read() == DC_OK && count == 2 && rows[0].id == 8 && rows[0].minimum_uv == -100000 && rows[1].id == DC_DRIVER_OVERVOLTAGE && rows[1].maximum_uv == 87500);
+        CHECK(!set(0, 0) && !set(12, 10000) && !set(16, 87501) && !set(16, -1) && !set(17, 0) && set(16, 0) && volts.sets.empty());
+        CHECK(set(16, 50000) && set(8, -25000) && volts.uv[16] == 50000 && volts.uv[8] == -25000 && volts.sets.size() == 2);
+        CHECK(read() == DC_OK && rows[1].offset_uv == 50000 && rows[1].original_uv == 0);
+        // Rounded to the regulator's step, ignored, refused, or replaced by something else.
+        volts.step = 12500; CHECK(set(16, 70000) && volts.uv[16] == 62500 && std::string(out.message).find("requested") != std::string::npos && set(16, 50000)); volts.step = 1;
+        volts.ignored = true; CHECK(!set(16, 75000)); volts.ignored = false;
+        volts.status = -5; CHECK(!set(16, 75000) && std::string(out.message).find("-5") != std::string::npos); volts.status = 0;
+        volts.garbage = true; CHECK(!set(16, 75000) && volts.sets.back().second == 50000); volts.garbage = false; volts.uv[16] = 50000;
+        const Steps steps = bench.reset();
+        CHECK(steps.at("driver voltage offsets").ok && volts.uv[16] == 0 && volts.uv[8] == 0);
+        CHECK(!bench.reset().has("driver voltage offsets"));
+        volts.editable = false; CHECK(read() == DC_OK && count == 1 && !set(16, 0));
+        volts.read_status = -1; const auto sent = volts.sets.size(); CHECK(read() == DC_E_UNAVAILABLE && !set(8, 1000) && volts.sets.size() == sent);
+    }
+}
+
 TEST(session_reset_all_needs_room_and_a_known_power_default) {
     Tuned bench;
     bench.clocks.offsets[0].offset = 60;

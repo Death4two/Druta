@@ -64,7 +64,8 @@ dc_status bytes_transaction(dc_gpu* gpu, std::uint32_t family, std::uint32_t por
     std::uint32_t reg, std::uint8_t* data, std::uint32_t count, bool write, dc_error* error) {
     if (!gpu || !data || (error && error->size != sizeof(dc_error))) return DC_E_ARGUMENT;
     if (port > 255 || addr > 127 || reg > 255 || count < 1 || count > 32 ||
-        (write && !druta::backend::i2c_controller_payload(family, reg, data, count))) {
+        (write && !(family < 7 ? druta::backend::i2c_controller_payload(family, reg, data, count)
+                               : druta::backend::i2c_board_payload(family, addr, reg, data, count)))) {
         error_set(error, DC_ERR_INVALID, "Invalid I2C controller packet or route"); return DC_E_ARGUMENT;
     }
     if constexpr (sizeof(void*) != 8) { error_set(error, DC_ERR_UNSUPPORTED, "NVAPI Ex I2C packet geometry is not qualified on 32-bit processes"); return DC_E_UNAVAILABLE; } else {
@@ -99,8 +100,29 @@ dc_status bytes_transaction(dc_gpu* gpu, std::uint32_t family, std::uint32_t por
     }
 }
 
+dc_status indexed_transaction(dc_gpu* gpu, std::uint32_t port, std::uint32_t addr, std::uint32_t index, std::uint8_t* out, dc_error* error) {
+    if (!gpu || !out || (error && error->size != sizeof(dc_error))) return DC_E_ARGUMENT;
+    if (port > 255 || addr != 0x46 || index > 255) { error_set(error, DC_ERR_INVALID, "Invalid I2C indexed read"); return DC_E_ARGUMENT; }
+    if constexpr (sizeof(void*) != 8) { error_set(error, DC_ERR_UNSUPPORTED, "NVAPI Ex I2C packet geometry is not qualified on 32-bit processes"); return DC_E_UNAVAILABLE; } else {
+        druta::LockGuard guard(gpu->gpu.lock());
+        if (!target_ok(gpu)) { error_set(error, DC_ERR_IDENTITY, "Fresh NVAPI PCI target verification failed"); return DC_E_UNAVAILABLE; }
+        auto write = gpu->gpu.nvapi.get<druta::backend::I2cExFn>(kWriteEx), read = gpu->gpu.nvapi.get<druta::backend::I2cExFn>(kReadEx);
+        if (!write || !read) { error_set(error, DC_ERR_UNSUPPORTED, "NVAPI Ex I2C interface unavailable"); return DC_E_UNAVAILABLE; }
+        std::uint8_t value = 0;
+        const auto result = druta::backend::i2c_exchange_index(write, read, gpu->gpu.nvapi.gpu, port, addr, index, value);
+        if (!target_ok(gpu)) { error_set(error, DC_ERR_IDENTITY, "GPU identity changed during read"); return DC_E_FAILED; }
+        if (!result.geometry_ok) { error_set(error, DC_ERR_MALFORMED, "I2C packet geometry changed during read"); return DC_E_FAILED; }
+        if (result.status != 0) { error_set(error, DC_ERR_TRANSIENT, "I2C indexed read failed"); return DC_E_FAILED; }
+        *out = value; error_set(error, DC_ERR_NONE, ""); return DC_OK;
+    }
+}
+
 }
 extern "C" {
+DC_API dc_status DC_CALL dc_i2c_indexed_read(dc_gpu* gpu, uint32_t port, uint32_t addr, uint32_t index, uint8_t* out, dc_error* error) {
+    try { return indexed_transaction(gpu, port, addr, index, out, error); }
+    catch (...) { error_set(error, DC_ERR_TRANSIENT, "I2C read failed unexpectedly"); return DC_E_FAILED; }
+}
 DC_API dc_status DC_CALL dc_i2c_read_bytes(dc_gpu* gpu, uint32_t port, uint32_t addr, uint32_t reg, uint8_t* out, uint32_t count, dc_error* error) {
     try { return bytes_transaction(gpu, 0, port, addr, reg, out, count, false, error); }
     catch (...) { error_set(error, DC_ERR_TRANSIENT, "I2C read failed unexpectedly"); return DC_E_FAILED; }

@@ -101,6 +101,7 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
 
     // The clocks this session set to a frequency (Maxwell and older).
     if (const Outcome clocks = p.direct_clocks.release_all(); !clocks.message.empty()) add("directly set clocks", clocks);
+    if (const Outcome voltages = p.driver_voltages.release_all(); !voltages.message.empty()) add("driver voltage offsets", voltages);
 
     // The rail limits: exact first-read values of this session, never claimed as factory stock.
     // _volt_rail_profile() runs twice, as in Python: the second sees the first-read record the

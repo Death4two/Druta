@@ -151,7 +151,10 @@ void classic_family_help(const I2cViewData& data) {
             ? tr("Manual PMBus voltage commands are nominal requests, not measured voltage. Verify this recipe at the owned low-clock clamp before Apply. Restore returns this session's captured controller state before releasing its clock.")
             : tr("GPU VID offset recipe. Verify this selected method before Apply. A candidate fingerprint does not identify the electrical rail; controller VOUT is separate from the requested offset."));
         break;
-    default: break;
+    default:
+        if (i2c_board_family(data.family))
+            ImGui::TextWrapped(tr("Voltages set by the board's own controllers. Auto, Stock and Zero give a rail back to the GPU or the board. While the GPU still controls a rail, the first value cannot be lower than the most the GPU may ask for."));
+        break;
     }
     ImGui::TextDisabled(tr("Slider / input stage only; readback is separate. Apply and reset affect the selected field. * = last confirmed read."));
 }

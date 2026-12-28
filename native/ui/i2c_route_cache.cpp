@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "i2c_route_cache.h"
+#include "i2c_catalog.h"
 #include <filesystem>
 #include <stdexcept>
 namespace druta::ui {
@@ -14,7 +15,7 @@ I2cRouteHint decode(const ProfileJson& value) {
         || !value.contains("recipe") || !string(value.at("recipe")) || !value.contains("contract") || !string(value.at("contract")))
         throw std::runtime_error("Invalid I2C route hint schema");
     const auto family=value.at("family").get<uint64_t>(),port=value.at("port").get<uint64_t>(),address=value.at("addr7").get<uint64_t>();
-    if(family<1 || family>6 || port>7 || address<8 || address>0x77)throw std::runtime_error("Invalid I2C route hint geometry");
+    if(family<1 || family>=i2c_family_names.size() || port>7 || address<8 || address>0x77)throw std::runtime_error("Invalid I2C route hint geometry");
     I2cRouteHint hint{value.at("uuid").get<std::string>(),static_cast<I2cFamily>(family),
         {static_cast<uint8_t>(port),static_cast<uint8_t>(address)},value.at("recipe").get<std::string>(),value.at("contract").get<std::string>()};
     if(!valid_i2c_route_hint(hint))throw std::runtime_error("Stale or unknown I2C recipe contract");return hint;
@@ -40,7 +41,7 @@ std::string i2c_route_contract(I2cFamily family,const std::string& recipe) {
     case I2cFamily::up9512r:return "native-up9512r-id-layout-v1";
     case I2cFamily::icx:return "native-icx-id-layout-v1";
     case I2cFamily::mp29816:return "native-mp29816-layout-scale-v1";
-    default:return {};
+    default:return i2c_board_family(family)?"native-board-voltage-v1":"";
     }
 }
 bool valid_i2c_route_hint(const I2cRouteHint& hint) {

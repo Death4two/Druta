@@ -1014,3 +1014,4 @@ Boost limit	Limite de boost	提升频率限制	加速時脈限制
 boost limit	limite de boost	提升频率限制	加速時脈限制
 Boost ratio to GPC	Razão de boost para GPC	提升时相对 GPC 的比例	加速時相對 GPC 的比例
 A boost minimum is above its maximum.	Um mínimo de boost está acima do máximo.	提升频率最小值高于最大值。	加速時脈最小值高於最大值。
+Voltages set by the board's own controllers. Auto, Stock and Zero give a rail back to the GPU or the board. While the GPU still controls a rail, the first value cannot be lower than the most the GPU may ask for.	Tensões definidas pelos controladores da própria placa. Auto, Stock e Zero devolvem o rail à GPU ou à placa. Enquanto a GPU controlar um rail, o primeiro valor não pode ser menor que o máximo que a GPU pode pedir.	由显卡板载控制器设置的电压。Auto、Stock 和 Zero 会将供电轨交还给 GPU 或显卡。当供电轨仍由 GPU 控制时，首个数值不能低于 GPU 可能请求的最高电压。	由顯示卡板載控制器設定的電壓。Auto、Stock 和 Zero 會將供電軌交還給 GPU 或顯示卡。當供電軌仍由 GPU 控制時，首個數值不能低於 GPU 可能請求的最高電壓。

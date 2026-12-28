@@ -126,6 +126,31 @@ DC_API dc_status DC_CALL dc_gpu_direct_clock_set(dc_gpu* handle, uint32_t slot, 
     } catch (...) { return DC_E_FAILED; }
 }
 
+DC_API dc_status DC_CALL dc_gpu_driver_voltages(dc_gpu* handle, dc_driver_voltage* out, size_t capacity, size_t* count,
+                                                dc_outcome* why) {
+    if (!handle || !out || !count || !why) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        const auto [rows, error] = handle->driver_voltages.read();
+        druta::abi::put_outcome({error.empty(), error}, why);
+        *count = rows.size();
+        if (!error.empty()) return DC_E_UNAVAILABLE;
+        if (rows.size() > capacity) return DC_E_BUFFER;
+        for (size_t i = 0; i < rows.size(); ++i)
+            out[i] = {rows[i].id, rows[i].voltage_uv, rows[i].offset_uv, rows[i].minimum_uv, rows[i].maximum_uv, rows[i].original_uv};
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
+DC_API dc_status DC_CALL dc_gpu_driver_voltage_set(dc_gpu* handle, uint32_t id, int32_t offset_uv, dc_outcome* out) {
+    if (!handle || !out) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        druta::abi::put_outcome(handle->driver_voltages.set(id, offset_uv), out);
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
 DC_API dc_status DC_CALL dc_gpu_msvdd_domains_get(dc_gpu* handle, uint32_t which, uint32_t* out,
                                                   size_t capacity, size_t* count) {
     if (!handle || which > 1 || !count || (!out && capacity)) return DC_E_ARGUMENT;

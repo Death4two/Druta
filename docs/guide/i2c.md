@@ -19,6 +19,7 @@ same controller first.
 | MPS MP2888A | Offset, or manual voltage command | -200 to +100 mV offset (whole range of the part) | 6.25 mV |
 | MPS MP29816 | Offset | -50 to +50 mV (-640 to +635) | 5 mV |
 | EVGA iCX (Ampere) | Core and memory voltage, frequency, protection, loadline | see [below](#evga-icx) | |
+| Overclocking boards from GTX 200 to RTX 30 | Core, memory, PCIe/PLL, MSVDD and others | see [below](#overclocking-boards) | |
 
 Finding a controller does not prove which rail it feeds. That takes board
 knowledge or a meter. Many boards do not connect the controller at all, so an
@@ -123,6 +124,40 @@ never applied automatically.
 
 The ranges are input limits, not tested safe values. Close EVGA Precision or
 Classified before you apply anything.
+
+## Overclocking boards
+
+These boards have voltage controls of their own. Each row is one rail with its own
+**Apply**. The ranges in brackets need XOC.
+
+| Choose | Cards | Rails |
+| --- | --- | --- |
+| Volterra VT1165 | GTX 200 (Tesla) with this chip | Core 900 to 1250 mV (1700) |
+| CHL8318 / MSI Lightning | GTX 400 to 900 with this chip | Core 800 to 1300 mV (2000). MSI, GTX 600 and 700: also memory, and PCIe or memory controller (VDDCI) |
+| EVGA Classified | EVGA Classified and K\|NGP\|N, GTX 500 to 900 | Core 800 to 1300 mV (1650 or 1850), memory, PCIe |
+| ASUS ROG | GTX 600 to 900 | Offsets for core (+600), memory (-400 to +600), PCIe and PLL (+300), 3.3 V (+200) |
+| ASUS ROG | Other ASUS cards up to RTX 30 with a uP9505 or IR35217 | Core offset -100 to +100 mV (+600) |
+| Galax HOF | GTX 600 and 700 | Core 800 to 1300 mV (1650), memory offset 0 to +100 mV (+400) |
+| Galax HOF | GTX 750 Ti and 980 | Offsets for core (-50 to +100, up to +800 or +1000) and memory (-40 to +100, +500) |
+| Galax HOF | Other GTX 900 to RTX 20 | Core from 800 mV (2300), memory offset -40 to +100 mV (+500) |
+| Galax HOF | RTX 30 | Core 950 to 1200 mV (1600, or 3000 with the part's higher range), MSVDD 950 to 1200 mV (1600) |
+| EVGA K\|NGP\|N RTX 2080 Ti | This card | Core 800 to 1200 mV (1600), memory 1200 to 1350 mV (1750) |
+
+**None of this has run on a card yet.** The registers come from reading the board makers'
+own tuning programs. Start with a small step and check it with a meter.
+
+- There is no Verify. Druta checks the board maker, the generation and the chip, and
+  reads every register back.
+- The first core request cannot go below the highest voltage the GPU can ask for.
+  A lower one would starve it under load. After that the row accepts lower values.
+- Voltage rises in steps of at most 25 mV. Where the board measures its output, Druta
+  checks each step and goes back when the output reads higher than requested.
+- **Auto**, **Stock** and **Zero** give one rail back; **Release / restore captured state** all.
+- These requests are not stored in profiles.
+
+XBAR has no rail of its own on any generation. It runs from the core rail or from MSVDD.
+PLL and PCIe voltage can only be changed on the boards above; the driver has no control
+for them.
 
 ## Adding a controller
 

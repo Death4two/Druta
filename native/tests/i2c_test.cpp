@@ -37,6 +37,14 @@ int indexed_transfer(void* selected, I2cInfoV3* p, std::uint32_t* extra) {
     p->data[0]=0x5a; return 0;
 }
 int challenge_mode=0, challenge_calls=0;
+int index_sent = -1, index_value = 0, index_calls = 0;
+int DC_CALL index_write(void*, I2cInfoV3* p, std::uint32_t*) {
+    index_sent = *p->reg == 0xd1 && p->reg_size == 1 && p->data_size == 2 && p->data[1] == 0 && p->address == 0x8c ? p->data[0] : -1; return 0;
+}
+int DC_CALL index_read(void*, I2cInfoV3* p, std::uint32_t*) {
+    ++index_calls; CHECK(!p->reg && !p->reg_size && p->data_size == 1 && p->address == 0x8c && p->port == 1);
+    if (index_value >= 0) *p->data = static_cast<std::uint8_t>(index_value); return 0;
+}
 int DC_CALL challenge_transfer(void* selected, I2cInfoV3* p, std::uint32_t* extra) {
     ++challenge_calls;
     CHECK(selected==gpu_handle && p->reg_size==1 && p->data_size==2);
@@ -140,6 +148,26 @@ int main() {
     CHECK(druta::backend::i2c_controller_payload(4,0x12,setting,2));
     CHECK(!druta::backend::i2c_controller_payload(4,0x14,setting,2));
     for (unsigned family=1;family<=6;++family) CHECK(!druta::backend::i2c_controller_payload(family,4,setting,2));
+    // Board layouts: permitted writes depend on the chip address as well.
+    using druta::backend::i2c_board_payload;
+    const uint8_t on[]{0x31,0x20}, off[]{0x20,0}, bad[]{0x28,0x20}, one[]{0x10}, high[]{0x80};
+    CHECK(i2c_board_payload(7,0x46,0xd2,on,2) && i2c_board_payload(7,0x46,0xd2,off,2) && !i2c_board_payload(7,0x46,0xd2,bad,2));
+    CHECK(!i2c_board_payload(7,0x47,0xd2,on,2) && !i2c_board_payload(7,0x46,0xd1,on,2) && !i2c_board_payload(9,0x46,0xd2,on,2));
+    CHECK(i2c_board_payload(10,0x70,0x15,one,1) && !i2c_board_payload(10,0x70,0x15,high,1) && !i2c_board_payload(10,0x20,0x15,one,1) && !i2c_board_payload(10,0x70,0x19,one,1));
+    CHECK(i2c_board_payload(11,0x20,0x24,on,2) && !i2c_board_payload(11,0x22,0x24,on,2) && !i2c_board_payload(12,0x2c,0x49,one,1) && !i2c_board_payload(12,0x2c,0x3f,one,1));
+    for (unsigned family=7;family<=12;++family) for (unsigned address=0;address<128;++address) {
+        CHECK(!i2c_board_payload(family,address,0x04,on,2) && !i2c_board_payload(family,address,0x11,one,1) && !i2c_board_payload(family,address,0x18,on,2));
+        CHECK(!druta::backend::i2c_controller_payload(family,0x21,on,2));
+    }
+    // CHL8318 register read: the index is selected first, then a byte is read without a register address.
+    index_sent = -1; index_value = 0x6f; index_calls = 0; uint8_t indexed = 0;
+    auto by_index = druta::backend::i2c_exchange_index(index_write, index_read, gpu_handle, 1, 0x46, 0x38, indexed);
+    CHECK(by_index.geometry_ok && by_index.status == 0 && indexed == 0x6f && index_sent == 0x38 && index_calls == 1);
+    index_value = 0xa5; index_calls = 0; by_index = druta::backend::i2c_exchange_index(index_write, index_read, gpu_handle, 1, 0x46, 0x69, indexed);
+    CHECK(by_index.geometry_ok && by_index.status == 0 && indexed == 0xa5 && index_calls == 2);
+    index_value = -1; index_calls = 0; by_index = druta::backend::i2c_exchange_index(index_write, index_read, gpu_handle, 1, 0x46, 0x69, indexed);
+    CHECK(by_index.status != 0 && indexed == 0xa5 && index_calls == 2);
+    CHECK(dc_i2c_indexed_read(gpu, 1, 0x20, 0x38, &indexed, &error) == DC_E_ARGUMENT);
     dc_gpu_close(gpu);
     if constexpr (sizeof(void*) == 8) { bus = 11; device = 7; subsystem = 0xaabbccddu; gpu_handle = reinterpret_cast<void*>(0x9876); gpu = nullptr; mode = 0; reading = true; CHECK(dc_gpu_open("0000:0b:07.0", &gpu) == DC_OK && gpu); value = 0; CHECK(dc_i2c_read(gpu, 3, 0x20, 0x21, 2, &value, &error) == DC_OK && value == 0x1234); dc_gpu_close(gpu); }
     dc_set_export_resolver(nullptr, nullptr);

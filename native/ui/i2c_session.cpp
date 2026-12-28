@@ -134,6 +134,19 @@ bool I2cSession::write_bytes(I2cFamily family,I2cRoute route,uint8_t reg,const s
     return api_.controller_write(gpu_,static_cast<uint32_t>(family),route.port,route.addr7,reg,
         bytes.data(),static_cast<uint32_t>(bytes.size()),&error)==DC_OK && bound();
 }
+bool I2cSession::read_indexed(I2cRoute route,uint8_t index,uint8_t& value) {
+    cancellation_boundary();
+    if(!bound() || !api_.indexed_read)return false;
+    dc_error error{};error.size=sizeof(error);uint8_t read=0;
+    if(api_.indexed_read(gpu_,route.port,route.addr7,index,&read,&error)!=DC_OK || !bound())return false;
+    cancellation_boundary();value=read;return true;
+}
+std::optional<double> I2cSession::rail_limit_mv(unsigned rail) const {
+    dc_rails_limit_set limits{};limits.size=sizeof(limits);
+    if(rail>=DC_RAILS_COUNT || !bound() || !api_.limits || api_.limits(gpu_,&limits)!=DC_OK || !(limits.present&(1u<<rail)) ||
+        !limits.rails[rail].has_effective || !std::isfinite(limits.rails[rail].effective_mv))return{};
+    return limits.rails[rail].effective_mv;
+}
 std::optional<uint32_t> I2cSession::architecture() const {
     uint32_t value=0; if (!bound() || !api_.architecture || api_.architecture(gpu_,&value)!=DC_OK || !value) return {};
     return value;
@@ -174,7 +187,7 @@ std::unique_ptr<ControllerDriver> I2cSession::driver(I2cFamily family,I2cRoute r
     case I2cFamily::icx:return make_icx(*this,route);
     case I2cFamily::mp2888:return make_mp2888_offset(*this,route);
     case I2cFamily::mp29816:return make_mp29816(*this,route);
-    default:return{};
+    default:return i2c_board_family(family)?make_board_voltage(*this,route,family):nullptr;
     }
 }
 bool I2cSession::select(I2cFamily family,I2cRoute route,const std::string& recipe,bool cancellable) {
@@ -247,8 +260,9 @@ ActionResult I2cSession::scan(const Command& command) {
     }
     std::vector<I2cCandidate> found;
     struct Probe {I2cFamily family;I2cRoute route;};std::vector<Probe> probes;
-    for(uint32_t kind=1;kind<=6;++kind) {
+    for(uint32_t kind=1;kind<i2c_family_names.size();++kind) {
         const auto family=static_cast<I2cFamily>(kind);if(scope!=I2cFamily::unknown && family!=scope)continue;
+        if(i2c_board_family(family)) {for(const auto route:i2c_board_routes(family))probes.push_back({family,route});continue;}
         for(uint8_t port=0;port<8;++port) {
             if(family==I2cFamily::icx && port!=1)continue;
             std::vector<uint8_t> addresses;
@@ -775,6 +789,9 @@ I2cFullProfileCapture I2cSession::capture_full_profile() {
             const auto current=reader->read(xoc());if(!current.readable||current.stale)throw std::runtime_error("Selected coarse-offset state unavailable");if(data_.family==I2cFamily::mp29816&&scale!=1){check();return out;}const auto field=std::find_if(current.fields.begin(),current.fields.end(),[](const auto& f){return f.key=="offset"||f.key=="offset_mv";});
             if(field==current.fields.end()||!field->value||field->stale||!std::isfinite(*field->value))throw std::runtime_error("Selected coarse offset not captured");
             document=python_i2c_profile_identity(data_.family,route,page,scale);document["offset_mv"]=*field->value;(void)parse_python_offset_profile(document);requires_xoc=*field->value<(data_.family==I2cFamily::mp2888?-200:-50)||*field->value>(data_.family==I2cFamily::mp2888?100:50);
+        }else if(i2c_board_family(data_.family)) {
+            if(controller_ && controller_->owned())throw std::runtime_error("Board voltage requests last for this session and are not saved");
+            return out;
         }else throw std::runtime_error("Selected controller has no qualified full-profile capture");
         check();out.i2c=std::move(document);out.requires_xoc=requires_xoc;
     }catch(const std::exception& error){out.i2c=nullptr;out.incomplete.push_back(std::string("I2C configured state NOT captured: ")+error.what());}
@@ -859,7 +876,7 @@ ActionResult I2cSession::execute(const Command& cmd) {
     case Command::Operation::i2c_reset:
     case Command::Operation::i2c_verify: {
         const bool readonly_verify=cmd.operation==Command::Operation::i2c_verify && controller_ &&
-            (data_.family==I2cFamily::icx || data_.family==I2cFamily::nct3933);
+            (data_.family==I2cFamily::icx || data_.family==I2cFamily::nct3933 || i2c_board_family(data_.family));
         if (!data_.selected || (!data_.gate && !readonly_verify)) return failure("Select a controller and enable I2C first");
         if (controller_) {
             if(!api_.controller_write && !readonly_verify)return failure("Controller write interface unavailable; Read remains available");

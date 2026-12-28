@@ -4,9 +4,11 @@
 #include "i2c_driver.h"
 #include <array>
 namespace druta::ui {
-inline constexpr std::array<const char*, 7> i2c_family_names{{
+inline constexpr std::array<const char*, 13> i2c_family_names{{
     "Unknown -- Full Scan", "Nuvoton NCT3933U", "NCP4206", "uPI uP9512R",
-    "EVGA iCX", "MPS MP2888A", "MPS MP29816"}};
+    "EVGA iCX", "MPS MP2888A", "MPS MP29816",
+    "EVGA Classified (GTX 500-900)", "Galax / KFA2 HOF", "CHL8318 / MSI Lightning", "Volterra VT1165 (GTX 200)",
+    "EVGA K|NGP|N RTX 2080 Ti", "ASUS ROG / uP9505 / IR35217"}};
 inline const char* i2c_family_name(I2cFamily family) {
     const auto index = static_cast<size_t>(family);
     return index < i2c_family_names.size() ? i2c_family_names[index] : "Unknown controller";

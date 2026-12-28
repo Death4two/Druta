@@ -82,6 +82,7 @@ CoreApi expert_api() {
     a.pins_get = pins_get; a.pins_set = pins_set;
     a.clkdom_flags = flags_get; a.clkdom_flags_set = flags_set;
     a.clkdom_ok = dom_ok; a.clkdom_layout = dom_layout; a.clkdom_domains = dom_list;
+    a.xbar_ratio = ratio_get; a.xbar_ratio_set = ratio_set; // never zero, and no voltage offset
     a.rail_cap = rail_cap; a.rail_read = rail_read; a.rail_set = rail_set;
     a.history = std::make_shared<ProfileHistorySink>();
     a.history->save = [](const std::string&, const ProfileJson& document) {

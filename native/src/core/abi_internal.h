@@ -28,6 +28,7 @@
 #include "backend/power_layouts.h"
 #include "backend/power_limit.h"
 #include "backend/direct_clocks.h"
+#include "backend/driver_voltage.h"
 #include "backend/legacy_p0.h"
 #include "backend/rails.h"
 #include "backend/rm_transport.h"
@@ -50,11 +51,12 @@ struct dc_gpu {
     druta::backend::Rails rails;               // the voltage-rail getters and their caches (GPU._volt_rail_*)
     druta::backend::LegacyP0 legacy_p0;        // the session's legacy P0 request ownership (GPU._legacy_p0_owned)
     druta::backend::DirectClocks direct_clocks;  // Maxwell and older: clocks set to a frequency by this session
+    druta::backend::DriverVoltages driver_voltages;  // core voltage offsets of the P-state table
     druta::backend::PowerLimit pl;             // the board power limit (read / bounds / set_power_limit_mw)
     std::optional<druta::backend::StaticCapabilities> statics;  // GPU.static, read once like Python's
     std::optional<druta::backend::VfCurve> vfcurve;             // carries the layout cache, as GPU._vfp_layout_cache
     std::vector<std::string> reset_messages;  // the last dc_gpu_reset_all's full step messages (G3)
-    explicit dc_gpu(const std::string& slot) : gpu(slot), telemetry(gpu), rm(gpu, telemetry), vflock(gpu, telemetry, &rm), clkdom(gpu, telemetry), cl(gpu, telemetry, rm, clkdom), target(gpu, telemetry), cp(gpu, telemetry, rm), perf(gpu, telemetry, rm), clock_bios(gpu, telemetry, rm, clkdom), rails(gpu, telemetry), legacy_p0(gpu, telemetry), direct_clocks(gpu, telemetry),
+    explicit dc_gpu(const std::string& slot) : gpu(slot), telemetry(gpu), rm(gpu, telemetry), vflock(gpu, telemetry, &rm), clkdom(gpu, telemetry), cl(gpu, telemetry, rm, clkdom), target(gpu, telemetry), cp(gpu, telemetry, rm), perf(gpu, telemetry, rm), clock_bios(gpu, telemetry, rm, clkdom), rails(gpu, telemetry), legacy_p0(gpu, telemetry), direct_clocks(gpu, telemetry), driver_voltages(gpu, telemetry),
           pl(gpu, telemetry, cp, cl, [this]() -> druta::backend::StaticCapabilities& { capabilities(); return *statics; }) {
         // The sweep's pl_requested_mw is read_power_limit_mw, live fallback included (nvbackend
         // _read_power). The handle owns both, so the reader never outlives what it refers to.

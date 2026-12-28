@@ -56,6 +56,21 @@ DC_API dc_status DC_CALL dc_gpu_direct_clocks(dc_gpu* gpu, dc_direct_clock* out,
 /* khz 0 returns the clock to its original value. */
 DC_API dc_status DC_CALL dc_gpu_direct_clock_set(dc_gpu* gpu, uint32_t slot, uint32_t khz, dc_outcome* out);
 
+/* Core voltage offsets of the public P-state table, in microvolts: one per P-state (id 0 to 15) and the
+ * overvoltage entry of the whole card (id 16). Only entries the driver marks editable are listed.
+ * original_uv is the offset before this session's first request.
+ * dc_gpu_driver_voltages: DC_E_UNAVAILABLE leaves the reason in why. */
+#define DC_DRIVER_VOLTAGES_MAX 17
+#define DC_DRIVER_OVERVOLTAGE 16u
+typedef struct dc_driver_voltage {
+    uint32_t id;
+    uint32_t voltage_uv;
+    int32_t offset_uv, minimum_uv, maximum_uv, original_uv;
+} dc_driver_voltage;
+DC_API dc_status DC_CALL dc_gpu_driver_voltages(dc_gpu* gpu, dc_driver_voltage* out, size_t capacity, size_t* count,
+                                                dc_outcome* why);
+DC_API dc_status DC_CALL dc_gpu_driver_voltage_set(dc_gpu* gpu, uint32_t id, int32_t offset_uv, dc_outcome* out);
+
 /* One row of read_clock_domains. has_* == 0 is Python's None. */
 typedef struct dc_clock_domain_row {
     uint32_t domain;

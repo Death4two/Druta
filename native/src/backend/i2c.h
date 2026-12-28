@@ -24,5 +24,10 @@ I2cResult i2c_exchange(I2cExFn fn, void* handle, std::uint32_t port, std::uint32
 I2cResult i2c_exchange_bytes(I2cExFn fn, void* handle, std::uint32_t port, std::uint32_t address,
     std::uint32_t reg, std::uint8_t* data, std::uint32_t count, bool write, bool indexed = false, bool check_extra = false);
 bool i2c_controller_payload(std::uint32_t family, std::uint32_t reg, const std::uint8_t* data, std::uint32_t count);
+// Families 7 to 12 are fixed board layouts: the permitted writes also depend on the chip's address.
+bool i2c_board_payload(std::uint32_t family, std::uint32_t address, std::uint32_t reg, const std::uint8_t* data, std::uint32_t count);
+// CHL8318 register read: command 0xD1 selects an index, then one byte is read without a register prefix.
+I2cResult i2c_exchange_index(I2cExFn write, I2cExFn read, void* handle, std::uint32_t port, std::uint32_t address,
+    std::uint32_t index, std::uint8_t& value);
 bool i2c_forbidden_write(std::uint32_t reg);
 }

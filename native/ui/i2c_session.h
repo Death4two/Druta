@@ -13,6 +13,8 @@ struct I2cApi {
     decltype(&dc_i2c_write) write = nullptr;
     decltype(&dc_i2c_read_bytes) read_bytes = nullptr;
     decltype(&dc_i2c_controller_write) controller_write = nullptr;
+    decltype(&dc_i2c_indexed_read) indexed_read = nullptr;
+    decltype(&dc_rails_limits) limits = nullptr;
     decltype(&dc_gpu_architecture) architecture = nullptr;
     decltype(&dc_gpu_clkdom_flags_get) flags = nullptr;
     decltype(&dc_gpu_lock) lock = nullptr;
@@ -113,6 +115,10 @@ private:
     std::optional<double> core_clock_mhz() const override;
     std::optional<ControllerOperatingPoint> operating_point() const override;
     void sleep_ms(unsigned ms) override;
+    uint32_t device() const override { return identity_.nvapi_devid; }
+    uint32_t subsystem() const override { return identity_.nvapi_subsys; }
+    bool read_indexed(I2cRoute, uint8_t, uint8_t&) override;
+    std::optional<double> rail_limit_mv(unsigned) const override;
     bool xoc() const;
     std::unique_ptr<ControllerDriver> driver(I2cFamily, I2cRoute);
     bool select(I2cFamily, I2cRoute, const std::string& recipe = {},bool cancellable=true);

@@ -60,6 +60,11 @@ the active voltage limit. On a TITAN RTX at 1500 MHz with its original limits,
 requests up to +275 mV moved the core voltage one to one; +400 mV gave the same
 1093.75 mV as +325 mV.
 
+On cards whose driver marks them as editable, mostly older ones, two more kinds of row appear.
+**Core overvoltage (mV)** is one offset for the whole card. **Core voltage offset, P0 (mV)** and so on
+belong to one performance state. The range is the one the driver reports, XOC is not needed, and profiles do
+not store them. This was built from the driver and has not been tested on a card.
+
 ### Rail limits
 
 Tick **Rail limits** to change the limits themselves. For each rail Druta shows

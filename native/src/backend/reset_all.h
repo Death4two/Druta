@@ -28,6 +28,7 @@
 #include "backend/current_limits.h"
 #include "backend/fan.h"
 #include "backend/direct_clocks.h"
+#include "backend/driver_voltage.h"
 #include "backend/gpu.h"
 #include "backend/legacy_p0.h"
 #include "backend/outcome.h"
@@ -93,6 +94,7 @@ struct ResetParts {
     PowerLimit& pl;
     LegacyP0& legacy_p0;
     DirectClocks& direct_clocks;
+    DriverVoltages& driver_voltages;
     VfLock& vflock;
     std::function<Clocks&()> clocks;
     std::function<FanControl()> fan;

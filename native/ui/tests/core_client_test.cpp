@@ -1844,6 +1844,38 @@ TEST_NOINLINE void direct_clock_tests(CoreApi api, const wchar_t* directory) {
     direct_read_fails = false;
     backend->close(); xoc_flag = 0;
 }
+dc_driver_voltage voltage_rows[2]{{0, 1050000, 0, -100000, 100000, 0}, {DC_DRIVER_OVERVOLTAGE, 1212500, 0, 0, 87500, 0}};
+std::vector<std::pair<uint32_t, int32_t>> voltage_sets;
+bool voltage_read_fails = false;
+TEST_NOINLINE void driver_voltage_tests(CoreApi api) {
+    api.driver_voltages = [](dc_gpu*, dc_driver_voltage* out, size_t capacity, size_t* count, dc_outcome* why) -> dc_status {
+        if (voltage_read_fails) { std::strcpy(why->message, "voltage read failed"); return DC_E_UNAVAILABLE; }
+        CHECK(capacity >= 2); std::copy(std::begin(voltage_rows), std::end(voltage_rows), out); *count = 2; return DC_OK;
+    };
+    api.driver_voltage_set = [](dc_gpu*, uint32_t id, int32_t uv, dc_outcome* out) -> dc_status {
+        voltage_sets.emplace_back(id, uv); voltage_rows[id ? 1 : 0].offset_uv = uv; out->ok = 1; return DC_OK;
+    };
+    xoc_flag = 0;
+    auto backend = create_core_backend_for_test(api); std::string error; CHECK(backend->open("0000:02:00.0", error));
+    const auto row = [&](uint32_t id) {
+        const auto data = backend->read(true);
+        const auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [&](const AdvancedControl& a) { return a.id.kind == AdvancedKind::driver_voltage && a.id.domain == id; });
+        CHECK(it != data.advanced_controls.end()); return *it;
+    };
+    const auto over = row(DC_DRIVER_OVERVOLTAGE);
+    CHECK(over.state.current == 0.0 && over.state.low == 0.0 && over.state.high == 87.5 && over.state.writable && !over.state.stock_writable && row(0).state.low == -100.0);
+    Command apply; apply.operation = Command::Operation::apply; apply.advanced = over.id; apply.value = 50; apply.expected_binding = over.binding;
+    Command undo; undo.operation = Command::Operation::undo;
+    for (const double outside : {-0.5, 88.0, 1e300, std::nan("")}) { auto bad = apply; bad.value = outside; CHECK(!backend->execute(bad).ok && voltage_sets.empty()); }
+    auto stale = apply; stale.expected_binding = "voltage:16:0:1"; CHECK(!backend->execute(stale).ok && voltage_sets.empty());
+    const auto result = backend->execute(apply); CHECK(result.ok && result.readback == 50.0 && voltage_sets.back() == std::make_pair(16u, 50000));
+    CHECK(backend->execute(undo).ok && voltage_sets.back() == std::make_pair(16u, 0));
+    CHECK(backend->execute(apply).ok && row(16).state.stock_writable); auto initial = apply; initial.operation = Command::Operation::stock;
+    CHECK(backend->execute(initial).ok && voltage_rows[1].offset_uv == 0);
+    voltage_read_fails = true; const auto sent = voltage_sets.size(); const auto kept = row(16);
+    CHECK(kept.state.availability == Availability::transient && !kept.state.writable && !backend->execute(apply).ok && voltage_sets.size() == sent);
+    voltage_read_fails = false; backend->close();
+}
 TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     static struct {
         int acquired = 0, released = 0, headroom = 0, offsets = 0;
@@ -2738,7 +2770,7 @@ int main() {
     clock_batch_tests(effect_api);
     clock_auto_p0_hold_tests(effect_api);
     xbar_ratio_tests(effect_api, directory);
-    direct_clock_tests(effect_api, directory);
+    direct_clock_tests(effect_api, directory); driver_voltage_tests(effect_api);
     xoc_flag = 1; auto ab = create_core_backend_for_test(effect_api); CHECK(ab->open("0000:02:00.0", error) && xoc_flag == 0); auto adv = ab->read(true); CHECK(adv.advanced_controls.size() == 4 && adv.xoc_known && !adv.xoc_enabled);
     auto memory_label = std::find_if(adv.advanced_controls.begin(), adv.advanced_controls.end(), [](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == 2; }); CHECK(memory_label != adv.advanced_controls.end() && memory_label->label == "Additional memory offset" && memory_label->state.low == -500 && memory_label->state.high == 1000);
     auto find_domain = [](const LiveData& data, uint32_t id) -> ControlState { auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [id](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == id; }); CHECK(it != data.advanced_controls.end()); return it == data.advanced_controls.end() ? ControlState{} : it->state; };

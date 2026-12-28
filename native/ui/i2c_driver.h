@@ -7,7 +7,10 @@
 #include <utility>
 
 namespace druta::ui {
-enum class I2cFamily : uint32_t { unknown, nct3933, ncp4206, up9512r, icx, mp2888, mp29816 };
+enum class I2cFamily : uint32_t { unknown, nct3933, ncp4206, up9512r, icx, mp2888, mp29816,
+    // Board layouts with several rails, all in i2c_board_voltage.cpp.
+    evga_classified, galax_hof, chl8318, vt1165, evga_kingpin, asus_rog };
+inline bool i2c_board_family(I2cFamily family) { return family >= I2cFamily::evga_classified; }
 struct I2cField {
     std::string key, label, unit;
     std::optional<double> value, minimum, maximum, step;
@@ -42,6 +45,11 @@ public:
     // confirmed. P-state is mandatory; clocks may be diagnostic-only.
     virtual std::optional<ControllerOperatingPoint> operating_point() const { return {}; }
     virtual void sleep_ms(unsigned) = 0;
+    // For board layouts, whose register map depends on the board maker and model.
+    virtual uint32_t device() const { return 0; }    // PCI device id
+    virtual uint32_t subsystem() const { return 0; } // PCI subsystem: vendor in the low half
+    virtual bool read_indexed(I2cRoute, uint8_t, uint8_t&) { return false; } // CHL8318 register
+    virtual std::optional<double> rail_limit_mv(unsigned) const { return {}; } // the most the GPU may ask for
 };
 struct ControllerContext { bool gate = false, xoc = false; };
 struct ControllerRequest {
@@ -127,4 +135,6 @@ std::unique_ptr<ControllerDriver> make_up9512r(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_icx(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_mp29816(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_mp2888_offset(ControllerIo&, I2cRoute);
+std::unique_ptr<ControllerDriver> make_board_voltage(ControllerIo&, I2cRoute, I2cFamily);
+std::vector<I2cRoute> i2c_board_routes(I2cFamily); // where these boards carry their controllers
 }

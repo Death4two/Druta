@@ -62,6 +62,63 @@ bool i2c_controller_payload(std::uint32_t family, std::uint32_t reg, const std::
     default: return false;
     }
 }
+bool i2c_board_payload(std::uint32_t family, std::uint32_t address, std::uint32_t reg, const std::uint8_t* d, std::uint32_t n) {
+    if (!d) return false;
+    // CHL8318 override: 0x20 0x00 hands the rail back to the GPU, otherwise nine VID bits under the enable flags.
+    const auto chl8318 = [&](std::uint8_t flags) {
+        return address == 0x46 && reg == 0xd2 && n == 2 && ((d[0] == 0x20 && d[1] == 0) || (d[0] & 0xfe) == flags);
+    };
+    const auto mps = [&](bool limit) { return n == 2 && (reg == 0x21 || reg == 0xe1 || (limit && (reg == 0x24 || reg == 0x2a))); };
+    switch (family) {
+    case 7: // EVGA Classified and K|NGP|N, Fermi to Maxwell
+        if (address == 0x08) return (reg == 0x79 || reg == 0x7a) && n == 1;
+        if (address == 0x0a) return (reg == 0x8d || reg == 0x6a) && n == 1;
+        if (address >= 0x31 && address <= 0x33) return reg == 0x01 && (n == 2 || (address == 0x31 && n == 1));
+        return chl8318(0x30);
+    case 8: // Galax and KFA2 HOF, Kepler to Ampere
+        if (address == 0x08) return (reg == 0x6e || reg == 0x6f || reg == 0x7a) && n == 1;
+        if (address == 0x30) return reg == 0x01 && n == 1;
+        if (address == 0x21 || address == 0x27) return mps(true);
+        return chl8318(0x30);
+    case 9: // CHL8318 with the MSI Lightning memory and auxiliary chips
+        if (address == 0x08) return (reg == 0x62 || reg == 0x64) && n == 1;
+        if (address == 0x30) return (reg == 0x01 || reg == 0x02) && n == 1;
+        return chl8318(0x38);
+    case 10: // Volterra VT1165: these are its four setpoints, not the PMBus nonvolatile commands
+        return address == 0x70 && reg >= 0x15 && reg <= 0x18 && n == 1 && d[0] <= 0x7f;
+    case 11: // EVGA K|NGP|N RTX 2080 Ti
+        return (address == 0x20 && mps(true)) || (address == 0x22 && mps(false));
+    case 12: // ASUS ROG monitor chip, uP9505, IR35217
+        return n == 1 && ((address == 0x2c && reg >= 0x3b && reg <= 0x3e) || (address == 0x44 && reg == 0x0c) ||
+            (address == 0x30 && reg == 0xe1));
+    default: return false;
+    }
+}
+I2cResult i2c_exchange_index(I2cExFn write, I2cExFn read, void* handle, std::uint32_t port, std::uint32_t address,
+    std::uint32_t index, std::uint8_t& value) {
+    I2cResult out{};
+    if (!write || !read || !handle || port > 255 || address > 127 || index > 255) return out;
+    // The untouched buffer is challenged as in i2c_exchange_bytes. Selecting an index changes no setting,
+    // so it is sent again with the second challenge.
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        std::uint8_t select[2]{static_cast<std::uint8_t>(index), 0};
+        out = i2c_exchange_bytes(write, handle, port, address, 0xd1, select, 2, true);
+        if (!out.geometry_ok || out.status != 0) return out;
+        const std::uint8_t seed = attempt ? 0x5a : 0xa5; std::uint8_t byte = seed;
+        I2cInfoV3 packet{}; packet.version = static_cast<std::uint32_t>(sizeof(packet)) | (3u << 16);
+        packet.address = static_cast<std::uint8_t>(address << 1); packet.data = &byte; packet.data_size = 1;
+        packet.speed = 0xffffu; packet.port = static_cast<std::uint8_t>(port); packet.port_set = 1;
+        const auto expected = packet; std::uint32_t extra[2]{};
+        out.status = read(handle, &packet, extra);
+        out.geometry_ok = packet.version == expected.version && packet.display_mask == expected.display_mask && packet.is_ddc_port == expected.is_ddc_port &&
+            packet.address == expected.address && !packet.reg && !packet.reg_size && packet.data == expected.data && packet.data_size == 1 &&
+            packet.speed == expected.speed && packet.speed_khz == expected.speed_khz && packet.port == expected.port && packet.port_set == expected.port_set;
+        if (!out.geometry_ok || out.status != 0) return out;
+        if (byte != seed) { value = byte; return out; }
+    }
+    out.status = -1;
+    return out;
+}
 I2cResult i2c_exchange_bytes(I2cExFn fn, void* handle, std::uint32_t port, std::uint32_t address,
     std::uint32_t reg, std::uint8_t* data, std::uint32_t count, bool write, bool indexed, bool check_extra) {
     I2cResult out{};

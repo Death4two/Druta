@@ -62,7 +62,7 @@ endif()
 add_library(druta_ui_session STATIC core_api.cpp core_client.cpp session.cpp profile_io.cpp profile_library.cpp quick_profiles.cpp profile_history.cpp timing_helper_config.cpp test_signing.cpp curve_profile.cpp scoped_profile.cpp timing_profile.cpp rail_controls.cpp
   profile_catalog.cpp controller_profile_order.cpp semantic_policy_profile.cpp saving_profile.cpp fan_profile.cpp python_scoped_profile.cpp python_full_profile.cpp python_i2c_profile.cpp i2c_route_cache.cpp timing_diagnostics.cpp timing_capture.cpp policy_workspace.cpp policy_annotation_profile.cpp
   i2c_controls.cpp i2c_session.cpp i2c_nct3933.cpp i2c_ncp4206.cpp i2c_up9512r.cpp
-  i2c_icx.cpp i2c_mp2888_offset.cpp i2c_mp29816.cpp icx_preset.cpp i2c_verify_hold.cpp i2c_warmup.cpp
+  i2c_icx.cpp i2c_mp2888_offset.cpp i2c_mp29816.cpp i2c_board_voltage.cpp icx_preset.cpp i2c_verify_hold.cpp i2c_warmup.cpp
   tuning_actions.cpp process_owner.cpp headroom_state.cpp session_journal.cpp safety_log.cpp nct3933_board.cpp timings_service.cpp timing_transport.cpp perf_view_model.cpp frequency_lock.cpp
   power_arbitration_service.cpp power_integral_service.cpp voltage_policy_service.cpp voltage_tables_service.cpp voltage_limits_service.cpp voltage_evidence_provider.cpp vbios_voltage_graph.cpp vbios_rail_clamps.cpp vbios_override_inventory.cpp
   installed_voltage_scaffold.cpp voltage_variable_capture.cpp voltage_scaffold_receipt.cpp voltage_scaffold_provider.cpp
@@ -412,7 +412,7 @@ add_test(NAME druta-ui-shunt-model COMMAND druta-ui-shunt-model-test ${CMAKE_CUR
 add_executable(druta-ui-shunt-view-test tests/shunt_view_test.cpp)
 target_link_libraries(druta-ui-shunt-view-test PRIVATE druta_ui_shunt)
 add_test(NAME druta-ui-shunt-view COMMAND druta-ui-shunt-view-test)
-foreach(controller_test icx_profile_driver i2c_nct_ncp nct_profile_driver up_profile_driver ncp_profile_driver mp2888_profile_driver mp29816_profile_driver i2c_compound_profile_session i2c_offset_profile_session i2c_up_icx i2c_mp2888_offset i2c_mp29816 icx_preset icx_session i2c_verify_hold i2c_warmup)
+foreach(controller_test icx_profile_driver i2c_nct_ncp nct_profile_driver up_profile_driver ncp_profile_driver mp2888_profile_driver mp29816_profile_driver i2c_compound_profile_session i2c_offset_profile_session i2c_up_icx i2c_mp2888_offset i2c_mp29816 i2c_board_voltage icx_preset icx_session i2c_verify_hold i2c_warmup)
   add_executable(druta-ui-${controller_test}-test tests/${controller_test}_test.cpp)
   target_link_libraries(druta-ui-${controller_test}-test PRIVATE druta_ui_session)
   if(MSVC)
@@ -420,6 +420,9 @@ foreach(controller_test icx_profile_driver i2c_nct_ncp nct_profile_driver up_pro
   endif()
   add_test(NAME druta-ui-${controller_test} COMMAND druta-ui-${controller_test}-test)
 endforeach()
+# The simulated bus checks every write against the core's own list of permitted writes.
+target_sources(druta-ui-i2c_board_voltage-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src/backend/i2c.cpp)
+target_include_directories(druta-ui-i2c_board_voltage-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 add_executable(druta-ui-tuning-test tests/tuning_actions_test.cpp)
 target_link_libraries(druta-ui-tuning-test PRIVATE druta_ui_session)
 add_test(NAME druta-ui-tuning COMMAND druta-ui-tuning-test)

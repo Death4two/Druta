@@ -660,6 +660,10 @@ void draw_mode_bar_risk(const SessionSnapshot& s, bool unlocked) {
     hint(reasons + tr(". XOC +1; Rail limits +2; I2C +3. Green 0, yellow 1, amber 2, red 3, crimson 4+. "
         "The score describes enabled control modes, not measured hardware safety. Locking edits does not release an active controller request."));
 }
+// Rows that return to their initial value instead of to a zero offset.
+static bool own_value(AdvancedKind kind) {
+    return kind == AdvancedKind::xbar_ratio || kind == AdvancedKind::direct_clock || kind == AdvancedKind::driver_voltage;
+}
 void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool verbose,
     AdvancedViewState& state, std::vector<Command>& commands, OffsetGroup group,
     const std::vector<uint32_t>& replaced) {
@@ -668,7 +672,7 @@ void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool ve
         if (c.id.kind == AdvancedKind::clock_domain &&
             std::find(replaced.begin(), replaced.end(), c.id.domain) != replaced.end()) return false;
         if (group == OffsetGroup::all) return true;
-        if (c.id.kind == AdvancedKind::xbar_ratio || c.id.kind == AdvancedKind::direct_clock) return group == OffsetGroup::daily_clocks;
+        if (own_value(c.id.kind)) return group == OffsetGroup::daily_clocks;
         if (c.id.kind != AdvancedKind::clock_domain) return false;
         return group == OffsetGroup::additional_memory ? c.id.domain == 2 : c.id.domain != 2;
     };
@@ -682,8 +686,8 @@ void draw_clock_voltage_offsets(const SessionSnapshot& s, bool unlocked, bool ve
                 if (!c.observed_clocks.empty() || c.clock_check == ClockCheck::known_pattern)
                     name = clock_domain_label(s, c).text;
                 if (clock_check_row(s, c, name.c_str(), unlocked, verbose, commands)) continue;
-                const bool ratio = c.id.kind == AdvancedKind::xbar_ratio || c.id.kind == AdvancedKind::direct_clock;
-                const bool xoc_required = ratio || c.id.kind == AdvancedKind::msvdd || (c.id.kind == AdvancedKind::clock_domain && c.id.domain == 2);
+                const bool ratio = own_value(c.id.kind);
+                const bool xoc_required = (ratio && c.id.kind != AdvancedKind::driver_voltage) || c.id.kind == AdvancedKind::msvdd || (c.id.kind == AdvancedKind::clock_domain && c.id.domain == 2);
                 row(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain, name.c_str(), c.state, ratio ? tr("Initial") : tr("Stock"), cmd, s, unlocked, verbose, state, commands, c.binding, false,
                     !xoc_required || (s.data.xoc_known && s.data.xoc_enabled), xoc_required);
             }
@@ -822,7 +826,7 @@ void draw_clock_domain_controls(const SessionSnapshot& s, bool unlocked, bool cl
     const auto controls = classic_clock_domain_order(s.data);
     std::vector<const AdvancedControl*> absolute;  // rows whose value is not an offset
     for (const auto& c : s.data.advanced_controls)
-        if (c.id.kind == AdvancedKind::xbar_ratio || c.id.kind == AdvancedKind::direct_clock) absolute.push_back(&c);
+        if (own_value(c.id.kind)) absolute.push_back(&c);
     if ((controls.empty() && absolute.empty()) || (!in_open_table && !table("classic-domain-offsets", classic))) return;
     for (const auto* control : controls) {
         const auto& c = *control;
@@ -839,8 +843,9 @@ void draw_clock_domain_controls(const SessionSnapshot& s, bool unlocked, bool cl
     }
     for (const auto* c : absolute) {
         Command cmd; cmd.advanced = c->id;
+        const bool xoc_required = c->id.kind != AdvancedKind::driver_voltage;
         row(1000 + static_cast<uint64_t>(c->id.kind) * 100 + c->id.domain, c->label.c_str(), c->state, tr("Initial"), cmd, s,
-            unlocked, classic, state, commands, c->binding, false, s.data.xoc_known && s.data.xoc_enabled, true);
+            unlocked, classic, state, commands, c->binding, false, !xoc_required || (s.data.xoc_known && s.data.xoc_enabled), xoc_required);
     }
     if (!in_open_table) ImGui::EndTable();
 }

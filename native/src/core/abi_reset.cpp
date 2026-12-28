@@ -172,6 +172,7 @@ DC_API dc_status DC_CALL dc_gpu_reset_all(dc_gpu* handle, dc_cl_confirm_fn confi
             handle->pl,
             handle->legacy_p0,
             handle->direct_clocks,
+            handle->driver_voltages,
             handle->vflock,
             [handle]() -> druta::backend::Clocks& { return handle->clocks(); },
             [handle]() { return handle->fan(); },

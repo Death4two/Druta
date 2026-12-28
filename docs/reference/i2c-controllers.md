@@ -25,10 +25,15 @@ carries `address << 1`. The Ex calls take 32-bit packets of unknown layout, so
   `regAddrSize = 2` through `I2CReadEx` and reads one byte. Despite its name this
   call writes. The result is checked with ordinary reads.
 
+- The CHL8318 shows most settings only through an index. Druta writes the index to `0xD1`
+  and then reads one byte without a register address. Only address `0x46` may do this.
+
 Discovery covers ports 0 to 7 and addresses `0x08` to `0x77` and only reads. There
 is no filter on GPU model, board, VBIOS or driver version. An answer at an
 address, or an address register, is not a proof of the model; matching a
-controller does not tell which rail it feeds.
+controller does not tell which rail it feeds. The [board layouts](#board-layouts) are the exception:
+they belong to one board maker, so Druta looks only at their fixed port and address, and only on
+that maker's cards of the right generation.
 
 ## Nuvoton NCT3933U
 
@@ -178,6 +183,31 @@ Kingpin.
 | `0x1A` with `0x11` | Loadline state, set NVVDD, 0 to 15 |
 
 FBVDD has no known automatic mode.
+
+## Board layouts
+
+`native/ui/i2c_board_voltage.cpp`. Registers and codes were read from the board makers' own tuning
+programs without running them. No card has confirmed them. All are on port 1 unless noted.
+
+| Board | Identity | Rails |
+| --- | --- | --- |
+| VT1165 (GTX 200), `0x70`, port 1 or 2 | `0x1A` = `0x0A` | Core: `0x15` to `0x18`, the four setpoints of the VID pins, 450 mV + 12.5 mV per code |
+| CHL8318, `0x46` | plausible output at `0x8B` (LINEAR11) | Core: write word `0xD2`, first byte flags and VID bit 8, second byte VID bits 7 to 0; (VID + 1) x 6.25 mV; `20 00` is automatic. Read back at index `0x69` and `0x6A`. Flags `0x30` on EVGA and Galax, `0x38` elsewhere |
+| EVGA with CHL8318 | index `0x38`: chip revision | Memory: `0x32` or `0x33`, PCIe: `0x31` (and `0x32`), word at `0x01` that counts steps |
+| EVGA with IR35xx, `0x08` | `0x75` = `0x8B` or `0x91` | Core: VID in `0x79` bit 7 and `0x7A`; 6.25 mV, or 5 mV when `0x1C` bits 6:5 are 2 on the `0x8B` type. Output: `0x9A`, `0x9B` / 2048 V |
+| EVGA with IR35xx, type `0x91` | the same | Memory: `0x0A` registers `0x8D` and `0x6A`; PCIe: `0x31` register `0x01`, eleven levels |
+| Galax with IR35xx, `0x08` | plausible output | Core: `0x7A`, 12.5 mV; GTX 750 Ti and 980 `0x6E`, 5 mV around 10. Memory: `0x6F`, 5 mV around 8 |
+| Galax with CHL8318 | as above | Memory: `0x30` register `0x01`, 20 mV per step |
+| Galax RTX 30, `0x21` core, `0x27` MSVDD | plausible output at `0x8B` | `0x21` command, `0x24` limit, 6.25 mV; `0x2A` bit 12 and `0xE1` bit 4 switch the override on |
+| MSI Lightning | `0x08`: `0x92` = `0x43`, `0x8C` = `0x16` | Memory `0x62`, VDDCI `0x64`: 306.25 mV + 6.25 mV per code, 0 is stock |
+| MSI Lightning with uP6262 | `0x30` answers | Memory `0x01`, PCIe `0x02`: 10 mV up to 63, from 64 down in 50 mV steps |
+| EVGA K\|NGP\|N 2080 Ti, `0x20` core, `0x22` memory | `0xE1` = `0xC288` without the override bits `0x2010` | `0x21` command, 6.25 mV (memory + 4 codes); `0x24` limit on the core |
+| ASUS ROG, `0x2C` | `0x1A` = `0x43`, `0x1B` = `0x10` | Offsets: core `0x3B`, memory `0x3C`, PCIe and PLL `0x3D`, 3.3 V `0x3E`; readings `0x24` to `0x27` |
+| ASUS uP9505, `0x44`, port 2 | `0x4A` = `0x29` | Core offset `0x0C`: sign in bit 7, 6.25 mV; works only while `0x27` = `0x9F` |
+| ASUS IR35217, `0x30`, port 2 | `0xFB` = `0x5F` | Core offset `0xE1`: signed, 5 mV |
+
+Permitted writes are in `i2c_board_payload`. Two registers that form one value are written in the order
+whose mixture stays between the old and the new voltage.
 
 ## Adding a controller
 

@@ -741,6 +741,17 @@ The driver knows no per-rail power, only the total in watts and shares in per mi
 shunt factor in Druta multiplies the displayed values by `R_original / R_effective`. It
 does not change what the firmware sees.
 
+## Voltage in the P-state table
+
+`NvAPI_GPU_GetPstates20` (`0x6FF81213`) lists voltage entries for each P-state and, from version 2, one
+overvoltage list for the whole card. Each has an editable flag, a delta in microvolts and the range of that
+delta. `NvAPI_GPU_SetPstates20` (`0x0F4DAE6B`) takes a request with only that entry in it; the overvoltage
+request has no P-states. Druta offers the entries of domain 0, the core. It leaves out entries that are not
+editable. From the drivers' code, no card has confirmed a change.
+
+The drivers have no call for memory, PLL or PCIe voltage. 342.01 and 391.35 only know the registry
+value `RmHighFbvddqAlways`, which keeps the memory at its higher voltage; Druta does not set it.
+
 ## Voltage rails
 
 ### Rail limits

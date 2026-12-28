@@ -45,6 +45,7 @@ CoreApi core_api() {
     api.clkdom_requests = dc_gpu_clkdom_requests; api.clkdom_set = dc_gpu_clkdom_offset_set;
     api.xbar_ratio = dc_gpu_xbar_ratio_get; api.xbar_ratio_set = dc_gpu_xbar_ratio_set;
     api.direct_clocks = dc_gpu_direct_clocks; api.direct_clock_set = dc_gpu_direct_clock_set;
+    api.driver_voltages = dc_gpu_driver_voltages; api.driver_voltage_set = dc_gpu_driver_voltage_set;
     api.clock_info = dc_clock_bios_info;
     api.clkdom_blackwell = dc_gpu_clkdom_is_blackwell; api.clkdom_pairing = dc_gpu_clkdom_pairing;
     api.rail_cap = dc_gpu_rail_offset_capability; api.rail_read = dc_gpu_rail_offset_read;
@@ -131,6 +132,7 @@ CoreApi core_api() {
 
     api.i2c.identity = dc_gpu_identity_get; api.i2c.read = dc_i2c_read; api.i2c.write = dc_i2c_write;
     api.i2c.read_bytes = dc_i2c_read_bytes; api.i2c.controller_write = dc_i2c_controller_write;
+    api.i2c.indexed_read = dc_i2c_indexed_read; api.i2c.limits = dc_rails_limits;
     api.i2c.architecture = dc_gpu_architecture; api.i2c.flags = dc_gpu_clkdom_flags_get; api.i2c.lock = dc_gpu_lock;
     api.i2c.unlock = dc_gpu_unlock; api.i2c.clocks = dc_gpu_lockable_clocks; api.i2c.clamp = dc_gpu_clocks_lock;
     api.i2c.release = dc_gpu_clocks_reset; api.i2c.clock_status = dc_gpu_clk_lock_status;
