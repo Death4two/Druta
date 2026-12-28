@@ -64,6 +64,9 @@ void validate_startup(const Json& changes, const Json& saved);
 // The saved startup contract of a receipt after checking the whole receipt around it; {} when it has none.
 Json validate_startup_receipt(const Json& receipt, const std::string& slot);
 
+// The present requests as they were without the adjustment; a REL offset set since the edit stays.
+Json without_startup(const Json& present, const Json& saved);
+
 // After the restart and before the replay: the driver applied the adjustment. Offsets and boost
 // it reset are still pending, so this never stands in for verify_startup.
 std::vector<std::string> verify_startup_requests(const Json& capture, const Json& saved);

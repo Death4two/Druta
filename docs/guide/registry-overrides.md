@@ -25,7 +25,8 @@ After the restart Druta compares the loaded image and the driver's own readings
 with the preview. If they do not match, it undoes the change by itself.
 
 Applying needs administrator rights and **Unlock controls**. Your ordinary tuning
-is cleared by the GPU restart and not reapplied.
+is cleared by the GPU restart and not reapplied. Edits of the voltage equations are the
+exception: Druta sends the voltage boost and the rail offsets again, also when you undo them.
 
 ## Undo
 

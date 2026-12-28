@@ -51,6 +51,16 @@ int main() {
     rom(dir/(id1+".rom"),original);
     rom(dir/(id2+".rom"),intermediate);
     CHECK(recover()==original);
+    {   // The driver moved a firmware region: the running image is the saved loaded one, not the planned one.
+        auto moved=leaf;
+        moved["after_image_sha256"]=hash(original);
+        moved["loaded_image_sha256"]=hash(capture.image);
+        save(active,moved);
+        CHECK(recover()==original);
+        moved["loaded_image_sha256"]=hash(intermediate);
+        save(active,moved);
+        CHECK(rejects());
+    }
     auto invalid=leaf;
     invalid["target"]["slot"]="0000:02:00.0";
     save(active,invalid);

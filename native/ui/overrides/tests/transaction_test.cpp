@@ -480,6 +480,23 @@ TEST(transaction_sends_the_voltage_requests_once_per_phase) {
         CHECK_EQ(machine.voltage.sets.size(), 2u);
         CHECK(original.in(machine, true));
 
+        // The user changed boost and offsets since: a restore keeps those, not the ones of the edit.
+        const Json used = machine.run(receipt);
+        CHECK_EQ(used["state"], "active");
+        expected = original.offsets;
+        expected[0][3] = 0;
+        expected[1][3] = 0;
+        machine.voltage.offsets[0][3] = machine.voltage.offsets[1][3] = 0;
+        machine.voltage.boost = 0;
+        machine.quiet();
+        const Json restored = machine.run(used, true);
+        CHECK_EQ(restored["state"], "restored");
+        CHECK(contains(restored["message"], "present voltage boost and rail offsets were kept"));
+        CHECK(!contains(restored["message"], "could not"));
+        CHECK(machine.voltage.boost == 0 && machine.voltage.offsets == expected);
+        machine.voltage.offsets = original.offsets;
+        machine.voltage.boost = original.boost;
+
         // The send fails: undone, with one send of the original requests after the second restart.
         machine.quiet();
         machine.voltage.sets.clear();

@@ -406,10 +406,10 @@ TEST(session_p0_that_never_settles_is_released_unless_it_was_already_held) {
 
 TEST(session_p0_request_that_fails_may_have_been_accepted) {
     P0 bench;
-    bench.replies = {-104, -5, 0};
+    bench.replies = {-1, -5, 0};
     dc_gpu* gpu = bench.card.open();
     const Result failed = run(dc_legacy_p0_hold, gpu);
-    CHECK_EQ(failed, (Result{false, "P0 request failed (NVAPI status -104); "
+    CHECK_EQ(failed, (Result{false, "P0 request failed (NVAPI status -1); "
                                     "possible ownership retained for explicit release"}));
     CHECK(bench.owned());
     CHECK_EQ(bench.reads, 0u);
@@ -418,6 +418,18 @@ TEST(session_p0_request_that_fails_may_have_been_accepted) {
     CHECK_EQ(run(dc_legacy_p0_release, gpu), (Result{true, kReleased}));
     CHECK(!bench.owned());
     CHECK((bench.forced() == std::vector<Call>{kRequest, kRelease, kRelease}));
+}
+
+TEST(session_p0_request_refused_in_full_owns_nothing) {
+    for (const int status : {-104, -3, -5, -137}) {
+        P0 bench;
+        bench.replies = {status};
+        dc_gpu* gpu = bench.card.open();
+        CHECK_EQ(run(dc_legacy_p0_hold, gpu),
+                 (Result{false, "P0 request refused (NVAPI status " + std::to_string(status) + ")"}));
+        CHECK(!bench.owned() && run(dc_legacy_p0_release, gpu).ok);
+        CHECK((bench.forced() == std::vector<Call>{kRequest}));
+    }
 }
 
 TEST(session_p0_is_offered_only_where_the_request_is_understood) {
@@ -455,9 +467,11 @@ TEST(session_p0_verification_request_is_for_kepler_and_older) {
     }
     {
         P0 bench;
-        bench.replies = {-3};
+        bench.replies = {-3, -1};
         bench.card.open();
-        CHECK((request(bench) == std::pair<i32, Result>{1, {false, "Legacy P0 request failed (NVAPI status -3)"}}));
+        CHECK((request(bench) == std::pair<i32, Result>{0, {false, "Legacy P0 request failed (NVAPI status -3)"}}));
+        CHECK(!bench.owned());
+        CHECK((request(bench) == std::pair<i32, Result>{1, {false, "Legacy P0 request failed (NVAPI status -1)"}}));
         CHECK(bench.owned());
     }
     P0 bench(3);

@@ -225,7 +225,7 @@ Bytes rm_get(dc_gpu* gpu, const Json& identity, std::uint32_t command, std::size
     if (words[16]) {
         char text[32];
         std::snprintf(text, sizeof(text), " RM status 0x%X", words[16]);
-        fail(name + text, words[16] == 0x1F || words[16] == 0x56 ? Fault::unsupported : Fault::transient);
+        fail(name + text, words[16] == 0x1F || words[16] == 0x3A || words[16] == 0x56 ? Fault::unsupported : Fault::transient);
     }
     return {storage.data() + kHeaderBytes, storage.data() + kHeaderBytes + size};
 }

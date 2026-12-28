@@ -211,16 +211,24 @@ int main(int argc, char** argv) {
             }
             const bool retry_restore = pending.active;
             if (retry_restore) {
-                // Keep the original handle alive for one guarded recovery even
+                // Keep the original handle alive for guarded recovery even
                 // when sampling or dispatch raised after the trial was armed.
-                Sleep(500);
-                try {
-                    recovery = restore_clock_effect(api, gpu.get(), pending);
-                } catch (const std::exception& error) {
-                    recovery.message = error.what();
-                } catch (...) {
-                    recovery.message = "Clock restoration interrupted";
+                // Restoring needs P0, which the card may have left: wait up to a minute for it.
+                for (int attempt = 0; pending.active && attempt < 120; ++attempt) {
+                    if (attempt == 1) std::cerr << "Restoring needs P0: put a load on the GPU now\n";
+                    Sleep(500);
+                    try {
+                        recovery = restore_clock_effect(api, gpu.get(), pending);
+                    } catch (const std::exception& error) {
+                        recovery.message = error.what();
+                    } catch (...) {
+                        recovery.message = "Clock restoration interrupted";
+                    }
+                    if (!recovery.p0_lost) break;
                 }
+                if (pending.active)
+                    std::cerr << "The test offset is still set. Set the offset of clock domain " << pending.domain
+                              << " back to " << pending.original_khz / 1000 << " MHz in Druta, or restart the PC\n";
             }
             report["verification"] = verification(result, pending);
             if (retry_restore) {

@@ -20,6 +20,11 @@ ctest --test-dir native/build/msvc --output-on-failure
 The result is `native/build/msvc/ui/Release/druta-ui.exe`. It contains the core and needs no
 other file to run.
 
+The build ends with a check that this program imports no function Windows 7 lacks. The C++
+library of newer toolsets (seen with MSVC 14.52) imports one itself and fails it:
+`GetSystemTimePreciseAsFileTime`. Use an older toolset, or the published build below, which
+supplies the function.
+
 ### The published build
 
 The download is built for Windows XP x64 and newer. `-DDRUTA_LEGACY_X64=ON` links

@@ -7,6 +7,7 @@
 #include <sstream>
 #include <string>
 using namespace druta::ui;
+constexpr int last_family=static_cast<int>(I2cFamily::asus_rog);
 int wmain(int argc,wchar_t** argv) {
     if (argc!=2) { std::cerr<<"usage: i2c_live_check ASCII_GPU_SLOT\n"; return 1; }
     std::wstring wide_slot=argv[1]; std::string slot;
@@ -23,8 +24,8 @@ int wmain(int argc,wchar_t** argv) {
         }
         if (op=="select") { int port=-1,addr=-1; input>>port>>addr; if(port<0 || port>7 || addr<8 || addr>0x77) continue;
             c.operation=Command::Operation::i2c_select; c.i2c_route=I2cRoute{static_cast<uint8_t>(port),static_cast<uint8_t>(addr)};
-            int family=5;if(input>>family){}if(family<1 || family>6)continue;c.i2c_family=static_cast<I2cFamily>(family);
-        } else if(op=="scan") {c.operation=Command::Operation::i2c_scan;int family=5;if(input>>family){}if(family<0 || family>6)continue;c.i2c_family=static_cast<I2cFamily>(family);}
+            int family=5;if(input>>family){}if(family<1 || family>last_family)continue;c.i2c_family=static_cast<I2cFamily>(family);
+        } else if(op=="scan") {c.operation=Command::Operation::i2c_scan;int family=5;if(input>>family){}if(family<0 || family>last_family)continue;c.i2c_family=static_cast<I2cFamily>(family);}
         else if(op=="recipe") {c.operation=Command::Operation::i2c_recipe;if(!(input>>c.i2c_recipe))continue;}
         else if(op=="read") c.operation=Command::Operation::i2c_read;
         else if(op=="gate") {c.operation=Command::Operation::i2c_gate;int gate=0;input>>gate;c.enabled=gate!=0;}

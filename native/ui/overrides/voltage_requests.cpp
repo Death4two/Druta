@@ -552,6 +552,22 @@ Json validate_startup_receipt(const Json& receipt, const std::string& slot) {
     return saved;
 }
 
+Json without_startup(const Json& present, const Json& saved) {
+    check_saved_startup(saved);
+    check_requests(present);
+    const Json &before = saved["before"]["requests"], &after = saved["after_requests"];
+    Json offsets = Json::object();
+    for (const Json& rail : saved["affected_indices"]) {
+        const auto index = rail.get<std::string>();
+        if (!present["public"].contains(index)) continue;
+        Json words = public_six(present, index);
+        if (words[0] != public_six(after, index)[0]) continue;  // the user's own request since then
+        words[0] = public_six(before, index)[0];
+        offsets[index] = std::move(words);
+    }
+    return project_requests(present, offsets, Json());
+}
+
 std::vector<std::string> verify_startup_requests(const Json& capture, const Json& saved) {
     if (no_contract(saved)) return {};
     check_saved_startup(saved);

@@ -15,6 +15,10 @@ namespace {
 
 using ForcePstateFn = int(DRUTA_CDECL*)(void*, std::uint32_t, std::uint32_t);
 
+// NVAPI's not supported, no implementation, invalid argument and no privilege: refused in full, so
+// there is nothing to release. Any other failure may follow an accepted request.
+bool refused(int status) { return status == -104 || status == -3 || status == -5 || status == -137; }
+
 }  // namespace
 
 int LegacyP0::force(std::uint32_t pstate, std::uint32_t flags) {
@@ -40,6 +44,10 @@ Outcome LegacyP0::hold() {
             // so a failed rollback remains retryable.
             owned_ = true;
             int status = force(0, 2);
+            if (refused(status)) {
+                owned_ = false;
+                return {false, "P0 request refused (NVAPI status " + std::to_string(status) + ")"};
+            }
             if (status != 0) {
                 return {false, "P0 request failed (NVAPI status " + std::to_string(status) +
                                "); possible ownership retained for explicit release"};
@@ -89,6 +97,7 @@ Outcome LegacyP0::request(bool& acquired) {
     acquired = true;
     owned_ = true;
     int status = force(0, 2);
+    if (refused(status)) owned_ = acquired = false;
     if (status != 0) return {false, "Legacy P0 request failed (NVAPI status " + std::to_string(status) + ")"};
     return {true, ""};
 }

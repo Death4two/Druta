@@ -566,13 +566,15 @@ private:
         return fresh;
     }
 
-    // Months can pass before voltage offset definitions are removed. The requests to send again are
-    // then the present ones, not those of the installation. Kept for a restore that is interrupted.
+    // Months can pass before an override is removed. The requests to send again are then the present
+    // ones, not those of the installation. Kept for a restore that is interrupted.
     Json requests_to_keep() {
-        if (!installs_offsets() || contracts_.requests.is_null()) return contracts_.requests;
+        if (contracts_.requests.is_null()) return contracts_.requests;
         if (used_as_ == "active") {
             try {
-                receipt_["restore_requests"] = seen(observe({kImage, kRequests}), kRequests);
+                const Json present = seen(observe({kImage, kRequests}), kRequests);
+                receipt_["restore_requests"] =
+                    empty(contracts_.startup) ? present : without_startup(present, contracts_.startup);
             } catch (const std::exception&) {
                 receipt_["restore_requests"] = nullptr;  // unknown requests are not sent
             }
@@ -585,6 +587,20 @@ private:
     // the undo open. Requests that could not be sent get one more Restore.
     std::string finish_original(Snapshot& fresh, const Json& requests) {
         receipt_["runtime_verified_fields"] = Json::array();
+        Contracts compared = contracts_;
+        std::string note;
+        if (!installs_offsets() && !contracts_.requests.is_null() &&
+            (requests.is_null() || !same(requested(requests), requested(contracts_.requests)))) {
+            // The reported limits follow the requests, so the captured ones are no measure any more.
+            for (const Family* family : {&voltage_floor_family, &voltage_ceiling_family, &voltage_rel_family})
+                compared.families.erase(std::remove_if(compared.families.begin(), compared.families.end(),
+                                                       [&](const auto& one) { return one.first == family; }),
+                                        compared.families.end());
+            compared.startup = Json();
+            note = requests.is_null() ? "; voltage boost and rail offsets could not be read before the restart and "
+                                        "were not sent again"
+                                      : "; the present voltage boost and rail offsets were kept";
+        }
         try {
             if (!requests.is_null()) fresh = replay(requests, "restore", "before_image_sha256");
         } catch (const std::exception& error) {
@@ -592,11 +608,11 @@ private:
             return "; the voltage requests could not be sent again: " + readable(error);
         }
         try {
-            receipt_["runtime_verified_fields"] = verify(receipt_, contracts_, fresh, true);
+            receipt_["runtime_verified_fields"] = verify(receipt_, compared, fresh, true);
         } catch (const std::exception& error) {
-            return "; the driver settings could not be compared with the original ones: " + readable(error);
+            return note + "; the driver settings could not be compared with the original ones: " + readable(error);
         }
-        return "";
+        return note;
     }
 
     // Another window can have added an edit since this receipt was read. Restoring it would drop the

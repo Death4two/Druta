@@ -185,7 +185,9 @@ std::optional<std::vector<uint8_t>> legacy_original_power_image(
             require(!has_image(before) && !has_image(after) && receipt.at("changes").is_object() &&
                     receipt.at("changes").empty(),"Legacy image receipt is missing hashes");
         } else {
-            require(digest(after_hash)==expected_hash,"Legacy running image or chain hash differs");
+            // The driver can move a firmware region when it finds an override record: what it then ran was saved.
+            const auto loaded = receipt.find("loaded_image_sha256");
+            require(digest(loaded!=receipt.end() && !loaded->is_null() ? *loaded : after_hash)==expected_hash,"Legacy running image or chain hash differs");
             expected_hash = digest(before_hash);
             path.replace_extension(".rom");
             auto bytes = read_bytes(open_child(files,path,false),32,rom_capacity);
