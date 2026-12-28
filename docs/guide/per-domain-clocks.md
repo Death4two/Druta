@@ -40,8 +40,11 @@ offset.
 
 ## XBAR ratio
 
-On RTX 50 the driver runs XBAR at a share of the core clock, about 90 %. **XBAR ratio
-(% of core)** changes that share. It needs **Unlock controls** and **XOC**, and sits with
+On RTX 50 the driver ties XBAR to the core clock, at about 90 %. **XBAR ratio
+(% of core)** changes that link. It is not an exact formula: voltage and other limits can
+hold XBAR lower. In [another owner's test](https://github.com/ilya-zlobintsev/LACT/issues/1147)
+on an RTX 5090 with the core locked at 2500 MHz, 120 % raised XBAR from 2237 to 2411 MHz,
+not to 3000, and SYS rose with it. The control needs **Unlock controls** and **XOC**, and sits with
 the clock offsets. **Initial** returns the value the driver listed when Druta first read
 the card; it and **Undo** work without XOC.
 
@@ -50,6 +53,15 @@ chip cannot hold can crash the driver or blank the screen. Restarting the PC sho
 it. Profiles leave it out, so it is never applied at startup. The slider's 80 to 120 % is an
 editing range, not a limit the card reported. Druta checks that the driver stored the
 request; whether XBAR follows is for you to see on the XBAR tile.
+
+## L2, HOST, HUB and PWR on RTX 50
+
+- **L2 cache** has no control of its own. The driver's firmware uses the XBAR clock for it,
+  so the XBAR offset and ratio are the L2 controls too. On an RTX 5090 the two clocks matched
+  within 2 MHz under load.
+- **HOST** has no control: the driver does not list one.
+- **HUB** and **PWR** are listed, but are probably fixed by the driver. On cards tested so far
+  the request was stored and the clock did not move. **Verify at P0** checks yours.
 
 ## Firmware clock controls
 

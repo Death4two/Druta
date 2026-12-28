@@ -1373,7 +1373,7 @@ class Client final : public IBackend {
         state.current = ratio_percent(capture.value); state.stock = ratio_percent(capture.ratio_initial);
         state.low = std::min({ratio_low, *state.current, *state.stock}); state.high = std::max({ratio_high, *state.current, *state.stock});
         state.writable = known && xoc && api_.lock && api_.unlock; state.stock_writable = api_.lock && api_.unlock;
-        state.detail = known && xoc ? "XBAR runs at this share of the core clock. SYS and VIDEO can move with it. Too high can crash the driver or blank the screen; "
+        state.detail = known && xoc ? "Ties XBAR to the core clock. It is not exact: voltage and other limits can hold XBAR lower. The L2 cache, SYS and VIDEO can move with it. Too high can crash the driver or blank the screen; "
             "restarting the PC clears it. The slider range is a software editing range, not a hardware limit. Profiles do not save it." :
             "The XBAR ratio requires XOC session mode; Initial remains available";
     }
@@ -1562,7 +1562,10 @@ class Client final : public IBackend {
                 else if (pending) state.detail = "Restore the clock test before continuing.";
                 else if (!supported && read_only.empty()) state.detail = "Clock verification interface unavailable";
                 else if (supported && !record.verified) state.detail = id.domain == 2 && !it->can_verify ?
-                    "Enable XOC to verify the memory offset at P0." : "Counter response has not been tested at P0.";
+                    "Enable XOC to verify the memory offset at P0." : it->label == "PWR" || it->label == "HUB" ?
+                    // Stored without moving a clock on the cards tried so far; the check stays available on every card.
+                    "Probably fixed by the driver: on cards tested so far the clock did not move. Verify at P0 checks this card." :
+                    "Counter response has not been tested at P0.";
                 if (*it->clock_check != ClockCheck::verified && *it->clock_check != ClockCheck::known_pattern) {
                     state.writable = false;
                     state.stock_writable = read_only.empty() && api_.lock && api_.unlock &&

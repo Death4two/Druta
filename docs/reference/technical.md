@@ -160,7 +160,9 @@ domain 5.
 
 HUB (control 4 on Turing, 8 on Blackwell) runs at a fixed frequency in the TU104 table, and
 the RTX 5090 lists an offset range of 0 for it. PWR (control 5 on Blackwell) has the same
-range of 0, but it does have a voltage-frequency curve. Druta shows both rows, and they stay
+range of 0, but it does have a voltage-frequency curve. In
+[LACT issue 1159](https://github.com/ilya-zlobintsev/LACT/issues/1159) a +15 MHz PWR request
+was stored and the effective curve did not change. Druta shows both rows, and they stay
 locked until the check at P0 sees a clock follow them.
 
 On the same RTX 5090, held at 2880 MHz core in P0, a request of -45 MHz gave these
@@ -195,8 +197,23 @@ records at `+0x64` with stride `0x108`, and a type 0 record has its ratio at `+0
 unsigned 16.16. Druta selects one relation, changes one dword and compares the readback. It
 takes the first type 0 relation from GPC to XBAR and accepts the table only if the listed
 ratio and inverse multiply to 1. The RTX 5090 lists four more such relations (0.80, 1.2, 1.5
-and 2.0); its measured clocks match the first. The effect of a write on the clocks has not
-been measured yet.
+and 2.0); its measured clocks match the first. Druta's own write has not been measured yet.
+[LACT issue 1147](https://github.com/ilya-zlobintsev/LACT/issues/1147) reports the same change
+on another RTX 5090: ratio 1.2 with the core locked at 2500 MHz moved XBAR from 2237 to
+2411 MHz and SYS from 2221 to 2395 MHz. The ratio therefore constrains XBAR and does not
+set it exactly.
+
+**L2 on RTX 20 to 50.** `gsp_ga10x.bin` from the 617.42 package has a routine that collects
+the DRAM, LTC (L2), XBAR, HUB and SYS clocks. For LTC it takes `LTC2CLK` if the chip supports
+that domain, and `XBARCLK` if not. No routine in that file that builds the list of supported
+domains for RTX 20 to 50 adds `LTC2CLK`. On an RTX 5090 with its clocks unlocked, Nsight
+Compute's L2 frequency and Druta's measured XBAR clock (private domain 1), taken during the
+same runs, agree within 2 MHz (medians):
+
+| Load | Core | L2 (Nsight) | XBAR (Druta) | SYS |
+| --- | --- | --- | --- | --- |
+| L2 reads | 2991 MHz | 2660.6 MHz | 2661.2 MHz | 2496 MHz |
+| Compute | 2944 MHz | 2640.8 MHz | 2642.4 MHz | 2486 MHz |
 
 On the RTX 4080 SUPER only the programmed clocks showed the change. On the RTX 3070 Ti
 control 1 moved private domains 1, 2, 5 and 21 together. This is

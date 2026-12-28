@@ -1595,6 +1595,10 @@ TEST_NOINLINE void known_clock_pattern_tests(CoreApi api, const wchar_t* directo
     api.clkdom_write_capability = [](dc_gpu*, uint32_t, int32_t, dc_outcome* out) -> dc_status {
         out->ok = setter; return DC_OK;
     };
+    // A clock that is probably fixed says so, and keeps its check on every card.
+    api.clkdom_label = [](dc_gpu*, int64_t control, char* text, size_t, size_t* needed) -> dc_status {
+        std::strcpy(text, control == 1 ? "PWR" : "VIDEO"); *needed = std::strlen(text) + 1; return DC_OK;
+    };
     auto client = create_core_backend_for_test(api);
     std::string error;
     CHECK(client->open("0000:02:00.0", error));
@@ -1604,6 +1608,7 @@ TEST_NOINLINE void known_clock_pattern_tests(CoreApi api, const wchar_t* directo
             if (clock.id.kind == AdvancedKind::clock_domain && clock.id.domain == domain) return clock;
         CHECK(false); return {};
     };
+    CHECK(row(1).state.detail.find("Probably fixed by the driver") == 0 && row(1).can_verify);
     const int original = advanced_writes;
     effect_at_p0 = false;
     std::fill_n(pattern_reads, DC_CLKDOM_SLOTS, 0);
