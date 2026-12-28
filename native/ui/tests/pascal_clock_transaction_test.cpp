@@ -245,12 +245,13 @@ void tests() {
  for (uint32_t architecture : {2u, 3u}) {
   Bench b;
   b.current.target.architecture = b.current.identity.architecture = architecture;
-  const auto original = test::legacy_limits_fixture(architecture);
+  const auto original = test::legacy_step_fixture(architecture);
   b.current.image = original;
   const auto receipt=make_pascal_clock_receipt(b.current,{{PascalClockDomain::power_limit,2,265000,450000,{},PascalClockKind::maximum},
-   {PascalClockDomain::power_limit,2,250000,400000},{PascalClockDomain::volt_rel,0,1200000,1212500,{},PascalClockKind::maximum}});
+   {PascalClockDomain::power_limit,2,250000,400000},{PascalClockDomain::volt_rel,0,1200000,1212500,{},PascalClockKind::maximum},
+   {PascalClockDomain::volt_step,2,1112500,1150000,{},PascalClockKind::maximum}});
   const auto copy=decode_weight_receipt(encode_weight_receipt(receipt));
-  check(copy.clocks.size()==3&&derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
+  check(copy.clocks.size()==4&&copy.clocks[3].pstate==2&&derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
         "Power and voltage limits did not survive the receipt");
   PowerWeightTransaction worker(b.api(), nullptr, b.current.adapter);
   check(worker.run(PowerWeightOperation::apply, receipt).ok && b.current.image == derive_weight_receipt(receipt).clock_plan.image &&

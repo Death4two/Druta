@@ -14,7 +14,8 @@ enum class PascalClockDomain {
     l2, memory, hub, video, pwr, display,
     core, shader, host, leg, vps, gpu_cache,  // Fermi and Tesla
     // Kepler and Maxwell limits. pstate is the row of the power table, and 0 for a voltage.
-    power_limit, current_limit, volt_rel, volt_alt, volt_ov, volt_min
+    power_limit, current_limit, volt_rel, volt_alt, volt_ov, volt_min,
+    volt_step  // the voltage of a core clock step; pstate is the step
 };
 
 // `limits` asks a view for power and voltage together; no field belongs to it.
@@ -22,7 +23,8 @@ enum class FirmwareGroup { clocks, power, voltage, limits };
 inline FirmwareGroup firmware_group(PascalClockDomain domain) {
     using D = PascalClockDomain;
     if (domain == D::power_limit || domain == D::current_limit) return FirmwareGroup::power;
-    return domain == D::volt_rel || domain == D::volt_alt || domain == D::volt_ov || domain == D::volt_min ?
+    return domain == D::volt_rel || domain == D::volt_alt || domain == D::volt_ov || domain == D::volt_min ||
+        domain == D::volt_step ?
         FirmwareGroup::voltage : FirmwareGroup::clocks;
 }
 
@@ -85,6 +87,7 @@ struct PascalClockField {
     PascalClockKind kind = PascalClockKind::state;
     int step = 1;
     bool board = false;  // the power row that the table names as the board's total
+    int clock = 0, clock_top = 0;  // lowest and highest GPC clock that uses this step voltage, in doubled MHz
 };
 
 struct PascalClockTable {

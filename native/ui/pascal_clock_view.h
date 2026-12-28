@@ -14,6 +14,7 @@ struct PascalClockViewState {
     uint64_t generation = 0;
     int selected_pstate = 0;
     int selected_limit = -1;
+    int selected_step = -1;
     std::vector<PascalClockEdit> drafts;
     bool reviewing = false;
     bool arm_safe_mode = false;

@@ -332,8 +332,16 @@ The voltage map is at BIT P + `0x20`, version `0x20`. Header bytes 7, 12, 8 and 
 REL, ALT, OV and VMIN. The names follow the order in the driver and the values, not a label in the
 file. A row has its minimum at 2 and maximum at 6, both signed 22-bit microvolts; Druta keeps the ten
 bits above them. 391.35 reads it at `0x6A4E34`. The voltage table at BIT P + `0x0C`, version `0x50`,
-has the range of the regulator at 10 and 14. Every edit of these fields was undone exactly on the
-same BIOS files. No card has run them.
+has the range of the regulator at 10 and 14.
+
+The clock step table is at BIT P + `0x34`, version `0x10`: version, header size, state row size, state
+rows, step size, steps. A state row has the state in bits 5 to 8 of its first word (0: the row belongs to
+another clock) and its first and last step in bytes 2 and 3. A step has the doubled GPC clock in its
+first word and a row of the voltage map in byte 4. Bytes 2 and 3 are unknown. Nouveau reads the same
+layout. Steps that share a row are one entry, and a row that is also REL, ALT, OV or VMIN is not listed
+again. On a GT 710 the 1112 mV that GPU-Z reported was the maximum of two of these rows.
+
+Every edit of the power and voltage fields was undone exactly on the same BIOS files. No card has run them.
 
 Byte 7 of the header names the column list and the word after it has a bit for each column in use. The
 order above is list 3. On the GTX 980 and 980 Ti that word leaves out the video column.

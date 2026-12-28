@@ -99,9 +99,9 @@ PowerWeightReceipt captured_receipt(const PowerWeightCapture& c) {
  return r;
 }
 // Up to 16 performance states for each clock (Fermi has 11), the Kepler and Maxwell boost minimum, maximum and
-// ratio in each state and for all states, three values for each of 32 power limits, two for each of four voltages,
-// and the timing fields recognized in this build.
-size_t maximum_clock_edits() { return 16*11 + 17*9*3 + 32*3 + 4*2 + pascal_timing_fields().size(); }
+// ratio in each state and for all states, three values for each of 32 power limits, two for each of four voltages
+// and 255 clock steps, and the timing fields recognized in this build.
+size_t maximum_clock_edits() { return 16*11 + 17*9*3 + 32*3 + (4+255)*2 + pascal_timing_fields().size(); }
 constexpr std::pair<PascalClockDomain,const char*> clock_domain_names[]{
  {PascalClockDomain::gpc,"gpc"},{PascalClockDomain::xbar,"xbar"},{PascalClockDomain::sys,"sys"},
  {PascalClockDomain::l2,"l2"},{PascalClockDomain::memory,"memory"},{PascalClockDomain::hub,"hub"},
@@ -110,7 +110,8 @@ constexpr std::pair<PascalClockDomain,const char*> clock_domain_names[]{
  {PascalClockDomain::leg,"leg"},{PascalClockDomain::vps,"vps"},{PascalClockDomain::gpu_cache,"gpu_cache"},
  {PascalClockDomain::power_limit,"power_limit"},{PascalClockDomain::current_limit,"current_limit"},
  {PascalClockDomain::volt_rel,"volt_rel"},{PascalClockDomain::volt_alt,"volt_alt"},
- {PascalClockDomain::volt_ov,"volt_ov"},{PascalClockDomain::volt_min,"volt_min"}};
+ {PascalClockDomain::volt_ov,"volt_ov"},{PascalClockDomain::volt_min,"volt_min"},
+ {PascalClockDomain::volt_step,"volt_step"}};
 constexpr std::pair<PascalClockKind,const char*> clock_kind_names[]{
  {PascalClockKind::minimum,"minimum"},{PascalClockKind::maximum,"maximum"},{PascalClockKind::ratio,"ratio"}};
 const char* domain_name(PascalClockDomain domain) {
@@ -209,7 +210,8 @@ std::vector<PascalClockEdit> decode_clock_edits(const Json& rows) {
    require(kind!=PascalClockKind::state,"Unknown clock table field");
   } else keys(q,{"domain","pstate","after_raw","before_raw"});
   const bool limit=firmware_group(domain)!=FirmwareGroup::clocks;
-  const int pstate=!limit&&q["pstate"].is_number_integer()&&q["pstate"]==-1?-1:static_cast<int>(number(q["pstate"],limit?31:15));
+  const uint32_t last_row=domain==PascalClockDomain::volt_step?254:limit?31:15;
+  const int pstate=!limit&&q["pstate"].is_number_integer()&&q["pstate"]==-1?-1:static_cast<int>(number(q["pstate"],last_row));
   const uint32_t bound=timing||limit?INT32_MAX:16383;
   out.push_back({domain,pstate,static_cast<int>(number(q["before_raw"],bound)),
                  static_cast<int>(number(q["after_raw"],bound)),timing,kind});

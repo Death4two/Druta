@@ -40,7 +40,7 @@ const char* domain_name(PascalClockDomain domain, bool state_targets) {
 }
 
 std::string field_name(PascalClockDomain domain, PascalClockKind kind, bool state_targets) {
-    if (firmware_group(domain) == FirmwareGroup::power)
+    if (firmware_group(domain) == FirmwareGroup::power || domain == PascalClockDomain::volt_step)
         return kind == PascalClockKind::minimum ? tr("Minimum") : kind == PascalClockKind::maximum ? tr("Maximum") : tr("Rated");
     std::string name = domain_name(domain, state_targets);
     if (kind == PascalClockKind::minimum) name += std::string(" ") + tr("min");
@@ -61,6 +61,14 @@ std::string limit_name(const PascalClockTable& table, int row) {
         if (field.pstate == row && field.board && firmware_group(field.domain) == FirmwareGroup::power) return tr("Board power");
     char text[96];
     std::snprintf(text, sizeof text, tr("Limit %d"), row);
+    return text;
+}
+
+// "CLK 36: 954.0 MHz", or the lowest and highest clock of a voltage that several steps share.
+std::string step_name(const PascalClockField& field) {
+    char text[64];
+    if (field.clock == field.clock_top) std::snprintf(text, sizeof text, "CLK %d: %.1f MHz", field.pstate, field.clock * 0.5);
+    else std::snprintf(text, sizeof text, "CLK %d: %.1f - %.1f MHz", field.pstate, field.clock * 0.5, field.clock_top * 0.5);
     return text;
 }
 
@@ -350,6 +358,53 @@ void draw_power_limits(PascalClockViewState& state, const PascalClockTable& tabl
         return firmware_group(field.domain) == FirmwareGroup::power && field.pstate == state.selected_limit && writable(field);
     });
 }
+
+void draw_step_voltages(PascalClockViewState& state, const PascalClockTable& table, bool editable) {
+    std::vector<const PascalClockField*> steps;
+    int top = 0;  // the highest P0 clock of this BIOS
+    for (const auto& field : table.fields) {
+        if (field.domain == PascalClockDomain::gpc && field.pstate == 0 && field.kind != PascalClockKind::ratio)
+            top = std::max(top, field.current);
+        if (field.domain == PascalClockDomain::volt_step && writable(field) &&
+            (steps.empty() || steps.back()->pstate != field.pstate)) steps.push_back(&field);
+    }
+    if (steps.empty()) return;
+    const auto find = [&](int step) {
+        return std::find_if(steps.begin(), steps.end(), [&](const auto* field) { return field->pstate == step; });
+    };
+    if (find(state.selected_step) == steps.end()) {
+        const auto* best = steps.front();
+        for (const auto* field : steps)
+            if (field->clock_top <= top && field->clock_top >= best->clock_top) best = field;
+        state.selected_step = best->pstate;
+    }
+    // Each step shows the range that the BIOS holds now, so the running voltage can be found in the list.
+    const auto caption = [&](const PascalClockField& step) {
+        double low = 0, high = 0;
+        for (const auto& field : table.fields) {
+            if (field.domain != step.domain || field.pstate != step.pstate) continue;
+            (field.kind == PascalClockKind::minimum ? low : high) = field.current / 1000.0;
+        }
+        char range[48];
+        std::snprintf(range, sizeof range, " (%.1f - %.1f mV)", low, high);
+        return step_name(step) + range;
+    };
+    ImGui::Spacing();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20);
+    if (ImGui::BeginCombo(tr_label("Clock step"), caption(**find(state.selected_step)).c_str(), ImGuiComboFlags_HeightLarge)) {
+        for (const auto* field : steps) {
+            const bool selected = field->pstate == state.selected_step;
+            if (ImGui::Selectable(caption(*field).c_str(), selected)) state.selected_step = field->pstate;
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    draw_limit_table(state, table, editable, tr("Voltage at this clock step"), "mV", [&](const PascalClockField& field) {
+        return field.domain == PascalClockDomain::volt_step && field.pstate == state.selected_step && writable(field);
+    });
+    ImGui::TextWrapped("%s", tr("The driver picks the voltage of a clock step between its minimum and maximum. "
+                                "Raise the minimum to ask for more voltage at that clock."));
+}
 }
 
 PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const PascalClockTable* table,
@@ -378,8 +433,9 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
         if (draws(FirmwareGroup::voltage)) {
             if (titled) ImGui::SeparatorText(tr("BIOS voltage limits"));
             draw_limit_table(state, *table, edit_enabled, tr("BIOS voltage limit"), "mV", [](const PascalClockField& field) {
-                return firmware_group(field.domain) == FirmwareGroup::voltage && writable(field);
+                return firmware_group(field.domain) == FirmwareGroup::voltage && field.domain != PascalClockDomain::volt_step && writable(field);
             });
+            draw_step_voltages(state, *table, edit_enabled);
         }
     }
     const auto drafted = [&](FirmwareGroup wanted) {
@@ -416,7 +472,8 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
                 if (row == table->fields.end()) continue;
                 if (firmware_group(edit.domain) != FirmwareGroup::clocks) {
                     const bool power = firmware_group(edit.domain) == FirmwareGroup::power;
-                    const auto name = (power ? limit_name(*table, edit.pstate) + "  " : std::string()) + field_name(edit.domain, edit.kind, true);
+                    const auto name = (power ? limit_name(*table, edit.pstate) + "  " :
+                        edit.domain == PascalClockDomain::volt_step ? step_name(*row) + "  " : std::string()) + field_name(edit.domain, edit.kind, true);
                     ImGui::Text("%s   %.2f to %.2f %s", name.c_str(), pascal_clock_display_value(*row, edit.expected),
                                 pascal_clock_display_value(*row, edit.value), limit_unit(edit.domain));
                     continue;

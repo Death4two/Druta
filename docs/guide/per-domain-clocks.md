@@ -150,6 +150,11 @@ limits are under **Power and cooling** and the voltage limits on the voltage pag
   each limit from the chip's leakage and temperature, then keeps it between these two values. The
   sliders cover the range that the BIOS gives for the voltage regulator. A limit that is zero in
   the BIOS is not shown.
+- **Clock step:** the minimum and maximum voltage of one core clock, chosen from a list. These are the
+  CLK rows of BIOS editors. The driver picks a value between the two, so raising the maximum alone may
+  change nothing; raise the minimum to ask for more. A step should still not pass REL or ALT. To find the
+  step in use, compare the voltage that a monitoring tool shows under load with the ranges in the list.
+  With a core offset the card may stay on the step of its original clock.
 
 Higher limits add heat and can damage the card. After raising a maximum, set the power slider too.
 Checked on BIOS files of the GTX 750 Ti, 780 Ti, 980 and 980 Ti, **not on a card**. The panel

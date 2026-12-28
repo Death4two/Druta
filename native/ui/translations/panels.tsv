@@ -1043,3 +1043,6 @@ On a GT 710, the only card tested so far, these clocks had no visible effect, ev
 Read BIOS limits	Ler limites do BIOS	读取 BIOS 限制	讀取 BIOS 限制
 This BIOS has no power limit that Druta can edit.	Este BIOS não tem um limite de potência que o Druta possa editar.	此 BIOS 没有 Druta 可编辑的功耗限制。	此 BIOS 沒有 Druta 可編輯的功耗限制。
 Last result:	Último resultado:	上次结果：	上次結果：
+Clock step	Passo de clock	时钟档位	時脈檔位
+Voltage at this clock step	Tensão neste passo de clock	此时钟档位的电压	此時脈檔位的電壓
+The driver picks the voltage of a clock step between its minimum and maximum. Raise the minimum to ask for more voltage at that clock.	O driver escolhe a tensão de um passo de clock entre o mínimo e o máximo. Aumente o mínimo para pedir mais tensão nesse clock.	驱动会在最小值和最大值之间选择时钟档位的电压。提高最小值可在该时钟下请求更高电压。	驅動程式會在最小值與最大值之間選擇時脈檔位的電壓。提高最小值可在該時脈下要求更高電壓。

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <tuple>
 
 using namespace druta::ui;
 
@@ -165,6 +166,32 @@ int main() {
               "The review names each limit in its unit and warns about damage");
         const auto applied = frame(limits, &targets, 1, "Apply and refresh selected GPU").apply;
         check(applied.edits.size() == 3, "Power and voltage limits apply together");
+
+        PascalClockViewState steps;
+        auto stepped = targets;
+        for (const auto& [step, low, high, clock, top] : {std::tuple{0, 850000, 900000, 540, 810}, {36, 950000, 1112500, 1908, 1908}, {90, 1200000, 1212500, 9000, 9000}})
+            for (const auto& [kind, value] : {std::pair{Kind::minimum, low}, {Kind::maximum, high}}) {
+                PascalClockField field{PascalClockDomain::volt_step, step, value, 825000, 1250000, kind, 6250};
+                field.clock = clock; field.clock_top = top;
+                stepped.fields.push_back(field);
+            }
+        const auto panel = frame(steps, &stepped, 1, nullptr, true, true, {}, FirmwareGroup::limits).text;
+        check(steps.selected_step == 36 && panel.find("CLK 36: 954.0 MHz (950.0 - 1112.5 mV)") != std::string::npos &&
+              panel.find("REL max") != std::string::npos, "The clock steps open at the highest step within the P0 clock");
+        steps.selected_step = 0;
+        check(frame(steps, &stepped, 1, nullptr, true, true, {}, FirmwareGroup::voltage).text.find("CLK 0: 270.0 - 405.0 MHz") != std::string::npos,
+              "A shared step voltage shows both clocks");
+        check(voltage.find("Clock step") == std::string::npos, "A BIOS without clock steps shows no selector");
+        const auto step_field = [&](Kind kind) {
+            return *std::find_if(stepped.fields.begin(), stepped.fields.end(), [&](const auto& field) {
+                return field.domain == PascalClockDomain::volt_step && field.pstate == 36 && field.kind == kind; });
+        };
+        steps.stage(step_field(Kind::minimum), 1125000);
+        check(!steps.current(&stepped), "A step minimum above its maximum cannot be reviewed");
+        steps.stage(step_field(Kind::maximum), 1150000);
+        const auto step_review = frame(steps, &stepped, 1, "Review BIOS changes").text + frame(steps, &stepped, 1).text;
+        check(step_review.find("CLK 36: 954.0 MHz  Minimum   950.00 to 1125.00 mV") != std::string::npos &&
+              step_review.find("Maximum   1112.50 to 1150.00 mV") != std::string::npos, "The review names the clock step");
     }
 
     PascalClockViewState state;

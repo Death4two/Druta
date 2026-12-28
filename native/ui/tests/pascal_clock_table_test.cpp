@@ -289,6 +289,67 @@ void run_legacy_limits() {
         check(rel && rel->minimum == 1137500 && rel->maximum == 1212500, "Without a regulator range the voltages stay inside the BIOS's own values");
     }
 }
+void run_legacy_steps() {
+    using Kind = PascalClockKind;
+    const auto steps = [](const PascalClockTable& table) {
+        return std::count_if(table.fields.begin(), table.fields.end(), [](const auto& field) { return field.domain == Domain::volt_step; });
+    };
+    for (uint32_t architecture : {2u, 3u}) {
+        const auto rom = test::legacy_step_fixture(architecture);
+        const auto table = inspect_pascal_clocks(rom, architecture);
+        const auto* shared = find(table, Domain::volt_step, 0, Kind::minimum);
+        const auto* low = find(table, Domain::volt_step, 2, Kind::minimum);
+        const auto* high = find(table, Domain::volt_step, 2, Kind::maximum);
+        const auto* rel = find(table, Domain::volt_rel, 0, Kind::maximum);
+        check(table.ok && steps(table) == 6 && low && low->current == 950000 && high && high->current == 1112500 && high->clock == 1908 &&
+              high->clock_top == 1908 && find(table, Domain::volt_step, 3, Kind::maximum),
+              "Each core clock step lists the voltage range of its row");
+        check(shared && shared->current == 850000 && shared->clock == 648 && shared->clock_top == 810 && !find(table, Domain::volt_step, 1, Kind::minimum),
+              "Steps that share a row are one entry with both clocks");
+        check(!find(table, Domain::volt_step, 4, Kind::minimum) && !find(table, Domain::volt_step, 5, Kind::minimum),
+              "A row that is also REL and a step of another clock stay out");
+        check(high && high->minimum == 825000 && high->maximum == 1306250 && rel && rel->maximum == 1250000,
+              "A step above the regulator's range widens only the step sliders");
+        if (!low || !high) continue;
+
+        const std::vector<PascalClockEdit> edits{{Domain::volt_step, 2, 950000, 1125000, {}, Kind::minimum},
+                                                 {Domain::volt_step, 2, 1112500, 1150000, {}, Kind::maximum}};
+        const auto plan = plan_pascal_clocks(rom, edits, architecture);
+        auto expected = rom;
+        const auto put = [&](size_t at, uint32_t value) {
+            for (unsigned i = 0; i < 4; ++i) expected[at + i] = static_cast<uint8_t>(value >> (i * 8));
+        };
+        put(test::legacy_voltage_row(5) + 2, 1125000u | 0xa4c00000u);
+        put(test::legacy_voltage_row(5) + 6, 1150000u | 0x5a400000u);
+        check(plan.ok && plan.image == expected, "A step edit changes only the voltage bits of its row");
+        auto reverse = edits;
+        for (auto& edit : reverse) std::swap(edit.expected, edit.value);
+        check(plan.ok && plan_pascal_clocks(plan.image, reverse, architecture, &table).image == rom, "Undoing a step edit restores the exact image");
+        check(!plan_pascal_clocks(rom, {edits[0]}, architecture).ok &&
+              !plan_pascal_clocks(rom, {{Domain::volt_step, 2, 1112500, 1312500, {}, Kind::maximum}}, architecture).ok &&
+              !plan_pascal_clocks(rom, {{Domain::volt_step, 4, 1137500, 1143750, {}, Kind::minimum}}, architecture).ok,
+              "A step minimum above its maximum, a value out of range and an unlisted step are refused");
+
+        const auto limits_only = [&](const std::vector<uint8_t>& image, const char* what) {
+            const auto partial = inspect_pascal_clocks(image, architecture);
+            check(partial.ok && steps(partial) == 0 && find(partial, Domain::volt_rel, 0, Kind::maximum) &&
+                  partial.fields.size() + 6 == table.fields.size(), what);
+        };
+        auto damaged = rom;
+        damaged[test::legacy_step_at] = 0x20;
+        limits_only(damaged, "An unknown step table leaves the limits editable");
+        damaged = rom;
+        damaged[0x637] = 0xff;
+        limits_only(damaged, "A step pointer outside the image leaves the limits editable");
+        damaged = rom;
+        damaged[0x634] = 0; damaged[0x635] = 0x0b;
+        limits_only(damaged, "A step table on top of the voltage map is ignored");
+        damaged = rom;
+        damaged[test::legacy_step_row(2) + 4] = 0x40;
+        const auto missing = inspect_pascal_clocks(damaged, architecture);
+        check(steps(missing) == 4 && !find(missing, Domain::volt_step, 2, Kind::maximum), "A step whose voltage row is missing is left out alone");
+    }
+}
 // One edit changes one word of the image, its undo restores the image, and the ranges stay the original ones.
 bool round_trip(const std::vector<uint8_t>& rom, uint32_t architecture, Domain domain, size_t at) {
     const auto table = inspect_pascal_clocks(rom, architecture);
@@ -431,6 +492,7 @@ void run() {
     run_legacy_targets();
     run_legacy_boost();
     run_legacy_limits();
+    run_legacy_steps();
     run_fermi_and_tesla();
     constexpr int ratio_max = 200;
     constexpr size_t sys_ratio_byte = 0x200 + 8 + 21 + 14, xbar_ratio_byte = sys_ratio_byte + 3;

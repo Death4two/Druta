@@ -282,4 +282,32 @@ inline std::vector<uint8_t> legacy_limits_fixture(uint32_t architecture) {
     u32(0xc80 + 10, 825000); u32(0xc80 + 14, 1250000);
     return rom;
 }
+
+// The same image with voltage map rows for six clock steps. Steps 0 and 1 share row 4, step 4 uses the row of REL,
+// and step 5 belongs to a clock that has no performance state.
+constexpr size_t legacy_step_at = 0xd00;
+constexpr size_t legacy_step_row(size_t step) { return legacy_step_at + 7 + 3 * 8 + step * 5; }
+inline std::vector<uint8_t> legacy_step_fixture(uint32_t architecture) {
+    auto rom = legacy_limits_fixture(architecture);
+    const auto u32 = [&](size_t at, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) rom[at + i] = static_cast<uint8_t>(value >> (i * 8));
+    };
+    rom[148] = 0x38;  // BIT P reaches the step table pointer
+    u32(0x634, legacy_step_at);
+    rom[legacy_voltage_at + 3] = 8;
+    const auto voltage = [&](size_t row, uint32_t low, uint32_t high) {
+        u32(legacy_voltage_row(row) + 2, low | 0xa4c00000u);
+        u32(legacy_voltage_row(row) + 6, high | 0x5a400000u);
+    };
+    voltage(4, 850000, 900000);
+    voltage(5, 950000, 1112500);
+    voltage(6, 962500, 1306250);
+    voltage(7, 825000, 850000);
+    const uint8_t table[]{0x10, 7, 8, 3, 5, 6, 0,
+        0xe0, 0x00, 0, 0, 0, 0, 0, 0,  0xe0, 0x01, 1, 4, 0, 0, 0, 0,  0x10, 0x02, 5, 5, 0, 0, 0, 0,
+        0x88, 0x02, 0x1a, 0x01, 4,  0x2a, 0x03, 0, 1, 4,  0x74, 0x07, 0, 1, 5,  0xa8, 0x07, 0, 1, 6,
+        0xc2, 0x07, 0, 1, 2,  0x1c, 0x02, 0, 2, 7};
+    std::copy(std::begin(table), std::end(table), rom.begin() + legacy_step_at);
+    return rom;
+}
 }

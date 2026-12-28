@@ -394,41 +394,18 @@ std::vector<LocatedField> legacy_power(const Directory& dir, std::vector<Span>& 
     return out;
 }
 
-// The voltage limits: rows of the voltage map (BIT P + 0x20) that its header names. The driver computes each limit
-// from the chip's leakage and temperature, then holds it between the minimum and maximum of the row, both signed
-// 22-bit microvolts. nvlddmkm.sys 391.35 reads this version at 0x6A4E34. The voltage table (BIT P + 0x0C) has the
-// range of the regulator.
-std::vector<LocatedField> legacy_voltage(const Directory& dir, std::vector<Span>& tables) {
-    using D = PascalClockDomain;
-    constexpr uint32_t mask = 0x3fffff, sign = 0x200000;
+// Offer the regulator's range (voltage table, BIT P + 0x0C), widened to the values that the fields already have.
+void add_voltage_range(const Directory& dir, std::vector<LocatedField>& fields) {
     constexpr int highest_uv = 2000000;
-    std::vector<LocatedField> out;
-    const auto pointer = dir.pointer('P', 0x20);
-    if (!pointer) return out;
-    const auto& b = dir.bytes;
-    const size_t at = *pointer;
-    dir.own({at, 4}, true);
-    const unsigned header = b[at + 1], stride = b[at + 2], count = b[at + 3];
-    require(b[at] == 0x20 && header >= 9 && stride >= 34, "Unrecognized voltage map layout");
-    add_table(dir, tables, {at, header + count * stride});
-    std::set<unsigned> rows;
     int lowest = INT32_MAX, highest = 0;
-    for (const auto& [domain, selector] : {std::pair{D::volt_rel, 7u}, {D::volt_alt, 12u}, {D::volt_ov, 8u}, {D::volt_min, 9u}}) {
-        if (selector >= header) continue;
-        const unsigned index = b[at + selector];
-        if (index >= count || !rows.insert(index).second) continue;
-        const size_t row = at + header + index * stride;
-        const uint32_t low = le32(b, row + 2) & mask, high = le32(b, row + 6) & mask;
-        if (!low || !high || (low | high) & sign || low > high) continue;
-        lowest = std::min(lowest, int(low));
-        highest = std::max(highest, int(high));
-        for (const auto& [kind, value, offset] : {std::tuple{PascalClockKind::minimum, low, 2u}, {PascalClockKind::maximum, high, 6u}})
-            out.push_back({{domain, 0, int(value), 0, 0, kind, 6250}, row + offset, mask});
+    for (const auto& located : fields) {
+        lowest = std::min(lowest, located.field.current);
+        highest = std::max(highest, located.field.current);
     }
-    if (out.empty()) return out;
     try {
         const auto range = dir.pointer('P', 0x0c);
         if (range) {
+            const auto& b = dir.bytes;
             dir.own({*range, 18}, true);
             if (b[*range] == 0x50 && b[*range + 1] >= 18) {
                 const uint32_t low = le32(b, *range + 10), high = le32(b, *range + 14);
@@ -439,10 +416,92 @@ std::vector<LocatedField> legacy_voltage(const Directory& dir, std::vector<Span>
             }
         }
     } catch (const std::exception&) {}
-    for (auto& located : out) {
+    for (auto& located : fields) {
         located.field.minimum = lowest;
         located.field.maximum = highest;
     }
+}
+
+struct VoltageMap { size_t at; unsigned header, stride, count; };
+
+// The minimum and maximum of one voltage map row, both signed 22-bit microvolts.
+void add_voltage_row(std::vector<LocatedField>& out, const Bytes& b, const VoltageMap& map, unsigned index, PascalClockField field) {
+    constexpr uint32_t mask = 0x3fffff, sign = 0x200000;
+    const size_t row = map.at + map.header + index * map.stride;
+    const uint32_t low = le32(b, row + 2) & mask, high = le32(b, row + 6) & mask;
+    if (!low || !high || (low | high) & sign || low > high) return;
+    field.step = 6250;
+    for (const auto& [kind, value, offset] : {std::tuple{PascalClockKind::minimum, low, 2u}, {PascalClockKind::maximum, high, 6u}}) {
+        field.kind = kind;
+        field.current = int(value);
+        out.push_back({field, row + offset, mask});
+    }
+}
+
+// The clock step table (BIT P + 0x34): rows for the states with their first and last step, then the steps. A step is
+// a doubled GPC clock, two bytes whose meaning is unknown and the voltage map row in byte 4. Steps that no state
+// uses belong to another clock. Several steps can share a row; it is listed once, under the first of them.
+std::vector<LocatedField> legacy_step_voltage(const Directory& dir, std::vector<Span>& tables, const VoltageMap& map,
+                                              const std::set<unsigned>& limit_rows) {
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 0x34);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 6}, true);
+    const unsigned header = b[at + 1], stride = b[at + 2], states = b[at + 3], step_size = b[at + 4], steps = b[at + 5];
+    require(b[at] == 0x10 && header >= 6 && stride >= 4 && step_size >= 5, "Unrecognized clock step layout");
+    const size_t first = at + header + states * stride;
+    add_table(dir, tables, {at, header + states * stride + steps * step_size});
+    std::vector<bool> used(steps);
+    for (unsigned i = 0; i < states; ++i) {
+        const size_t state = at + header + i * stride;
+        if (!(le16(b, state) & 0x1e0)) continue;
+        for (unsigned step = b[state + 2]; step <= b[state + 3] && step < steps; ++step) used[step] = true;
+    }
+    std::map<unsigned, PascalClockField> rows;
+    for (unsigned i = 0; i < steps; ++i) {
+        const size_t step = first + i * step_size;
+        const int clock = int(le16(b, step) & frequency_mask);
+        const unsigned index = b[step + 4];
+        if (!used[i] || !clock || index >= map.count || limit_rows.count(index)) continue;
+        PascalClockField field{PascalClockDomain::volt_step, int(i), 0, 0, 0};
+        field.clock = field.clock_top = clock;
+        auto& row = rows.try_emplace(index, field).first->second;
+        row.clock = std::min(row.clock, clock);
+        row.clock_top = std::max(row.clock_top, clock);
+    }
+    for (const auto& [index, field] : rows) add_voltage_row(out, b, map, index, field);
+    std::stable_sort(out.begin(), out.end(), [](const auto& x, const auto& y) { return x.field.pstate < y.field.pstate; });
+    add_voltage_range(dir, out);
+    return out;
+}
+
+// The voltage limits: rows of the voltage map (BIT P + 0x20) that its header names. The driver computes each limit
+// from the chip's leakage and temperature, then holds it between the minimum and maximum of the row.
+// nvlddmkm.sys 391.35 reads this version at 0x6A4E34. The other rows hold the voltages of the clock steps.
+std::vector<LocatedField> legacy_voltage(const Directory& dir, std::vector<Span>& tables) {
+    using D = PascalClockDomain;
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 0x20);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 4}, true);
+    const VoltageMap map{at, b[at + 1], b[at + 2], b[at + 3]};
+    require(b[at] == 0x20 && map.header >= 9 && map.stride >= 34, "Unrecognized voltage map layout");
+    add_table(dir, tables, {at, map.header + map.count * map.stride});
+    std::set<unsigned> rows;
+    for (const auto& [domain, selector] : {std::pair{D::volt_rel, 7u}, {D::volt_alt, 12u}, {D::volt_ov, 8u}, {D::volt_min, 9u}}) {
+        if (selector >= map.header) continue;
+        const unsigned index = b[at + selector];
+        if (index < map.count && rows.insert(index).second) add_voltage_row(out, b, map, index, {domain, 0, 0, 0, 0});
+    }
+    add_voltage_range(dir, out);
+    try {
+        const auto steps = legacy_step_voltage(dir, tables, map, rows);
+        out.insert(out.end(), steps.begin(), steps.end());
+    } catch (const std::exception&) {}  // an unknown step table leaves the limits editable
     return out;
 }
 
