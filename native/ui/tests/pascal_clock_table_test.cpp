@@ -17,9 +17,9 @@ void check(bool condition, const char* why) {
     ++checks;
     if (!condition) { ++failures; std::fprintf(stderr, "%s\n", why); }
 }
-const PascalClockField* find(const PascalClockTable& table, Domain d, int state) {
+const PascalClockField* find(const PascalClockTable& table, Domain d, int state, PascalClockKind kind = PascalClockKind::state) {
     const auto it = std::find_if(table.fields.begin(), table.fields.end(), [&](const PascalClockField& field) {
-        return field.domain == d && field.pstate == state;
+        return field.domain == d && field.pstate == state && field.kind == kind;
     });
     return it == table.fields.end() ? nullptr : &*it;
 }
@@ -137,8 +137,8 @@ void run_legacy_targets() {
         const auto* xbar = find(table, Domain::xbar, 0);
         const auto* sys = find(table, Domain::sys, 0);
         const auto* low_xbar = find(table, Domain::xbar, 8);
-        check(table.ok && table.state_targets && table.fields.size() == 6 && !find(table, Domain::xbar, -1) &&
-              xbar && xbar->current == 1165 && xbar->minimum == 810 && xbar->maximum == 1165 &&
+        check(table.ok && table.state_targets && table.fields.size() == 18 && !find(table, Domain::xbar, -1) &&
+              xbar && xbar->current == 1165 && xbar->minimum == 810 && xbar->maximum == 2330 &&
               sys && sys->current == (architecture == 2 ? 1134 : 1120) && low_xbar && low_xbar->current == 810,
               "Legacy plan decodes independent P0 and P8 targets and skips disabled rows");
         check(!inspect_pascal_clocks(rom, 4).ok && !inspect_pascal_clocks(rom, 6).ok &&
@@ -153,19 +153,68 @@ void run_legacy_targets() {
         expected[xbar_at + 1] = static_cast<uint8_t>((expected[xbar_at + 1] & 0xc0) | (draft >> 8));
         check(changed.ok && changed.image == expected,
               "Legacy edit changes just the target bits and preserves neighboring flags, values and states");
-        check(!plan_pascal_clocks(rom, {{Domain::xbar, 0, 1165, 1166}}, architecture).ok &&
+        check(!plan_pascal_clocks(rom, {{Domain::xbar, 0, 1165, 2331}}, architecture).ok &&
               !plan_pascal_clocks(rom, {{Domain::xbar, 0, 1165, 809}}, architecture).ok,
-              "Legacy writes stay inside this adapter's programmed domain range");
+              "Legacy writes stay between the lowest target and 200 percent of the highest");
+        const auto* pwr = find(table, Domain::pwr, 0);
+        const auto* display = find(table, Domain::display, 0);
+        const auto* memory = find(table, Domain::memory, 0);
+        check(pwr && pwr->current == 324 && pwr->minimum == 324 && pwr->maximum == 648 &&
+              display && display->maximum == 2 * display->current &&
+              find(table, Domain::l2, 0) && find(table, Domain::hub, 0)->current == 1080 && find(table, Domain::video, 0) &&
+              memory && memory->maximum == memory->current,
+              "All nine BIOS clocks are listed; memory stays in its programmed range without a frequency map");
         if (!changed.ok) continue;
         const auto recaptured = inspect_pascal_clocks(changed.image, architecture);
         const auto* recaptured_xbar = find(recaptured, Domain::xbar, 0);
         const auto installed = inspect_pascal_clocks(changed.image, architecture, &table);
         const auto* installed_xbar = find(installed, Domain::xbar, 0);
         const auto undo = plan_pascal_clocks(changed.image, {{Domain::xbar, 0, draft, 1165}}, architecture, &table);
-        check(recaptured_xbar && recaptured_xbar->maximum == draft &&
-              installed.ok && installed_xbar && installed_xbar->current == draft && installed_xbar->maximum == 1165 &&
+        check(recaptured_xbar && recaptured_xbar->maximum == 2 * draft &&
+              installed.ok && installed_xbar && installed_xbar->current == draft && installed_xbar->maximum == 2330 &&
               undo.ok && undo.image == rom,
               "Original ranges keep the highest target editable and allow exact restoration");
+    }
+}
+void run_legacy_boost() {
+    using Kind = PascalClockKind;
+    for (uint32_t architecture : {2u, 3u}) {
+        const auto rom = test::legacy_boost_fixture(architecture);
+        const auto table = inspect_pascal_clocks(rom, architecture);
+        const auto* high = find(table, Domain::gpc, 0, Kind::maximum);
+        const auto* ratio = find(table, Domain::l2, 0, Kind::ratio);
+        const auto* display = find(table, Domain::display, -1, Kind::maximum);
+        const auto* memory = find(table, Domain::memory, 0);
+        // 18 targets, 8 limits and 3 ratios for each state, 2 display limits.
+        check(table.ok && table.fields.size() == 18 + 2 * 11 + 2 && high && high->current == 2785 && high->minimum == 270 &&
+              high->maximum == 5570 && ratio && ratio->current == 89 && ratio->minimum == 1 && ratio->maximum == 200 &&
+              display && display->current == 1080 && display->maximum == 2160 &&
+              memory && memory->maximum == (architecture == 2 ? 4000 : 900) && !find(table, Domain::gpc, 2, Kind::maximum),
+              "Boost limits and ratios decode, disabled entries stay out, and memory reaches the end of its band");
+        if (!table.ok) continue;
+        const std::vector<PascalClockEdit> edits{{Domain::gpc, 0, 2785, 3001, {}, Kind::maximum},
+                                                 {Domain::xbar, 0, 90, 105, {}, Kind::ratio},
+                                                 {Domain::display, -1, 405, 540, {}, Kind::minimum}};
+        const auto plan = plan_pascal_clocks(rom, edits, architecture);
+        auto expected = rom;
+        const auto entry = [](unsigned index) { return test::legacy_boost_at + 6 + index * test::legacy_boost_stride; };
+        expected[entry(2) + 4] = 3001 & 0xff; expected[entry(2) + 5] = 3001 >> 8;
+        expected[entry(2) + 6 + 6 + 1] = 105;
+        expected[entry(3) + 2] = 540 & 0xff; expected[entry(3) + 3] = 540 >> 8;
+        check(plan.ok && plan.image == expected, "A boost edit changes only the selected words");
+        std::vector<PascalClockEdit> undo;
+        for (const auto& edit : edits) undo.push_back({edit.domain, edit.pstate, edit.value, edit.expected, {}, edit.kind});
+        check(plan.ok && plan_pascal_clocks(plan.image, undo, architecture, &table).image == rom, "Boost edits restore exactly");
+        check(!plan_pascal_clocks(rom, {{Domain::gpc, 0, 270, 2786, {}, Kind::minimum}}, architecture).ok &&
+              plan_pascal_clocks(rom, {{Domain::gpc, 0, 270, 2786, {}, Kind::minimum},
+                                       {Domain::gpc, 0, 2785, 2786, {}, Kind::maximum}}, architecture).ok,
+              "A boost minimum cannot pass its maximum");
+        auto damaged = rom;
+        damaged[test::legacy_boost_at] = 0x12;
+        check(inspect_pascal_clocks(damaged, architecture).fields.size() == 18, "An unknown boost table leaves the targets editable");
+        damaged = rom;
+        damaged[test::legacy_boost_at + 5] = 32; damaged[0x633] = 0xff;
+        check(inspect_pascal_clocks(damaged, architecture).fields.size() == 18, "A boost pointer outside the image is ignored");
     }
 }
 void run_clock_previews() {
@@ -232,6 +281,7 @@ void run_clock_previews() {
 void run() {
     run_clock_previews();
     run_legacy_targets();
+    run_legacy_boost();
     constexpr int ratio_max = 200;
     constexpr size_t sys_ratio_byte = 0x200 + 8 + 21 + 14, xbar_ratio_byte = sys_ratio_byte + 3;
     const auto rom = test::pascal_clock_fixture();

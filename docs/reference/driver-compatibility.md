@@ -211,7 +211,9 @@ instead of 1201 MHz on the GTX 690. Application clocks are accepted but do not h
 
 On the GTX 690 with 472.12 the clock domain and rail getters return success with no
 records, and the live rail getter returns Not Supported (-104). The same driver fills them
-on Turing. Druta offers no per-domain, rail or power limit control on these cards.
+on Turing. Druta offers no per-domain offset, rail or power limit control on these cards. It has two
+other clock controls there: the [firmware clock tables](../guide/per-domain-clocks.md#firmware-clock-controls)
+and, when the driver exports `0x6F151055`, [setting a clock directly](../guide/per-domain-clocks.md#set-a-clock-directly).
 
 Both GTX 690 cores share one blower. A fan request takes 0.7 to 1.0 s to read back.
 

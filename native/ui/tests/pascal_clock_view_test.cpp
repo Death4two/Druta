@@ -89,6 +89,36 @@ int main() {
     int width, height;
     io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
 
+    {
+        using Kind = PascalClockKind;
+        PascalClockViewState legacy;
+        PascalClockTable targets;
+        targets.ok = targets.state_targets = true;
+        targets.fields = {{PascalClockDomain::hub, 0, 1080, 648, 2160}, {PascalClockDomain::pwr, 0, 324, 324, 648},
+                          {PascalClockDomain::gpc, 0, 1080, 270, 5570, Kind::minimum},
+                          {PascalClockDomain::gpc, 0, 2785, 270, 5570, Kind::maximum},
+                          {PascalClockDomain::l2, 0, 89, 1, 200, Kind::ratio},
+                          {PascalClockDomain::display, -1, 405, 405, 2160, Kind::minimum},
+                          {PascalClockDomain::display, -1, 1080, 405, 2160, Kind::maximum}};
+        const auto shown = frame(legacy, &targets, 1).text;
+        for (const char* text : {"HUB", "PWR", "GPC min", "GPC max", "Boost limit", "Boost ratio to GPC", "L2", "All states", "DISP max"})
+            check(shown.find(text) != std::string::npos, text);
+        check(shown.find("P0 estimate") == std::string::npos && shown.find("SYS / Video") == std::string::npos,
+              "The legacy table shows no Pascal ratio section");
+        check(pascal_clock_display_value(targets.fields[0], 1080) == 540 && pascal_clock_display_value(targets.fields[1], 324) == 324 &&
+              pascal_clock_raw_value(targets.fields[0], 600) == 1200 && pascal_clock_raw_value(targets.fields[1], 400) == 400,
+              "Doubled and single-rate clocks both read in MHz");
+        legacy.stage(targets.fields[2], 3000);
+        check(!legacy.current(&targets) && frame(legacy, &targets, 1).text.find("A boost minimum is above its maximum.") != std::string::npos,
+              "A minimum above its maximum cannot be reviewed");
+        legacy.stage(targets.fields[3], 3200);
+        legacy.stage(targets.fields[4], 95);
+        check(legacy.current(&targets) && legacy.drafts.size() == 3 && !legacy.has_ratio_edit(), "Three fields of the state stage together");
+        const auto review = frame(legacy, &targets, 1, "Review clock changes").text + frame(legacy, &targets, 1).text;
+        check(review.find("1392.5 to 1600.0 MHz") != std::string::npos && review.find("89% to 95%") != std::string::npos,
+              "The review names both the limit and the ratio");
+    }
+
     PascalClockViewState state;
     PascalClockTable table;
     table.ok = true;
@@ -114,10 +144,10 @@ int main() {
           estimates.text.find("1056.25 mV") != std::string::npos,
           "XBAR and SYS estimates use the given P0 peak and display its NVVDD evidence");
 
-    check(pascal_clock_display_value(0, 3823) == 1911.5 &&
+    check(pascal_clock_display_value(table.fields[1], 3823) == 1911.5 &&
           pascal_clock_raw_value(table.fields[1], 1800.5) == 3601 &&
           pascal_clock_raw_value(table.fields[1], 1800.20) == 3600, "Half-MHz precision");
-    check(pascal_clock_display_value(-1, 98) == 98 &&
+    check(pascal_clock_display_value(table.fields[3], 98) == 98 &&
           pascal_clock_raw_value(table.fields[3], 97.2) == 97 &&
           pascal_clock_raw_value(table.fields[3], 201) == 200 &&
           pascal_clock_raw_value(table.fields[4], 201) == 200, "Whole-percent precision and ratio bounds");

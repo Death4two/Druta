@@ -153,4 +153,34 @@ inline std::vector<uint8_t> legacy_clock_fixture(uint32_t architecture) {
     }
     return rom;
 }
+
+// The same image with a memory frequency map and a boost table, whose values are a GTX 980's:
+// P8, P0, the display limits for every state, and two disabled entries.
+constexpr size_t legacy_boost_at = 0x700, legacy_boost_stride = 6 + 4 * 6;
+inline std::vector<uint8_t> legacy_boost_fixture(uint32_t architecture) {
+    auto rom = legacy_clock_fixture(architecture);
+    const auto put = [&](size_t at, std::initializer_list<unsigned> words) {
+        for (const unsigned word : words) {
+            rom[at++] = static_cast<uint8_t>(word);
+            rom[at++] = static_cast<uint8_t>(word >> 8);
+        }
+    };
+    put(148, {0x34, 0x600});  // a longer BIT P payload that also locates the two tables
+    put(0x600, {0x300, 0, 0x6c0, 0});
+    put(0x630, {legacy_boost_at, 0});
+    put(0x6c0, {0x0611, 0x0004, 0x0200});  // header 6, entry 4, no sub-entries, 2 bands
+    put(0x6c6, {0, 540, 1300, 4000});
+    constexpr size_t at = legacy_boost_at;
+    put(at, {0x0611, 0x0606, 0x0504});
+    const auto entry = [&](unsigned index, unsigned word, unsigned low, unsigned high) {
+        put(at + 6 + index * legacy_boost_stride, {word, low, high, 0x10, 0, 0, 0x10, 0, 0, 0x10, 0, 0, 0x10, 0, 0});
+        return at + 6 + index * legacy_boost_stride + 6;
+    };
+    put(entry(0, 0x00e0, 270, 810), {4 | 92 << 8, 810, 810, 1 | 90 << 8, 810, 810, 2 | 89 << 8, 810, 810});
+    put(entry(1, 0x01b0, 270, 2785), {16 | 92 << 8, 1080, 2785});
+    put(entry(2, 0x01e0, 270, 2785), {4 | 92 << 8, 1080, 2563, 1 | 90 << 8, 1080, 2507, 2 | 89 << 8, 1080, 2479});
+    entry(3, 0x0208, 405, 1080);
+    entry(4, 0x0210, 0, 0);
+    return rom;
+}
 }

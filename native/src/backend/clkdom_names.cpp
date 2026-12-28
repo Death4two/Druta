@@ -40,21 +40,18 @@ constexpr DomainId kPrivDomainId[] = {
     {31, "PCIe link gen", kGradeLikely, kKindPcieGen},
 };
 
-struct ScaledName {  // KEPLER_NAMES / MAXWELL_NAMES: (name, scale), always LIKELY
+struct ScaledName {  // (name, scale), always LIKELY
     std::uint32_t domain;
     const char* name;
     std::uint32_t scale;
 };
 
-// GK104/GK110 ROM and live-state correlations (experiments/kepler-gtx770-clock-crosscheck.md at e0531d7).
-constexpr ScaledName kKeplerNames[] = {
-    {6, "DISP", 1}, {16, "XBAR2CLK", 2}, {17, "SYS2CLK", 2}, {18, "HUB", 1},
-    {20, "PWR", 1}, {21, "MSD", 1},      {25, "L2C2CLK", 2},
-};
-
-// GM107's distinct P0 ROM values (experiments/maxwell-gtx745-clock-domains.md at e0531d7).
-constexpr ScaledName kMaxwellNames[] = {
-    {6, "DISP", 1}, {16, "XBAR2CLK", 2}, {17, "SYS2CLK", 2}, {18, "HUB", 1}, {20, "PWR", 1},
+// GK104, GK110 and GM107 ROM and live-state correlations (experiments/ at e0531d7), completed from 391.35:
+// nvapi64.dll (0x180100390) gives every clock-domain bit its private slot, and nvlddmkm.sys enables the same
+// clocks on every Kepler and Maxwell chip. Slot 18 is HUB2, twice the HUB frequency. 8 and 9 are pixel clocks.
+constexpr ScaledName kLegacyNames[] = {
+    {5, "HOSTCLK", 1},  {6, "DISP", 1}, {8, "PCLK0", 1},     {9, "PCLK1", 1}, {16, "XBAR2CLK", 2}, {17, "SYS2CLK", 2},
+    {18, "HUB2CLK", 2}, {20, "PWR", 1}, {21, "MSD", 1},      {22, "UTILS", 1}, {25, "L2C2CLK", 2},
 };
 
 struct GradedName {  // the (name, grade) tables
@@ -216,11 +213,7 @@ void classify_domain_names(std::vector<PrivDomainRow>& rows, std::optional<std::
         } else if (mem_dom == dom) {
             r.name = "MEM";
             r.grade = kGradeConfirmed;
-        } else if (!unknown && arch == 2 && (scaled = lookup(kKeplerNames, dom))) {
-            r.name = scaled->name;
-            r.scale = scaled->scale;
-            r.grade = kGradeLikely;
-        } else if (!unknown && arch == 3 && (scaled = lookup(kMaxwellNames, dom))) {
+        } else if (!unknown && (arch == 2 || arch == 3) && (scaled = lookup(kLegacyNames, dom))) {
             r.name = scaled->name;
             r.scale = scaled->scale;
             r.grade = kGradeLikely;

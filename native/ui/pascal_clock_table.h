@@ -10,8 +10,21 @@ namespace druta::ui {
 
 enum class PascalClockDomain {
     gpc, xbar, sys, tfaw, trc, trfc, tras, trp, tcl, twl, trcd_rd, trcd_wr, rpre, wpre, cdlr,
-    twr, w2r_bus, r2w_bus, pdex, pden2pdex, aond, tccdl, tccds, trefi, trrd, wrcrc
+    twr, w2r_bus, r2w_bus, pdex, pden2pdex, aond, tccdl, tccds, trefi, trrd, wrcrc,
+    l2, memory, hub, video, pwr, display
 };
+
+// state: a performance-state value, or Pascal's shared ratio at pstate -1.
+// The others come from the Kepler and Maxwell boost table; there pstate -1 means every state.
+enum class PascalClockKind { state, minimum, maximum, ratio };
+inline bool pascal_clock_percent(int pstate, PascalClockKind kind) {
+    return kind == PascalClockKind::ratio || (kind == PascalClockKind::state && pstate == -1);
+}
+// GPC, XBAR, L2, SYS and HUB are stored as twice their frequency.
+inline bool pascal_clock_doubled(PascalClockDomain domain) {
+    return domain != PascalClockDomain::memory && domain != PascalClockDomain::video &&
+           domain != PascalClockDomain::pwr && domain != PascalClockDomain::display;
+}
 
 struct PascalTimingField {
     PascalClockDomain domain;
@@ -51,10 +64,11 @@ inline PascalTimingSample with_tfaw(PascalTimingSample sample, int cycles) {
 }
 
 // pstate -1 denotes the shared master-program ratio in percent.
-// State fields use doubled MHz: HAL 2 maxima or v0x40 independent targets.
+// State fields: HAL 2 maxima or v0x40 independent targets, in MHz or doubled MHz.
 struct PascalClockField {
     PascalClockDomain domain;
     int pstate, current, minimum, maximum;
+    PascalClockKind kind = PascalClockKind::state;
 };
 
 struct PascalClockTable {
@@ -74,7 +88,15 @@ struct PascalClockEdit {
     PascalClockDomain domain;
     int pstate, expected, value;
     std::optional<PascalTimingSample> timing_sample = {};
+    PascalClockKind kind = PascalClockKind::state;
 };
+template<class A, class B>
+bool same_pascal_clock(const A& a, const B& b) {
+    return a.domain == b.domain && a.pstate == b.pstate && a.kind == b.kind;
+}
+// Why the edited fields cannot be written together, or null.
+const char* pascal_clock_conflict(const std::vector<PascalClockField>& fields,
+                                  const std::vector<PascalClockEdit>& edits);
 
 struct PascalClockPlan {
     bool ok = false;

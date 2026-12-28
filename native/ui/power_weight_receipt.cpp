@@ -98,23 +98,23 @@ PowerWeightReceipt captured_receipt(const PowerWeightCapture& c) {
  r.image=c.image;r.before=*c.registry;
  return r;
 }
-// Up to 16 performance states for each of three clock domains, two shared
-// ratios, and the timing fields recognized in this build.
-size_t maximum_clock_edits() { return 16*3 + 2 + pascal_timing_fields().size(); }
+// Up to 16 performance states for each of nine clocks, their boost minimum, maximum and
+// ratio in each state and for all states, and the timing fields recognized in this build.
+size_t maximum_clock_edits() { return 16*9 + 17*9*3 + pascal_timing_fields().size(); }
+constexpr std::pair<PascalClockDomain,const char*> clock_domain_names[]{
+ {PascalClockDomain::gpc,"gpc"},{PascalClockDomain::xbar,"xbar"},{PascalClockDomain::sys,"sys"},
+ {PascalClockDomain::l2,"l2"},{PascalClockDomain::memory,"memory"},{PascalClockDomain::hub,"hub"},
+ {PascalClockDomain::video,"video"},{PascalClockDomain::pwr,"pwr"},{PascalClockDomain::display,"display"}};
+constexpr std::pair<PascalClockKind,const char*> clock_kind_names[]{
+ {PascalClockKind::minimum,"minimum"},{PascalClockKind::maximum,"maximum"},{PascalClockKind::ratio,"ratio"}};
 const char* domain_name(PascalClockDomain domain) {
  if(const auto* timing=pascal_timing_field(domain))return timing->key;
- switch(domain) {
-  case PascalClockDomain::gpc:return "gpc";
-  case PascalClockDomain::xbar:return "xbar";
-  case PascalClockDomain::sys:return "sys";
-  default:throw std::runtime_error("Unknown Pascal clock domain");
- }
+ for(const auto& [value,name]:clock_domain_names)if(value==domain)return name;
+ throw std::runtime_error("Unknown Pascal clock domain");
 }
 PascalClockDomain domain_value(const Json& value) {
  const auto name=string(value,24);
- if(name=="gpc")return PascalClockDomain::gpc;
- if(name=="xbar")return PascalClockDomain::xbar;
- if(name=="sys")return PascalClockDomain::sys;
+ for(const auto& [domain,key]:clock_domain_names)if(name==key)return domain;
  for(const auto& field:pascal_timing_fields())if(name==field.key&&field.writable)return field.domain;
  throw std::runtime_error("Unknown or read-only Pascal clock or timing field");
 }
@@ -135,7 +135,7 @@ void merge_timing_baseline(std::optional<PascalTimingSample>& baseline,const Pas
 }
 
 bool same_clock_field(const PascalClockEdit& a,const PascalClockEdit& b) {
- return a.domain==b.domain&&a.pstate==b.pstate;
+ return same_pascal_clock(a,b);
 }
 bool same_clock_edits(const std::vector<PascalClockEdit>& a,const std::vector<PascalClockEdit>& b) {
  return std::equal(a.begin(),a.end(),b.begin(),b.end(),[](const auto& lhs,const auto& rhs) {
@@ -163,6 +163,7 @@ Json encode_clock_edits(const std::vector<PascalClockEdit>& edits) {
  Json out=Json::array();
  for(const auto& q:edits) {
   Json entry={{"domain",domain_name(q.domain)},{"pstate",q.pstate},{"before_raw",q.expected},{"after_raw",q.value}};
+  for(const auto& [kind,name]:clock_kind_names)if(kind==q.kind)entry["field"]=name;
   if(q.timing_sample) {
    const auto& sample=*q.timing_sample;
    Json p0={{"memory_mhz",sample.memory_mhz}};
@@ -179,6 +180,7 @@ std::vector<PascalClockEdit> decode_clock_edits(const Json& rows) {
  for(const auto& q:rows) {
   const auto domain=domain_value(q.at("domain"));
   std::optional<PascalTimingSample> timing;
+  auto kind=PascalClockKind::state;
   if(const auto* field=pascal_timing_field(domain)) {
    keys(q,{"domain","pstate","after_raw","before_raw","p0"});
    const auto& p0=q.at("p0");
@@ -194,11 +196,16 @@ std::vector<PascalClockEdit> decode_clock_edits(const Json& rows) {
    require(matched==p0.size()&&(sample.present&0x0a)==0x0a&&(sample.present&(1u<<field->word)),
            "P0 fingerprint contains unexpected or missing controller words");
    timing=sample;
+  } else if(q.contains("field")) {
+   keys(q,{"domain","pstate","after_raw","before_raw","field"});
+   const auto name=string(q.at("field"),16);
+   for(const auto& [value,key]:clock_kind_names)if(name==key)kind=value;
+   require(kind!=PascalClockKind::state,"Unknown clock table field");
   } else keys(q,{"domain","pstate","after_raw","before_raw"});
   const int pstate=q["pstate"].is_number_integer()&&q["pstate"]==-1?-1:static_cast<int>(number(q["pstate"],15));
   const uint32_t bound=timing?INT32_MAX:16383;
   out.push_back({domain,pstate,static_cast<int>(number(q["before_raw"],bound)),
-                 static_cast<int>(number(q["after_raw"],bound)),timing});
+                 static_cast<int>(number(q["after_raw"],bound)),timing,kind});
  }
  return out;
 }
@@ -446,7 +453,7 @@ PowerWeightReceipt revise_pascal_clock_receipt(const PowerWeightCapture& c,const
    rebased.timing_sample=timing_baseline;
   } else {
    const auto field=std::find_if(original.fields.begin(),original.fields.end(),[&](const auto& row) {
-    return row.domain==edit.domain&&row.pstate==edit.pstate;
+    return same_pascal_clock(row,edit);
    });
    require(field!=original.fields.end(),"Selected clock field is missing from the original image");
    rebased.expected=field->current;

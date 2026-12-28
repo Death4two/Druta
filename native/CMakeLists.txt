@@ -152,6 +152,7 @@ add_library(drutacore_impl STATIC
   src/backend/clkdom.cpp
   src/backend/clkdom_names.cpp
   src/backend/clkdom_ratio.cpp
+  src/backend/direct_clocks.cpp
   src/backend/clocks.cpp
   src/backend/current_limits.cpp
   src/backend/client_power.cpp

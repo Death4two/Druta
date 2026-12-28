@@ -1005,6 +1005,95 @@ TEST(session_reset_all_returns_a_changed_xbar_ratio) {
     CHECK_EQ(ratios.relations[1].ratio, 0xE660u);
 }
 
+// A Kepler or Maxwell card whose private clocks take the direct setter.
+struct SetClocks {
+    explicit SetClocks(Card& card) {
+        card.nvapi_struct<druta::backend::AllClocksPriv>(id::AllClocksPriv, [this](druta::backend::AllClocksPriv& pc) {
+            for (const auto& [slot, value] : khz) pc.w[2 * slot] = value;
+            return read_status;
+        });
+        card.nvapi[id::ClocksSet] = bind<int(void*, int, void*)>([this](void*, int when, void* data) {
+            const auto& pc = *static_cast<druta::backend::AllClocksPriv*>(data);
+            CHECK(when == 0 && pc.version == druta::backend::nvapi_ver<druta::backend::AllClocksPriv>(2));
+            std::vector<std::pair<u32, u32>> sent;
+            for (u32 slot = 0; slot < 32; ++slot) {
+                if (pc.w[2 * slot + 1] & 4) sent.emplace_back(slot, pc.w[2 * slot]);
+                else CHECK(pc.w[2 * slot] == 0 && pc.w[2 * slot + 1] == 0);
+            }
+            sets.push_back(sent);
+            if (status) return status;
+            if (!ignored) for (const auto& [slot, value] : sent) khz[slot] = value / step * step;
+            return 0;
+        });
+    }
+    std::map<u32, u32> khz{{5, 277000}, {15, 2260000}, {16, 2373000}, {18, 1080000}, {22, 108000}};
+    std::vector<std::vector<std::pair<u32, u32>>> sets;
+    int status = 0, read_status = 0;
+    u32 step = 1;
+    bool ignored = false;
+};
+
+TEST(session_kepler_and_maxwell_set_one_clock_and_give_it_back) {
+    for (const u32 architecture : {2u, 3u}) {
+        Tuned bench(architecture);
+        SetClocks clocks(bench.card);
+        dc_gpu* gpu = bench.card.open();
+        dc_direct_clock rows[DC_DIRECT_CLOCKS_MAX]{};
+        size_t count = 0;
+        dc_outcome out{};
+        const auto read = [&] { return dc_gpu_direct_clocks(gpu, rows, DC_DIRECT_CLOCKS_MAX, &count, &out); };
+        const auto set = [&](u32 slot, u32 khz) {
+            CHECK(dc_gpu_direct_clock_set(gpu, slot, khz, &out) == DC_OK);
+            return out.ok != 0;
+        };
+        // Only clocks that report a value; never core, memory or the read-only UTILS.
+        CHECK(read() == DC_OK && count == 3);
+        CHECK(rows[0].slot == 5 && rows[1].slot == 18 && rows[1].scale == 2 && rows[2].slot == 16 && !rows[0].requested);
+        CHECK(!set(22, 100000) && !set(15, 2000000) && !set(20, 324000) && clocks.sets.empty());
+        CHECK(set(5, 0) && set(5, 277000) && clocks.sets.empty());  // nothing to release, nothing to change
+        CHECK(set(5, 324000));
+        CHECK((clocks.sets == std::vector<std::vector<std::pair<u32, u32>>>{{{5, 324000}}}));
+        CHECK(read() == DC_OK && rows[0].requested && rows[0].khz == 324000 && rows[0].original == 277000);
+        CHECK(set(5, 0) && clocks.khz[5] == 277000 && read() == DC_OK && !rows[0].requested);
+
+        // A divider step lands beside the request; a request the driver ignores is a failure.
+        clocks.step = 27000;
+        CHECK(set(18, 1200000) && clocks.khz[18] == 1188000 && std::string(out.message).find("requested") != std::string::npos);
+        clocks.step = 1;
+        clocks.ignored = true;
+        CHECK(!set(16, 2500000));
+        clocks.ignored = false;
+        clocks.status = -5;
+        CHECK(!set(16, 2500000) && std::string(out.message).find("-5") != std::string::npos);
+        clocks.status = 0;
+
+        // Reset all returns what is still requested, and leaves a clock the driver has moved since.
+        CHECK(set(5, 300000));
+        clocks.khz[5] = 200000;
+        const auto writes = clocks.sets.size();
+        const Steps steps = bench.reset();
+        CHECK(steps.at("directly set clocks").ok && clocks.khz[18] == 1080000 && clocks.khz[5] == 200000);
+        CHECK_EQ(clocks.sets.size(), writes + 1);
+
+        clocks.read_status = -1;
+        CHECK(read() == DC_E_UNAVAILABLE && !set(5, 300000) && clocks.sets.size() == writes + 1);
+    }
+}
+
+TEST(session_direct_clocks_stay_off_other_generations_and_drivers_without_the_setter) {
+    for (const u32 architecture : {4u, 6u, 10u, 3u}) {
+        Tuned bench(architecture);
+        SetClocks clocks(bench.card);
+        if (architecture == 3) bench.card.nvapi.erase(id::ClocksSet);
+        dc_gpu* gpu = bench.card.open();
+        dc_direct_clock rows[DC_DIRECT_CLOCKS_MAX]{};
+        size_t count = 0;
+        dc_outcome out{};
+        CHECK(dc_gpu_direct_clocks(gpu, rows, DC_DIRECT_CLOCKS_MAX, &count, &out) == DC_E_UNAVAILABLE && out.message[0]);
+        CHECK(dc_gpu_direct_clock_set(gpu, 5, 300000, &out) == DC_OK && !out.ok && clocks.sets.empty());
+    }
+}
+
 TEST(session_reset_all_needs_room_and_a_known_power_default) {
     Tuned bench;
     bench.clocks.offsets[0].offset = 60;

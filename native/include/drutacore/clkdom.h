@@ -38,6 +38,24 @@ typedef struct dc_xbar_ratio {
 DC_API dc_status DC_CALL dc_gpu_xbar_ratio_get(dc_gpu* gpu, dc_xbar_ratio* out, dc_outcome* why);
 DC_API dc_status DC_CALL dc_gpu_xbar_ratio_set(dc_gpu* gpu, uint32_t relation, uint32_t ratio, dc_outcome* out);
 
+/* Kepler and Maxwell: one clock set to a frequency. All kHz are at `scale` (2: twice the frequency).
+ * original is the value before this session's request; requested is 1 while that request is still
+ * what the driver has programmed. A performance-state or boost change ends it.
+ * dc_gpu_direct_clocks: DC_E_UNAVAILABLE leaves the reason in why. */
+#define DC_DIRECT_CLOCKS_MAX 8
+typedef struct dc_direct_clock {
+    uint32_t slot;
+    uint32_t scale;
+    uint32_t khz;
+    uint32_t original;
+    int32_t requested;
+    char name[12];
+} dc_direct_clock;
+DC_API dc_status DC_CALL dc_gpu_direct_clocks(dc_gpu* gpu, dc_direct_clock* out, size_t capacity, size_t* count,
+                                              dc_outcome* why);
+/* khz 0 returns the clock to its original value. */
+DC_API dc_status DC_CALL dc_gpu_direct_clock_set(dc_gpu* gpu, uint32_t slot, uint32_t khz, dc_outcome* out);
+
 /* One row of read_clock_domains. has_* == 0 is Python's None. */
 typedef struct dc_clock_domain_row {
     uint32_t domain;

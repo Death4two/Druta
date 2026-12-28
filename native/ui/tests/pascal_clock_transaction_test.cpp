@@ -230,6 +230,19 @@ void tests() {
         "Legacy restore must recover the original image and registry");
  }
  {
+  Bench b;
+  b.current.target.architecture = b.current.identity.architecture = 3;
+  b.current.image = test::legacy_boost_fixture(3);
+  const std::vector<PascalClockEdit> edits{{PascalClockDomain::pwr,0,324,400},
+   {PascalClockDomain::l2,0,89,100,{},PascalClockKind::ratio},{PascalClockDomain::l2,0,2479,2600,{},PascalClockKind::maximum}};
+  const auto receipt=make_pascal_clock_receipt(b.current,edits);
+  const auto copy=decode_weight_receipt(encode_weight_receipt(receipt));
+  check(copy.clocks.size()==3&&copy.clocks[0].kind==PascalClockKind::state&&copy.clocks[1].kind==PascalClockKind::ratio&&
+        copy.clocks[2].kind==PascalClockKind::maximum&&
+        derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
+        "Boost table edits did not survive the receipt");
+ }
+ {
   Bench b;const auto r=b.make();
   const auto copy=decode_weight_receipt(encode_weight_receipt(r));
   check(copy.is_pascal_clocks()&&copy.clocks.size()==4&&copy.info.empty(),"clock receipt roundtrip failed");

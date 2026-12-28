@@ -2,12 +2,13 @@
 
 Besides core and memory, a GPU has clocks for the crossbar (XBAR), system (SYS),
 video and the host interface (HOST), which takes in the work the CPU sends. Druta offers
-three ways to change them. Which one you see depends on the card.
+four ways to change them. Which one you see depends on the card.
 
 | Method | Cards | Restart | Lasts |
 | --- | --- | --- | --- |
 | [Live offsets](#live-offsets) | Where the driver has a per-domain control table | No | Until the driver restarts |
 | [XBAR ratio](#xbar-ratio) | RTX 50, where the driver lists the ratio | No | Until the driver restarts |
+| [Setting a clock directly](#set-a-clock-directly) | Kepler and Maxwell, where the driver has the call | No | Until the driver changes that clock |
 | [Firmware clock controls](#firmware-clock-controls) | Pascal; Kepler and Maxwell with a supported performance table | GPU only | Until the driver restarts |
 
 ## Live offsets
@@ -65,6 +66,17 @@ request; whether XBAR follows is for you to see on the XBAR tile.
   shown on the Monitor page. If another program left a request there, the row appears so that
   you can reset it.
 
+## Set a clock directly
+
+On Kepler and Maxwell, the rows **HOST, HUB, PWR, DISP, L2, XBAR, SYS and VIDEO clock (set MHz)**
+ask the driver for a frequency at once, without a restart. A row appears when the card reports
+that clock. They need **XOC**.
+
+**This is untested: no Kepler or Maxwell card has run it with Druta yet.** The request ends when
+the driver sets the clock itself, for example when the performance state or the boost clock
+changes, so XBAR, SYS and L2 may go back at once. **Initial** and **Reset all** give the clock back
+what it had. Profiles do not save it. A bad value can blank the screen; restart the PC to clear it.
+
 ## Firmware clock controls
 
 These change the clock tables of the running firmware image through a driver
@@ -78,8 +90,23 @@ Video, up to 200 % of the original. Two further sliders set XBAR and SYS as 1 to
 200 % of the core clock in all states. **Est. target** shows what a ratio gives at
 the highest curve point under the present voltage limit.
 
-**Kepler and Maxwell** have one MHz target per performance state for GPC, XBAR
-and SYS, within the range already programmed for that clock.
+**Kepler and Maxwell** have, for each performance state:
+
+- a **nominal target** for each clock in the BIOS: GPC, XBAR, L2, SYS, HUB, VIDEO, PWR, DISP
+  and memory;
+- a **boost limit**, minimum and maximum, for GPC, XBAR, L2 and SYS;
+- a **boost ratio** for XBAR, L2 and SYS, as a share of the core clock.
+
+On GTX 900 cards the display clock also has limits that count in all states. A clock that your
+BIOS does not list has no slider: the GTX 750 Ti, for example, has no L2 limit or ratio.
+
+The range goes from the lowest value your BIOS uses for that clock to 200 % of the highest, and
+for memory to the end of the frequency band that the BIOS has settings for. While the card boosts,
+the limits and ratios should decide the clocks; the nominal targets should matter when it does not.
+Nobody has measured this on these cards with Druta yet.
+
+HOST and UTILS are not in these BIOS tables. HOST can be [set directly](#set-a-clock-directly).
+UTILS can only be read.
 
 To change them:
 

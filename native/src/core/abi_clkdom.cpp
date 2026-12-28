@@ -5,6 +5,7 @@
 // The C ABI of the private clock-domain rows (drutacore/clkdom.h).
 #include "drutacore/clkdom.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "backend/clkdom_names.h"
@@ -94,6 +95,33 @@ DC_API dc_status DC_CALL dc_gpu_xbar_ratio_set(dc_gpu* handle, uint32_t relation
     try {
         druta::LockGuard guard(handle->gpu.lock());
         druta::abi::put_outcome(handle->clkdom.set_xbar_ratio(relation, ratio), out);
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
+DC_API dc_status DC_CALL dc_gpu_direct_clocks(dc_gpu* handle, dc_direct_clock* out, size_t capacity, size_t* count,
+                                              dc_outcome* why) {
+    if (!handle || !out || !count || !why) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        const auto [rows, error] = handle->direct_clocks.read();
+        druta::abi::put_outcome({error.empty(), error}, why);
+        *count = rows.size();
+        if (!error.empty()) return DC_E_UNAVAILABLE;
+        if (rows.size() > capacity) return DC_E_BUFFER;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            out[i] = {rows[i].slot, rows[i].scale, rows[i].khz, rows[i].original, rows[i].requested ? 1 : 0, {}};
+            std::snprintf(out[i].name, sizeof out[i].name, "%s", rows[i].name);
+        }
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
+DC_API dc_status DC_CALL dc_gpu_direct_clock_set(dc_gpu* handle, uint32_t slot, uint32_t khz, dc_outcome* out) {
+    if (!handle || !out) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        druta::abi::put_outcome(khz ? handle->direct_clocks.set(slot, khz) : handle->direct_clocks.release(slot), out);
         return DC_OK;
     } catch (...) { return DC_E_FAILED; }
 }

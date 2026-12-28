@@ -257,8 +257,82 @@ void add_states(Decoded& out, const Directory& dir, const Programs& tables,
     }
 }
 
+// The BIOS clock index shared by the Kepler and Maxwell performance and boost tables.
+constexpr std::array<PascalClockDomain, 9> legacy_clocks{
+    PascalClockDomain::gpc, PascalClockDomain::xbar, PascalClockDomain::l2, PascalClockDomain::memory,
+    PascalClockDomain::sys, PascalClockDomain::hub, PascalClockDomain::video, PascalClockDomain::pwr,
+    PascalClockDomain::display};
+
+// Boost limits, and the share of the graphics clock that XBAR, L2 and SYS run at while boosting.
+// Entry: clock index in bits 0-4 (16 disables it), state in bits 5-9 (16 means every state), minimum,
+// maximum. Each dependent clock follows as index, percent, minimum, maximum.
+std::vector<LocatedField> legacy_boost(const Directory& dir, Span perf, const std::set<int>& states) {
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 0x30, true);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 6}, true);
+    const unsigned header = b[at + 1], entry = b[at + 2], sub = b[at + 3], subs = b[at + 4], count = b[at + 5];
+    require(b[at] == 0x11 && header >= 6 && entry >= 6 && (!subs || sub >= 6) && count <= 32 && subs <= 32,
+            "Unrecognized boost table layout");
+    const unsigned stride = entry + sub * subs;
+    const Span extent{at, header + count * stride};
+    dir.own(extent, true);
+    require(!extent.overlaps(perf), "Boost and performance tables overlap");
+    const auto add = [&](unsigned clock, int pstate, PascalClockKind kind, int value, size_t offset) {
+        LocatedField located{{legacy_clocks[clock], pstate, value, value, value, kind}, offset};
+        require(std::none_of(out.begin(), out.end(), [&](const auto& old) {
+            return same_pascal_clock(old.field, located.field);
+        }), "Duplicate boost table entry");
+        out.push_back(located);
+    };
+    const auto limits = [&](unsigned clock, int pstate, size_t offset) {
+        const unsigned low = le16(b, offset), high = le16(b, offset + 2);
+        if (!high || low > high || high > frequency_mask) return;
+        add(clock, pstate, PascalClockKind::minimum, int(low), offset);
+        add(clock, pstate, PascalClockKind::maximum, int(high), offset + 2);
+    };
+    for (unsigned i = 0; i < count; ++i) {
+        const size_t start = at + header + i * stride;
+        const unsigned word = le16(b, start), clock = word & 31, level = (word >> 5) & 31;
+        if (clock >= legacy_clocks.size() || level > 16) continue;
+        const int pstate = level == 16 ? -1 : 15 - int(level);
+        if (pstate >= 0 && !states.count(pstate)) continue;
+        limits(clock, pstate, start + 2);
+        for (unsigned j = 0; j < subs; ++j) {
+            const size_t dependent = start + entry + j * sub;
+            const unsigned target = b[dependent], percent = b[dependent + 1];
+            if (target >= legacy_clocks.size() || target == clock) continue;
+            limits(target, pstate, dependent + 2);
+            if (percent >= minimum_ratio && percent <= maximum_ratio)
+                add(target, pstate, PascalClockKind::ratio, int(percent), dependent + 1);
+        }
+    }
+    return out;
+}
+
+// The top of the memory frequency band this BIOS has settings for, or nothing.
+std::optional<int> legacy_memory_top(const Directory& dir, int highest) {
+    const auto pointer = dir.pointer('P', 4, true);
+    if (!pointer) return {};
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 6}, true);
+    const unsigned header = b[at + 1], entry = b[at + 2], sub = b[at + 3], subs = b[at + 4], count = b[at + 5];
+    if (b[at] != 0x11 || header < 6 || entry < 4 || !count) return {};
+    const unsigned stride = entry + sub * subs;
+    dir.own({at, header + count * stride}, true);
+    std::optional<int> top;
+    for (unsigned i = 0; i < count; ++i) {
+        const int low = int(le16(b, at + header + i * stride)), high = int(le16(b, at + header + i * stride + 2));
+        if (low <= highest && highest <= high && high <= int(frequency_mask)) top = std::max(top.value_or(0), high);
+    }
+    return top;
+}
+
 // Nine-clock PERF 4.x layout from Druta's decode_kepler_clocks.py
-// (GK104 and GM107 captures). Clock records 0, 1 and 4 use doubled MHz.
+// (GK104 and GM107 captures). Both flag bits above each frequency stay as they are.
 void add_legacy_targets(Decoded& out, const Directory& dir, const PascalClockTable* original) {
     const auto perf = dir.pointer('P', 0, true);
     require(perf.has_value(), "Missing performance table pointer");
@@ -266,49 +340,72 @@ void add_legacy_targets(Decoded& out, const Directory& dir, const PascalClockTab
     const size_t at = *perf;
     dir.own({at, 6}, true);
     const unsigned header = b[at + 1], row = b[at + 2], entry = b[at + 3], domains = b[at + 4], count = b[at + 5];
-    require(b[at] == 0x40 && header >= 6 && row >= 1 && entry == 4 && domains == 9 && count && count <= 16,
+    require(b[at] == 0x40 && header >= 6 && row >= 1 && entry == 4 && domains == legacy_clocks.size() && count && count <= 16,
             "Unrecognized legacy performance clock layout");
     const unsigned stride = row + domains * entry;
-    dir.own({at, header + count * stride}, true);
-    const std::array<std::pair<PascalClockDomain, unsigned>, 3> columns{{
-        {PascalClockDomain::gpc, 0}, {PascalClockDomain::xbar, 1}, {PascalClockDomain::sys, 4}
-    }};
+    const Span extent{at, header + count * stride};
+    dir.own(extent, true);
     std::set<int> states;
     for (unsigned i = 0; i < count; ++i) {
         const size_t start = at + header + i * stride;
         const int level = b[start];
         if (level == 0xff) continue;
         require(level <= 15 && states.insert(15 - level).second, "Unexpected or duplicate legacy performance level");
-        for (const auto& [domain, column] : columns) {
+        for (unsigned column = 0; column < legacy_clocks.size(); ++column) {
             const size_t offset = start + row + column * entry;
             const int raw = int(le16(b, offset) & frequency_mask);
             if (raw && raw != frequency_mask)
-                out.located.push_back({{domain, 15 - level, raw, raw, raw}, offset});
+                out.located.push_back({{legacy_clocks[column], 15 - level, raw, raw, raw}, offset});
         }
     }
+    // The boost table is separate: without one the state targets stay editable.
+    try {
+        const auto boost = legacy_boost(dir, extent, states);
+        out.located.insert(out.located.end(), boost.begin(), boost.end());
+    } catch (const std::exception&) {}
     out.table.state_targets = true;
-    if (original)
+    if (original) {
         require(original->ok && original->state_targets && original->device_id == out.table.device_id,
                 "Original clock ranges belong to a different layout or device");
-    // This table contains targets, not operating limits. Offer the range of
-    // targets the adapter already programs for each domain across its states.
-    for (auto& l : out.located) {
-        auto& f = l.field;
-        if (original) {
+        for (auto& located : out.located) {
+            auto& f = located.field;
             const auto prior = std::find_if(original->fields.begin(), original->fields.end(), [&](const auto& old) {
-                return old.domain == f.domain && old.pstate == f.pstate;
+                return same_pascal_clock(old, f);
             });
             require(prior != original->fields.end() && prior->minimum <= f.current && f.current <= prior->maximum,
                     "Running clock differs from the original target range");
             f.minimum = prior->minimum;
             f.maximum = prior->maximum;
-        } else {
-            for (const auto& peer : out.located) if (peer.field.domain == f.domain) {
-                f.minimum = std::min(f.minimum, peer.field.current);
-                f.maximum = std::max(f.maximum, peer.field.current);
-            }
+        }
+        return;
+    }
+    // Nothing here states an operating limit. As on Pascal, offer up to 200 percent of the highest
+    // value this BIOS uses for the clock, from the lowest one. Memory stops where its band ends.
+    const auto limit_kind = [](PascalClockKind kind) {
+        return kind == PascalClockKind::minimum || kind == PascalClockKind::maximum;
+    };
+    auto fields = out.located;
+    for (auto& located : fields) {
+        auto& f = located.field;
+        if (f.kind == PascalClockKind::ratio) {
+            f.minimum = minimum_ratio;
+            f.maximum = maximum_ratio;
+            continue;
+        }
+        int highest = f.current;
+        for (const auto& [peer, unused] : out.located) {
+            if (peer.domain != f.domain || (peer.kind != f.kind && !(limit_kind(peer.kind) && limit_kind(f.kind)))) continue;
+            f.minimum = std::min(f.minimum, peer.current);
+            highest = std::max(highest, peer.current);
+        }
+        f.maximum = std::min(int(frequency_mask), highest * 2);
+        if (f.domain == PascalClockDomain::memory) {
+            f.maximum = highest;
+            try { f.maximum = legacy_memory_top(dir, highest).value_or(highest); }
+            catch (const std::exception&) {}
         }
     }
+    out.located = std::move(fields);
 }
 
 Decoded decode(const Bytes& b, uint32_t architecture, const PascalClockTable* original) {
@@ -429,7 +526,7 @@ bool timing_matches_row(const Bytes& image,Span row,const PascalTimingField& fie
 
 const PascalClockField* find_field(const PascalClockTable& table, PascalClockDomain domain, int pstate) {
     const auto found = std::find_if(table.fields.begin(), table.fields.end(), [&](const PascalClockField& field) {
-        return field.domain == domain && field.pstate == pstate;
+        return field.domain == domain && field.pstate == pstate && field.kind == PascalClockKind::state;
     });
     return found == table.fields.end() ? nullptr : &*found;
 }
@@ -438,7 +535,7 @@ std::optional<int> preview_value(const PascalClockField* field, const std::vecto
     if (!field) return {};
     std::optional<int> staged;
     for (const auto& edit : edits) {
-        if (edit.domain != field->domain || edit.pstate != field->pstate) continue;
+        if (!same_pascal_clock(edit, *field)) continue;
         if (staged || edit.expected != field->current || field->current < field->minimum ||
             field->current > field->maximum || edit.value < field->minimum || edit.value > field->maximum)
             return {};
@@ -451,6 +548,21 @@ std::optional<double> positive_frequency(double mhz) {
     if (!std::isfinite(mhz) || mhz <= 0) return {};
     return mhz;
 }
+}
+
+const char* pascal_clock_conflict(const std::vector<PascalClockField>& fields, const std::vector<PascalClockEdit>& edits) {
+    const auto value = [&](const PascalClockField& field) {
+        const auto edit = std::find_if(edits.begin(), edits.end(), [&](const auto& e) { return same_pascal_clock(e, field); });
+        return edit == edits.end() ? field.current : edit->value;
+    };
+    for (const auto& low : fields) {
+        if (low.kind != PascalClockKind::minimum) continue;
+        for (const auto& high : fields)
+            if (high.kind == PascalClockKind::maximum && high.domain == low.domain && high.pstate == low.pstate &&
+                value(low) > value(high))
+                return "A boost minimum is above its maximum.";
+    }
+    return nullptr;
 }
 
 bool clock_override_architecture(uint32_t architecture) {
@@ -559,7 +671,7 @@ PascalClockPreview pascal_clock_preview(const PascalClockTable& table,
     const auto* state = find_field(table, domain, pstate);
     const auto raw = preview_value(state, edits);
     if (table.state_targets) {
-        if (raw) out.nominal_mhz = positive_frequency(*raw / 2.0);
+        if (raw) out.nominal_mhz = positive_frequency(pascal_clock_doubled(domain) ? *raw / 2.0 : *raw);
         return out;
     }
 
@@ -578,6 +690,8 @@ PascalClockPlan plan_pascal_clocks(const Bytes& image, const std::vector<PascalC
     try {
         const auto decoded = decode(image, architecture, original);
         require(!edits.empty(), "Select at least one clock field");
+        const char* conflict = pascal_clock_conflict(decoded.table.fields, edits);
+        require(!conflict, conflict);
         std::set<size_t> seen;
         std::set<PascalClockDomain> timing_edits;
         std::optional<Span> selected_row;
@@ -610,7 +724,7 @@ PascalClockPlan plan_pascal_clocks(const Bytes& image, const std::vector<PascalC
             }
             require(!edit.timing_sample, "Unexpected timing fingerprint on a clock edit");
             const auto it = std::find_if(decoded.located.begin(), decoded.located.end(), [&](const LocatedField& l) {
-                return l.field.domain == edit.domain && l.field.pstate == edit.pstate;
+                return same_pascal_clock(l.field, edit);
             });
             require(it != decoded.located.end(), "Requested clock field is unavailable on this image");
             require(seen.insert(it->offset).second, "Clock edit selected the same field twice");
@@ -618,9 +732,10 @@ PascalClockPlan plan_pascal_clocks(const Bytes& image, const std::vector<PascalC
             require(edit.expected == f.current, "Captured clock field changed since inspection");
             require(f.current >= f.minimum && f.current <= f.maximum, "Captured clock exceeds the qualified range");
             require(edit.value >= f.minimum && edit.value <= f.maximum, "Clock setting exceeds the qualified range");
-            if (f.pstate == -1) {
+            if (pascal_clock_percent(f.pstate, f.kind)) {
                 patched[it->offset] = static_cast<uint8_t>(edit.value);
             } else if (decoded.table.state_targets) {
+                // A boost limit is a whole word, but none that reaches here uses the two upper bits.
                 const unsigned word = (le16(image, it->offset) & ~frequency_mask) | unsigned(edit.value);
                 patched[it->offset] = static_cast<uint8_t>(word);
                 patched[it->offset + 1] = static_cast<uint8_t>(word >> 8);

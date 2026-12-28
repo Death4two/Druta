@@ -100,6 +100,9 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
         fail("XBAR ratio", "XBAR ratio was not reset: " + why);
     }
 
+    // The clocks this session set to a frequency (Kepler and Maxwell).
+    if (const Outcome clocks = p.direct_clocks.release_all(); !clocks.message.empty()) add("directly set clocks", clocks);
+
     // The rail limits: exact first-read values of this session, never claimed as factory stock.
     // _volt_rail_profile() runs twice, as in Python: the second sees the first-read record the
     // read in between may have captured (and reads the architecture again).

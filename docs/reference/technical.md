@@ -95,6 +95,11 @@ zero on a running card is unpopulated.
 | 22 | UTILS (likely), fixed at 108 MHz | |
 | 31 | PCIe link generation | PCIe link generation |
 
+Kepler and Maxwell use 4 MEM, 5 HOST, 6 DISP, 8 and 9 pixel clocks, 15 GPC2CLK, 16 XBAR2CLK,
+17 SYS2CLK, 18 HUB2CLK, 20 PWR, 21 MSD (video), 22 UTILS and 25 L2C2CLK. The numbers come from the
+translation table in `nvapi64.dll` 391.35 and apart from GPC2CLK and MEM are shown as likely.
+Names with a 2 count twice the frequency. A chip without one of these clocks reports zero there.
+
 ## Clock offsets
 
 Core and memory offsets go through NVML (`nvmlDeviceSetClockOffsets`) or, where
@@ -293,8 +298,26 @@ is one of several limits: the stock GP102 slope matched the pair of maxima 3695 
 3822 rather than the ratio byte of 97 %.
 
 **Kepler and Maxwell.** Performance table version 4.x with nine four-byte clock
-records per state; GPC2CLK, XBAR2CLK and SYS2CLK are slots 0, 1 and 4, doubled MHz in
-the low 14 bits. The clock effect has not been measured on these two generations.
+records per state, in the order GPC2, XBAR2, LTC2 (L2), DRAM, SYS2, HUB2, NVD (video), PWR, DISP.
+The low 14 bits are MHz, doubled for the names that end in 2; the two bits above are left alone.
+The driver has the same order in its own table (391.35, `nvlddmkm.sys`), without HOST or UTILS.
+
+The boost table is at BIT P + `0x30`, version `0x11`, six header bytes: version, header size,
+entry size, sub-entry size, sub-entries per entry, entries. An entry is a word, a minimum and a
+maximum. Bits 0 to 4 of the word are the clock (16 disables the entry), bits 5 to 9 the state
+(15 is P0, 16 all states). A sub-entry is a clock (16 is unused), a percentage, a minimum and a
+maximum. Of 14 BIOS files of the GTX 750 Ti, 780 Ti, 980 and 980 Ti, all have entries for GPC with
+XBAR and SYS below it; the 780 Ti, 980 and 980 Ti also have L2, and the 980 and 980 Ti one for DISP.
+
+The memory target stops at the end of its band in the table at BIT P + 4.
+
+The clock effect has not been measured on these two generations.
+
+**Direct clock setting on Kepler and Maxwell.** `NvAPI_GPU_SetClocks` (`0x6F151055`) takes the
+structure of the private clock getter. It sends each of the first 32 {kHz, flags} pairs whose
+flags have bit 2 (value 4), through RM control `0x20801003`. A second argument of 0 means now. The
+driver programs DRAM, HOST, GPC2, XBAR2, SYS2, HUB2, LEG, PWR, NVD, LTC2 and DISP on every chip of
+both generations, and refuses UTILS. Read from 391.35; Druta has never run it on a card.
 
 Measured on a GTX 1050 Ti (GP107, driver 581.80) at P0:
 

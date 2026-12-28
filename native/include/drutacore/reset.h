@@ -41,7 +41,7 @@ extern "C" {
 /* The most steps one dc_gpu_reset_all can produce: 2 offsets + 32 clock domains + core rail offset
  * + 32 MSVDD domains + rail limits + (current-limit failure + 32 current rows) + power limit + 32
  * power policies + clock lock, P0 hold, V/F point lock, fan, voltage boost, vf curve. */
-#define DC_RESET_STEPS_MAX 140u
+#define DC_RESET_STEPS_MAX 141u
 #define DC_RESET_NAME_MAX 64u
 #define DC_RESET_MESSAGE_MAX 4096u
 

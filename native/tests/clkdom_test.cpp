@@ -612,6 +612,24 @@ TEST(clkdom_clock_names_are_earned_against_public_readings) {
     CHECK_EQ(blackwell[5], " unnamed 1");       // an unexpected one gets a row
 }
 
+TEST(clkdom_kepler_and_maxwell_name_every_clock_the_driver_enables) {
+    // P0 on a GTX 770, with HOST, UTILS and the pixel clocks filled in.
+    const std::vector<Clock> legacy{{4, 3505000, 0, 0, 0},   {5, 277000, 0, 0, 0},  {6, 540000, 0, 0, 0},  {8, 27000, 0, 0, 0},
+                                    {9, 13500, 0, 0, 0},     {15, 2260000, 0, 0, 0}, {16, 2373000, 0, 0, 0}, {17, 2373000, 0, 0, 0},
+                                    {18, 1080000, 0, 0, 0},  {20, 324000, 0, 0, 0}, {21, 540000, 0, 0, 0},  {22, 108000, 0, 0, 0},
+                                    {25, 2260000, 0, 0, 0}};
+    for (const u32 architecture : {2u, 3u}) {
+        auto found = names(payload(legacy), 1130, 3505, architecture);
+        CHECK_EQ(found[5], "HOSTCLK likely 1");
+        CHECK_EQ(found[18], "HUB2CLK likely 2");  // 540 MHz, not 1080
+        CHECK_EQ(found[20], "PWR likely 1");
+        CHECK_EQ(found[21], "MSD likely 1");
+        CHECK_EQ(found[22], "UTILS likely 1");
+        CHECK_EQ(found[25], "L2C2CLK likely 2");
+        CHECK_EQ(found[8], "PCLK0 likely 1");
+    }
+}
+
 TEST(clkdom_clock_rows_carry_both_readings) {
     auto out = sized<dc_clock_domains>();
     const List words = payload(kTuring);

@@ -1374,6 +1374,89 @@ class Client final : public IBackend {
         capture = {}; capture.control = ControlId::count; capture.advanced_entry = true; capture.advanced = which;
         capture.value = static_cast<int32_t>(ratio.ratio); capture.ratio_initial = static_cast<int32_t>(ratio.initial); return true;
     }
+    // Kepler and Maxwell: one clock set to a frequency. The driver may program it again at any time,
+    // so the row shows what is programmed now.
+    static std::string direct_binding(const dc_direct_clock& clock) {
+        return "direct:" + std::to_string(clock.slot) + ':' + std::to_string(clock.scale);
+    }
+    static double direct_mhz(const dc_direct_clock& clock, uint32_t khz) { return khz / 1000.0 / clock.scale; }
+    // A software editing range, not a hardware limit.
+    static std::pair<double, double> direct_range(const dc_direct_clock& clock) {
+        const double original = direct_mhz(clock, clock.original);
+        return {std::ceil(original / 2), std::floor(original * 2)};
+    }
+    bool direct_read(std::vector<dc_direct_clock>& clocks, std::string& why) {
+        clocks.clear();
+        if (!api_.direct_clocks || !api_.direct_clock_set) { why = "Direct clock interface unavailable"; return false; }
+        dc_direct_clock rows[DC_DIRECT_CLOCKS_MAX]{}; size_t count = 0; dc_outcome out{};
+        if (retry(api_.direct_clocks, gpu_, rows, static_cast<size_t>(DC_DIRECT_CLOCKS_MAX), &count, &out) != DC_OK || count > DC_DIRECT_CLOCKS_MAX) {
+            why = out.message[0] ? out.message : "Clocks unreadable"; return false;
+        }
+        for (size_t i = 0; i < count; ++i) if (rows[i].scale && rows[i].khz && rows[i].original) clocks.push_back(rows[i]);
+        return true;
+    }
+    void read_direct_clocks() {
+        auto& rows = last_.advanced_controls;
+        const auto direct = [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::direct_clock; };
+        std::vector<dc_direct_clock> clocks; std::string why;
+        if (!direct_read(clocks, why)) {
+            for (auto& row : rows) if (direct(row)) {
+                row.state.availability = Availability::transient; row.state.detail = why; row.state.writable = row.state.stock_writable = false;
+            }
+            return;
+        }
+        rows.erase(std::remove_if(rows.begin(), rows.end(), direct), rows.end());
+        bool xoc = false; const bool known = current_xoc(xoc), lockable = api_.lock && api_.unlock;
+        for (const auto& clock : clocks) {
+            AdvancedControl row; row.id = {AdvancedKind::direct_clock, clock.slot};
+            row.label = std::string(clock.name) + " clock (set MHz)"; row.binding = direct_binding(clock);
+            auto& state = row.state; state.availability = Availability::available; state.unit = "MHz"; state.step = 1.0;
+            state.current = direct_mhz(clock, clock.khz); state.stock = direct_mhz(clock, clock.original);
+            const auto [low, high] = direct_range(clock);
+            state.low = std::min(low, *state.current); state.high = std::max(high, *state.current);
+            state.writable = known && xoc && lockable; state.stock_writable = clock.requested && lockable;
+            state.detail = std::string(clock.requested ? "Set by this session. " : "") + "Asks the driver for this frequency now. "
+                "Untested: no Kepler or Maxwell card has run it with Druta yet. A performance-state or boost change ends the request. "
+                "Too high or too low can crash the driver or blank the screen; restarting the PC clears it. "
+                "The slider range is a software editing range, not a hardware limit. Profiles do not save it." +
+                (known && xoc ? "" : " Requires XOC session mode.");
+            rows.push_back(std::move(row));
+        }
+    }
+    ActionResult direct_clock_action(const Command& cmd, AdvancedId id, bool undoing) {
+        ActionResult result{}; std::vector<dc_direct_clock> clocks; std::string why;
+        const auto find = [&] { return std::find_if(clocks.begin(), clocks.end(), [&](const dc_direct_clock& c) { return c.slot == id.domain; }); };
+        if (!direct_read(clocks, why)) { result.message = "Clock read failed; no write issued: " + why; return result; }
+        auto clock = find();
+        if (clock == clocks.end()) { result.message = "This clock reports no value now; no write issued"; return result; }
+        if (!undoing && !binding_matches(cmd, direct_binding(*clock))) { result.message = "Clock binding changed; review the request before applying"; return result; }
+        // Undo stores this session's request in kHz, or 0 where the driver had control.
+        const bool release = undoing ? undo_.back().value == 0 : cmd.operation == Command::Operation::stock;
+        const double now = direct_mhz(*clock, clock->khz);
+        const double value = release ? direct_mhz(*clock, clock->original) : undoing ? direct_mhz(*clock, static_cast<uint32_t>(undo_.back().value)) : cmd.value;
+        if (!release) {
+            bool xoc = false; const auto [low, high] = direct_range(*clock);
+            if (!undoing && (!current_xoc(xoc) || !xoc)) { result.message = "Setting a clock directly requires XOC session mode"; return result; }
+            if (!std::isfinite(value) || (!undoing && std::abs(value - now) >= 0.5 && (value < low || value > high))) { result.message = "The clock request is outside the editing range; no write issued"; return result; }
+        }
+        result.requested = value;
+        // The input takes whole MHz: the number the row already shows is not a change.
+        if (release ? !clock->requested : std::abs(value - now) < 0.5) {
+            result.ok = true; result.readback = now; result.message = release ? "The driver already controls this clock" : "Clock already matches";
+            if (undoing) undo_.pop_back(); return result;
+        }
+        if (!undoing) {
+            Undo before{}; before.control = ControlId::count; before.advanced_entry = true; before.advanced = id;
+            before.value = clock->requested ? static_cast<int32_t>(clock->khz) : 0; remember(before);
+        }
+        dc_outcome out{};
+        const uint32_t khz = release ? 0 : static_cast<uint32_t>(std::lround(value * 1000.0 * clock->scale));
+        const auto status = api_.direct_clock_set(gpu_, id.domain, khz, &out);
+        result.may_have_changed = true; result.ok = status == DC_OK && out.ok;
+        result.message = out.message[0] ? out.message : result.ok ? "Clock set" : "Clock write failed";
+        if (direct_read(clocks, why) && (clock = find()) != clocks.end()) result.readback = direct_mhz(*clock, clock->khz);
+        if (undoing && result.ok) undo_.pop_back(); return result;
+    }
     void read_ratio() {
         auto& rows = last_.advanced_controls;
         auto it = std::find_if(rows.begin(), rows.end(), [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::xbar_ratio; });
@@ -1600,7 +1683,8 @@ class Client final : public IBackend {
         };
         if (!details) return;
         read_ratio();
-        { auto old = rows; for (const auto& row : old) if (row.id.kind != AdvancedKind::xbar_ratio) refresh(row.id, row.label); }
+        read_direct_clocks();
+        { auto old = rows; for (const auto& row : old) if (row.id.kind != AdvancedKind::xbar_ratio && row.id.kind != AdvancedKind::direct_clock) refresh(row.id, row.label); }
         if (details && api_.clkdom_domains && api_.clkdom_controls && api_.clkdom_offered) {
             uint32_t controls[DC_CLKDOM_SLOTS]{}; size_t n = 0;
             if (retry(api_.clkdom_controls, gpu_, controls, static_cast<size_t>(DC_CLKDOM_SLOTS), &n) == DC_OK && n <= DC_CLKDOM_SLOTS) for (size_t i = 0; i < n; ++i) {
@@ -1872,6 +1956,10 @@ class Client final : public IBackend {
         if (!api_.lock || !api_.unlock || api_.lock(gpu_) != DC_OK) { result.message = "Could not lock GPU for offset action"; return result; }
         struct Unlock { CoreApi& api; dc_gpu* gpu; ~Unlock() { api.unlock(gpu); } } unlock{api_, gpu_};
         dc_gpu_identity identity_now{}; Undo before{}; std::string why;
+        if (id.kind == AdvancedKind::direct_clock) {
+            if (!identity(identity_now)) { result.message = "Selected GPU identity unavailable; no write issued"; return result; }
+            return direct_clock_action(cmd, id, undoing);
+        }
         if (!identity(identity_now) || !advanced_capture(id, before, why)) { result.message = "Offset capture failed; no write issued: " + why; return result; }
         if (!undoing && !binding_matches(cmd, advanced_binding(id, before.advanced_layout, before.clock_mode))) { result.message = "Offset binding changed; review the request before applying"; return result; }
         if (undoing && (!layout_equal(before.advanced_layout, undo_.back().advanced_layout) || before.clock_mode != undo_.back().clock_mode)) { result.message = "Offset layout or mode changed; Undo retained"; return result; }
@@ -2560,6 +2648,7 @@ class Client final : public IBackend {
                 for (const auto& entry : last_.advanced_controls) {
                     Undo captured{}; std::string why;
                     if (entry.id.kind == AdvancedKind::xbar_ratio) { if (!omitted.empty()) omitted += "; "; omitted += "XBAR ratio (not saved in profiles)"; continue; }
+                    if (entry.id.kind == AdvancedKind::direct_clock) { if (entry.state.stock_writable) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (not saved in profiles)"; } continue; }
                     if (entry.state.availability != Availability::available || !entry.state.writable || !advanced_capture(entry.id, captured, why) || !advanced_preflight(entry.id, captured.value, captured, why)) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (" + (why.empty() ? "not currently qualified" : why) + ")"; continue; }
                     const char* kind = entry.id.kind == AdvancedKind::clock_domain ? "clock_domain" : entry.id.kind == AdvancedKind::nvvdd ? "nvvdd" : "msvdd";
                     advanced.push_back({{"kind", kind}, {"domain", entry.id.domain}, {"value", captured.value}, {"unit", entry.id.kind == AdvancedKind::clock_domain ? "kHz" : "uV"}});

@@ -741,6 +741,22 @@ void xbar_ratio_row(bool classic) {
     h.activate_row("advanced-offsets", key, "Initial", classic);
     check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock, "Initial stays available without XOC");
 }
+void direct_clock_row(bool classic) {
+    Harness h; h.unlocked = true; h.s.data.xoc_enabled = true;
+    h.s.data.power_policies.clear(); h.s.data.rail_controls.clear();
+    auto mhz = control(277, "MHz"); mhz.low = 139; mhz.high = 554; mhz.stock = 277;
+    h.s.data.advanced_controls = {{{AdvancedKind::direct_clock, 5}, "HOST clock (set MHz)", mhz, "direct"},
+                                  {{AdvancedKind::direct_clock, 18}, "HUB clock (set MHz)", mhz, "direct"}};
+    const int key = 1405;
+    h.frame(classic, true, 900);
+    h.state.drafts[key].value = 324; h.state.drafts[key].dirty = true;
+    h.activate_row("advanced-offsets", key, "Apply", classic);
+    check(h.commands.size() == 1 && h.commands[0].advanced && h.commands[0].advanced->kind == AdvancedKind::direct_clock
+        && h.commands[0].advanced->domain == 5 && near(h.commands[0].value, 324), "a directly set clock sends its frequency");
+    h.commands.clear(); h.s.data.xoc_enabled = false;
+    h.activate_row("advanced-offsets", key, "Apply", classic);
+    check(h.commands.empty(), "a directly set clock needs XOC");
+}
 void classic_clock_domain_labels_and_order() {
     SessionSnapshot s = snapshot();
     // Adapter order differs from Python's knob order; control 7 is one Python does not list.
@@ -1118,6 +1134,7 @@ int main() {
         rail_sliders_use_whole_number_grid(true);
         classic_rail_summary_and_link();
         xbar_ratio_row(false); xbar_ratio_row(true);
+        direct_clock_row(false); direct_clock_row(true);
         classic_clock_domain_labels_and_order();
         known_clock_slider(false);
         known_clock_slider(true);

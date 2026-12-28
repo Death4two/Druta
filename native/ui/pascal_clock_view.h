@@ -34,8 +34,8 @@ struct PascalClockReference {
     bool staged = false;
 };
 
-// Per-state maxima use doubled MHz in the image. Shared program ratios use whole percent.
-double pascal_clock_display_value(int pstate, int raw);
+// Most clocks use doubled MHz in the image. Ratios use whole percent.
+double pascal_clock_display_value(const PascalClockField& field, int raw);
 int pascal_clock_raw_value(const PascalClockField& field, double displayed);
 
 PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const PascalClockTable* table,

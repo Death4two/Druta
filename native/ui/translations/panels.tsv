@@ -1007,3 +1007,9 @@ Maximum operating temperature	Temperatura máxima de operação	最高工作温�
 equation clamp only; unchanged coefficients and chained equations can still limit the evaluated voltage	apenas limita a equação; coeficientes não alterados e equações encadeadas ainda podem limitar a tensão avaliada	仅为方程钳制；未更改的系数和链接的方程仍可能限制求值后的电压	僅為方程式箝制；未變更的係數和串接的方程式仍可能限制求值後的電壓
 initial input is the stored upper bound; selecting this sets both equation head bounds to the entered value while preserving coefficients and the next equation. Linked tails, rail offsets and device rounding mean the final reported REL can differ	o valor inicial é o limite superior gravado; selecionar isto define os dois limites da primeira equação com o valor digitado e preserva os coeficientes e a próxima equação. Equações vinculadas, offsets das linhas e arredondamento do dispositivo podem fazer o REL final informado diferir	初始输入为存储的上限；选择此项会将首个方程的上下限都设为输入值，同时保留系数和下一个方程。由于关联的后续方程、供电轨偏移和设备取整，最终报告的 REL 可能不同	初始輸入為儲存的上限；選擇此項會將首個方程式的上下限都設為輸入值，同時保留係數和下一個方程式。由於關聯的後續方程式、供電軌偏移和裝置取整，最終回報的 REL 可能不同
 The display choice could not be loaded or saved: %s	Não foi possível carregar ou salvar a opção de exibição: %s	无法加载或保存显示选项：%s	無法載入或儲存顯示選項：%s
+min	mín.	最小	最小
+max	máx.	最大	最大
+Boost limit	Limite de boost	提升频率限制	加速時脈限制
+boost limit	limite de boost	提升频率限制	加速時脈限制
+Boost ratio to GPC	Razão de boost para GPC	提升时相对 GPC 的比例	加速時相對 GPC 的比例
+A boost minimum is above its maximum.	Um mínimo de boost está acima do máximo.	提升频率最小值高于最大值。	加速時脈最小值高於最大值。

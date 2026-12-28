@@ -72,7 +72,8 @@ void print_data(const LiveData& d) {
         const auto& a = d.advanced_controls[i]; const std::string key = "advanced." + std::to_string(i);
         const char* kind = a.id.kind == AdvancedKind::clock_domain ? "clock_domain" :
                            a.id.kind == AdvancedKind::nvvdd ? "nvvdd" :
-                           a.id.kind == AdvancedKind::msvdd ? "msvdd" : "xbar_ratio";
+                           a.id.kind == AdvancedKind::msvdd ? "msvdd" :
+                           a.id.kind == AdvancedKind::xbar_ratio ? "xbar_ratio" : "direct_clock";
         std::cout << key << ".kind=" << kind << '\n' << key << ".domain=" << a.id.domain
                   << '\n' << key << ".label=" << a.label << '\n' << key << ".availability=" << availability(a.state.availability)
                   << '\n' << key << ".writable=" << a.state.writable << '\n' << key << ".unit=" << a.state.unit

@@ -1795,6 +1795,55 @@ TEST_NOINLINE void xbar_ratio_tests(CoreApi api, const wchar_t* directory) {
     DeleteFileW(file);
     backend->close(); xoc_flag = 0;
 }
+dc_direct_clock direct_rows[2]{{5, 1, 277000, 277000, 0, "HOST"}, {18, 2, 1080000, 1080000, 0, "HUB"}};
+std::vector<std::pair<uint32_t, uint32_t>> direct_sets;
+bool direct_read_fails = false;
+dc_status DC_CALL direct_get(dc_gpu*, dc_direct_clock* out, size_t capacity, size_t* count, dc_outcome* why) {
+    if (direct_read_fails) { std::strcpy(why->message, "clock read failed"); return DC_E_UNAVAILABLE; }
+    CHECK(capacity >= 2); std::copy(std::begin(direct_rows), std::end(direct_rows), out); *count = 2; return DC_OK;
+}
+dc_status DC_CALL direct_set(dc_gpu*, uint32_t slot, uint32_t khz, dc_outcome* out) {
+    direct_sets.emplace_back(slot, khz); auto& row = direct_rows[slot == 5 ? 0 : 1];
+    row.requested = khz != 0; row.khz = khz ? khz : row.original; out->ok = 1; return DC_OK;
+}
+TEST_NOINLINE void direct_clock_tests(CoreApi api, const wchar_t* directory) {
+    api.direct_clocks = direct_get; api.direct_clock_set = direct_set;
+    xoc_flag = 0;
+    auto backend = create_core_backend_for_test(api); std::string error; CHECK(backend->open("0000:02:00.0", error));
+    const auto row = [&](uint32_t slot) {
+        const auto data = backend->read(true);
+        const auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [&](const AdvancedControl& a) { return a.id.kind == AdvancedKind::direct_clock && a.id.domain == slot; });
+        CHECK(it != data.advanced_controls.end()); return *it;
+    };
+    const auto hub = row(18);
+    CHECK(hub.state.current == 540.0 && hub.state.stock == 540.0 && hub.state.low == 270.0 && hub.state.high == 1080.0);
+    CHECK(hub.label.find("HUB") == 0 && !hub.state.writable && !hub.state.stock_writable);
+    Command apply; apply.operation = Command::Operation::apply; apply.advanced = hub.id; apply.value = 600; apply.expected_binding = hub.binding;
+    Command initial = apply; initial.operation = Command::Operation::stock;
+    Command undo; undo.operation = Command::Operation::undo;
+    Command xoc; xoc.operation = Command::Operation::set_xoc; xoc.enabled = true;
+    CHECK(!backend->execute(apply).ok && direct_sets.empty());  // needs XOC
+    CHECK(backend->execute(xoc).ok && row(18).state.writable);
+    for (const double outside : {269.0, 1081.0, -1.0, 1e12, std::nan("")}) { apply.value = outside; CHECK(!backend->execute(apply).ok); }
+    apply.value = 540; CHECK(backend->execute(apply).ok && direct_sets.empty());
+    apply.value = 600; auto result = backend->execute(apply);
+    CHECK(result.ok && result.readback == 600.0 && direct_sets.size() == 1 && direct_sets[0] == std::make_pair(18u, 1200000u));
+    apply.value = 650; CHECK(backend->execute(apply).ok && row(18).state.stock_writable);
+    // Undo steps back through the requests, then hands the clock back; Initial works without XOC.
+    CHECK(backend->execute(undo).ok && direct_sets.back() == std::make_pair(18u, 1200000u));
+    CHECK(backend->execute(undo).ok && direct_sets.back() == std::make_pair(18u, 0u) && row(18).state.current == 540.0);
+    CHECK(backend->execute(apply).ok); xoc.enabled = false; CHECK(backend->execute(xoc).ok);
+    CHECK(backend->execute(initial).ok && direct_sets.back() == std::make_pair(18u, 0u));
+    xoc.enabled = true; CHECK(backend->execute(xoc).ok && backend->execute(apply).ok);
+    Command save; save.operation = Command::Operation::save_profile; wchar_t file[MAX_PATH]{};
+    CHECK(GetTempFileNameW(directory, L"dir", 0, file) != 0); save.profile_path = file;
+    result = backend->execute(save); CHECK(result.ok && result.message.find("HUB clock (set MHz) (not saved in profiles)") != std::string::npos);
+    DeleteFileW(file);
+    direct_read_fails = true; const auto stale = row(18); const auto sent = direct_sets.size();
+    CHECK(stale.state.availability == Availability::transient && !stale.state.writable && !backend->execute(apply).ok && direct_sets.size() == sent);
+    direct_read_fails = false;
+    backend->close(); xoc_flag = 0;
+}
 TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     static struct {
         int acquired = 0, released = 0, headroom = 0, offsets = 0;
@@ -2689,6 +2738,7 @@ int main() {
     clock_batch_tests(effect_api);
     clock_auto_p0_hold_tests(effect_api);
     xbar_ratio_tests(effect_api, directory);
+    direct_clock_tests(effect_api, directory);
     xoc_flag = 1; auto ab = create_core_backend_for_test(effect_api); CHECK(ab->open("0000:02:00.0", error) && xoc_flag == 0); auto adv = ab->read(true); CHECK(adv.advanced_controls.size() == 4 && adv.xoc_known && !adv.xoc_enabled);
     auto memory_label = std::find_if(adv.advanced_controls.begin(), adv.advanced_controls.end(), [](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == 2; }); CHECK(memory_label != adv.advanced_controls.end() && memory_label->label == "Additional memory offset" && memory_label->state.low == -500 && memory_label->state.high == 1000);
     auto find_domain = [](const LiveData& data, uint32_t id) -> ControlState { auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [id](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == id; }); CHECK(it != data.advanced_controls.end()); return it == data.advanced_controls.end() ? ControlState{} : it->state; };

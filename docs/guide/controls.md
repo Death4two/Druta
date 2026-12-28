@@ -14,7 +14,7 @@ table in the driver, so applying one also changes the other; undo restores both.
 Memory offsets are in true MHz. Tools that use NVML's numbers show twice the
 value.
 
-Further rows (XBAR, SYS, video, HOST, HUB, PWR, extra memory offset, XBAR ratio) are described in
+Further rows (XBAR, SYS, video, HOST, HUB, PWR, extra memory offset, XBAR ratio, clocks set in MHz) are described in
 [Per-domain clocks](per-domain-clocks.md).
 
 ## Power limit
