@@ -327,6 +327,42 @@ TEST(identity_xbar_is_half_of_its_doubled_slot_from_fermi_to_maxwell) {
     }
 }
 
+TEST(identity_core_clock_needs_only_one_of_its_sources) {
+    // The public call alone, as on a card without an NVML clock, and with its reserved byte filled or not.
+    for (const u32 reserved : {0u, 0xFF000000u}) {
+        Card card;
+        card.nvapi.erase(id::AllClocksPriv);
+        card.nvapi_struct<nv::ClkFreqs>(id::AllClocks, [&](nv::ClkFreqs& clocks) {
+            clocks.clockType |= reserved;
+            clocks.domain[0] = {1, 954000};
+            return 0;
+        });
+        const auto t = telemetry(card.open());
+        CHECK((t.present & DC_T_CORE) && t.core == 954);
+    }
+    {
+        Card card;  // an answer for another clock type is not the current clock
+        card.nvapi.erase(id::AllClocksPriv);
+        card.nvapi_struct<nv::ClkFreqs>(id::AllClocks, [](nv::ClkFreqs& clocks) {
+            clocks.clockType = 2;
+            clocks.domain[0] = {1, 954000};
+            return 0;
+        });
+        CHECK(!(telemetry(card.open()).present & DC_T_CORE));
+    }
+    for (const u32 architecture : {DC_ARCH_FERMI, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, DC_ARCH_PASCAL, 6u}) {
+        Card card;  // the private counters alone
+        card.set_nvml_architecture(architecture);
+        card.nvapi.erase(id::AllClocks);
+        card.nvapi_struct<nv::AllClocksPriv>(id::AllClocksPriv, [](nv::AllClocksPriv& pc) {
+            pc.w[2 * 15] = 1908000;
+            return 0;
+        });
+        const auto t = telemetry(card.open());
+        CHECK(architecture == 6 ? !(t.present & DC_T_CORE) : (t.present & DC_T_CORE) && t.core == 954);
+    }
+}
+
 TEST(identity_one_failed_reader_leaves_every_other_value) {
     const struct {
         u32 interface;

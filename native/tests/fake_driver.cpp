@@ -264,6 +264,7 @@ void Card::telemetry_exports() {
     nvapi_struct<nv::VoltBoost>(VoltCtrlGet, [](nv::VoltBoost& vc) { vc.percent = 25; return 0; });
     nvapi_struct<nv::ClkFreqs>(AllClocks, [](nv::ClkFreqs& cf) {
         if (cf.clockType != 0) return 1;
+        cf.clockType = 0xFF000000;  // as 617.42 returns it: the reserved top byte is filled
         cf.domain[0] = {1, 1935000};
         cf.domain[4] = {1, 7000500};
         cf.domain[8] = {1, 1710000};

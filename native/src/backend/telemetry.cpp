@@ -42,6 +42,7 @@ constexpr std::uint32_t VoltCtrlGet = 0x9DF23CA1;
 }  // namespace id
 
 constexpr std::uint32_t kPrivSlotCore = 0, kPrivSlotXbar = 2, kPrivSlotMem = 8, kPrivSlotVideo = 42;
+constexpr std::uint32_t kPrivSlotCore2 = 30;  // slot 15: twice the core clock, Fermi to Pascal
 constexpr std::uint32_t kPrivSlotXbar2 = 32;  // slot 16: twice the XBAR clock, Fermi to Maxwell
 
 // NVML's memory offset is twice the NVAPI P0 delta expressed in MHz.
@@ -163,7 +164,8 @@ void Telemetry::read_clocks(Snapshot& d, const AllClocksPriv* priv) {
             cf.version = version;  // clockType = CURRENT (reserved zero in V1)
             const int status = fn(a.gpu, &cf);
             if (status == -9) continue;  // NVAPI_INCOMPATIBLE_STRUCT_VERSION
-            if (status != 0 || cf.version != version || cf.clockType != 0) break;
+            // The type is in bits 0-3. The driver can fill the reserved top byte.
+            if (status != 0 || cf.version != version || (cf.clockType & 15) != 0) break;
             for (std::uint32_t i : {0u, 4u, 8u}) {
                 const auto khz = cf.domain[i].frequency;
                 if (!(cf.domain[i].present & 1) || khz < 1000 || khz > 40000000) continue;
@@ -202,11 +204,16 @@ void Telemetry::read_clocks(Snapshot& d, const AllClocksPriv* priv) {
             std::uint32_t v = priv->w[slot] / 1000;
             if (v && priv->w[slot] <= 40000000 && (always || !field)) field = v;
         };
+        const auto take_doubled = [&](std::uint32_t slot, std::optional<std::uint32_t>& field, std::uint32_t newest) {
+            const std::uint32_t twice = priv->w[slot];
+            if (field || twice < 2000 || twice > 40000000) return;
+            if (const auto generation = arch(); generation && *generation >= DC_ARCH_FERMI && *generation <= newest)
+                field = twice / 2000;
+        };
         take(kPrivSlotCore, d.core, false);
+        take_doubled(kPrivSlotCore2, d.core, DC_ARCH_PASCAL);
         take(kPrivSlotXbar, d.xbar, true);
-        if (const std::uint32_t twice = priv->w[kPrivSlotXbar2]; !d.xbar && twice >= 2000 && twice <= 40000000)
-            if (const auto generation = arch(); generation && *generation >= DC_ARCH_FERMI && *generation <= DC_ARCH_MAXWELL)
-                d.xbar = twice / 2000;
+        take_doubled(kPrivSlotXbar2, d.xbar, DC_ARCH_MAXWELL);
         take(kPrivSlotMem, d.mem, false);
         take(kPrivSlotVideo, d.video, false);
     }
