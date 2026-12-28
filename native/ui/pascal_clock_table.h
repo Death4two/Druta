@@ -17,7 +17,8 @@ enum class PascalClockDomain {
     power_limit, current_limit, volt_rel, volt_alt, volt_ov, volt_min
 };
 
-enum class FirmwareGroup { clocks, power, voltage };
+// `limits` asks a view for power and voltage together; no field belongs to it.
+enum class FirmwareGroup { clocks, power, voltage, limits };
 inline FirmwareGroup firmware_group(PascalClockDomain domain) {
     using D = PascalClockDomain;
     if (domain == D::power_limit || domain == D::current_limit) return FirmwareGroup::power;

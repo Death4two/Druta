@@ -129,8 +129,7 @@ int main() {
             {PascalClockDomain::volt_rel, 0, 1137500, 825000, 1250000, Kind::minimum, 6250},
             {PascalClockDomain::volt_rel, 0, 1200000, 825000, 1250000, Kind::maximum, 6250}});
         const auto all = frame(limits, &targets, 1).text;
-        check(all.find("GPC max") == std::string::npos, "Beside power and voltage limits the clock targets start closed");
-        for (const char* text : {"Clock targets", "BIOS power and current limits", "Board power (250.0 W)", "Rated", "BIOS voltage limits", "REL max", "1200.00"})
+        for (const char* text : {"GPC max", "BIOS power and current limits", "Board power (250.0 W)", "Rated", "BIOS voltage limits", "REL max", "1200.00"})
             check(all.find(text) != std::string::npos, text);
         const auto clocks = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::clocks).text;
         const auto power = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::power).text;
@@ -139,6 +138,15 @@ int main() {
               power.find("Board power") != std::string::npos && power.find("GPC") == std::string::npos && power.find("REL") == std::string::npos &&
               voltage.find("REL min") != std::string::npos && voltage.find("Board power") == std::string::npos && voltage.find("GPC") == std::string::npos,
               "Each group shows only its own fields");
+        const auto both = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::limits).text;
+        check(both.find("Board power") != std::string::npos && both.find("REL min") != std::string::npos && both.find("GPC") == std::string::npos,
+              "Power and voltage limits share a section without the clocks");
+        auto unpowered = targets;
+        unpowered.fields.erase(std::remove_if(unpowered.fields.begin(), unpowered.fields.end(),
+            [](const auto& field) { return firmware_group(field.domain) == FirmwareGroup::power; }), unpowered.fields.end());
+        const auto voltage_only = frame(limits, &unpowered, 1, nullptr, true, true, {}, FirmwareGroup::limits).text;
+        check(voltage_only.find("This BIOS has no power limit") != std::string::npos && voltage_only.find("REL min") != std::string::npos,
+              "A BIOS without a power table says so and keeps its voltage limits");
         limits.selected_limit = 7;
         check(frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::power).text.find("Limit 7 (20.0 A)") != std::string::npos,
               "A current limit reads in amperes");

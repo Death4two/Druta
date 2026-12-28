@@ -1030,7 +1030,7 @@ BIOS limit	Limite do BIOS	BIOS 限制	BIOS 限制
 BIOS voltage limit	Limite de tensão do BIOS	BIOS 电压限制	BIOS 電壓限制
 BIOS power and current limits	Limites de potência e corrente do BIOS	BIOS 功耗和电流限制	BIOS 功耗和電流限制
 BIOS voltage limits	Limites de tensão do BIOS	BIOS 电压限制	BIOS 電壓限制
-BIOS clock, power and voltage limits	Limites de clock, potência e tensão do BIOS	BIOS 频率、功耗和电压限制	BIOS 時脈、功耗和電壓限制
+BIOS power and voltage limits	Limites de potência e tensão do BIOS	BIOS 功耗和电压限制	BIOS 功耗和電壓限制
 Review BIOS changes	Revisar ajustes do BIOS	检查 BIOS 更改	檢查 BIOS 變更
 Unlock tuning controls to apply BIOS changes.	Desbloqueie os controles para aplicar os ajustes do BIOS.	解锁控制以应用 BIOS 更改。	解除控制鎖定以套用 BIOS 變更。
 Restore original BIOS values and refresh GPU	Restaurar valores originais do BIOS e reiniciar a GPU	还原原始 BIOS 值并重启 GPU	還原原始 BIOS 值並重新啟動 GPU
@@ -1040,3 +1040,6 @@ Higher power, current or voltage limits add heat and can damage the card. Know w
 Experimental clocks (little or no effect seen)	Clocks experimentais (pouco ou nenhum efeito observado)	实验性时钟（几乎未见效果）	實驗性時脈（幾乎未見效果）
 set	definidos	已设置	已設定
 On a GT 710, the only card tested so far, these clocks had no visible effect, even where the MHz shown changed. Other cards can differ.	Em uma GT 710, a única placa testada até agora, estes clocks não tiveram efeito visível, mesmo quando os MHz mostrados mudaram. Outras placas podem ser diferentes.	在目前唯一测试过的 GT 710 上，这些时钟没有可见效果，即使显示的 MHz 发生了变化。其他显卡可能不同。	在目前唯一測試過的 GT 710 上，這些時脈沒有可見效果，即使顯示的 MHz 有變化。其他顯示卡可能不同。
+Read BIOS limits	Ler limites do BIOS	读取 BIOS 限制	讀取 BIOS 限制
+This BIOS has no power limit that Druta can edit.	Este BIOS não tem um limite de potência que o Druta possa editar.	此 BIOS 没有 Druta 可编辑的功耗限制。	此 BIOS 沒有 Druta 可編輯的功耗限制。
+Last result:	Último resultado:	上次结果：	上次結果：

@@ -358,24 +358,25 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
     PascalClockApply confirmed;
     state.sync(generation);
     ImGui::PushID("PascalClockSliders");
+    const bool titled = !group || *group == FirmwareGroup::limits;  // more than one kind: name each
+    const auto in_group = [&](FirmwareGroup wanted) {
+        return !group || *group == wanted || (*group == FirmwareGroup::limits && wanted != FirmwareGroup::clocks);
+    };
     if (table && table->ok) {
         state.drafts.erase(std::remove_if(state.drafts.begin(), state.drafts.end(), [&](const PascalClockEdit& draft) {
             const auto row = matching_row(table->fields, draft);
             return row != table->fields.end() && row->current == draft.value;
         }), state.drafts.end());
         const auto draws = [&](FirmwareGroup wanted) {
-            return (!group || *group == wanted) && has_firmware_group(table, wanted);
+            return in_group(wanted) && has_firmware_group(table, wanted);
         };
-        // The long list of BIOS clocks would push the power and voltage limits off the page.
-        const bool folded = !group && table->state_targets && (draws(FirmwareGroup::power) || draws(FirmwareGroup::voltage));
-        if (draws(FirmwareGroup::clocks) && (!folded || ImGui::CollapsingHeader(tr_label("Clock targets"))))
-            draw_controls(state, *table, edit_enabled, reference);
+        if (draws(FirmwareGroup::clocks)) draw_controls(state, *table, edit_enabled, reference);
         if (draws(FirmwareGroup::power)) {
-            if (!group) ImGui::SeparatorText(tr("BIOS power and current limits"));
+            if (titled) ImGui::SeparatorText(tr("BIOS power and current limits"));
             draw_power_limits(state, *table, edit_enabled);
-        }
+        } else if (group == FirmwareGroup::limits) ImGui::TextDisabled("%s", tr("This BIOS has no power limit that Druta can edit."));
         if (draws(FirmwareGroup::voltage)) {
-            if (!group) ImGui::SeparatorText(tr("BIOS voltage limits"));
+            if (titled) ImGui::SeparatorText(tr("BIOS voltage limits"));
             draw_limit_table(state, *table, edit_enabled, tr("BIOS voltage limit"), "mV", [](const PascalClockField& field) {
                 return firmware_group(field.domain) == FirmwareGroup::voltage && writable(field);
             });
@@ -384,7 +385,7 @@ PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const Pa
     const auto drafted = [&](FirmwareGroup wanted) {
         return std::any_of(state.drafts.begin(), state.drafts.end(), [&](const auto& edit) { return firmware_group(edit.domain) == wanted; });
     };
-    if (group ? drafted(*group) : !state.drafts.empty()) {
+    if (std::any_of(state.drafts.begin(), state.drafts.end(), [&](const auto& edit) { return in_group(firmware_group(edit.domain)); })) {
         const bool current = state.current(table);
         const bool can_apply = current && edit_enabled && apply_enabled;
         if (!can_apply) state.reviewing = false;

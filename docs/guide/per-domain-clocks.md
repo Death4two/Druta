@@ -137,8 +137,8 @@ UTILS can only be read.
 
 ### BIOS power, current and voltage limits
 
-On **Kepler and Maxwell** the same edit can also change the limits in the BIOS. In Classic they are
-beside the clocks under **Advanced > BIOS clock, power and voltage limits**. In Focused the power
+On **Kepler and Maxwell** the same edit can also change the limits in the BIOS. In Classic they have
+their own section, **Advanced > Registry / BIOS overrides > BIOS power and voltage limits**. In Focused the power
 limits are under **Power and cooling** and the voltage limits on the voltage page.
 
 - **Power:** minimum, rated and maximum of each limit in the power table. **Board power** is the

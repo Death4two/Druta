@@ -427,11 +427,13 @@ void reopened_pascal_clocks(Presentation presentation) {
     check(text.find("Editing is off") == std::string::npos, "An active override leaves the sliders on");
     state.power_weights_intents.clear();
     receipt->phase = "remove_refresh_pending"; receipt->restoring = receipt->uncertain = true;
+    receipt->message = "The check failed";
     live->data.pascal_clock_active_receipt.clear();
     live->data.pascal_clock_original_receipt = receipt->id;
     text = frame(state);
     const auto reason = text.find("Editing is off until this saved change is settled:");
     check(reason != std::string::npos && reason < text.find("The original clock image is running.") &&
+          text.find("Last result: The check failed") != std::string::npos &&
           text.find("Verify clock override") < text.find("Performance state"), "A change that is not settled is explained above the grey sliders");
     click("Verify clock override", panel);
     check(intents.size() == 1 && intents.front().operation == PowerWeightsIntent::Operation::verify, "and Verify is offered there");
@@ -596,6 +598,15 @@ void front_page_clocks(Presentation presentation) {
         check(text.find("BIOS voltage limits") != std::string::npos && text.find("REL max") != std::string::npos &&
               text.find("Board power (250.0 W)") == std::string::npos, "The voltage page has the BIOS voltage limits and no power");
         state.page = Page::daily;
+    } else {
+        state.page = Page::advanced;
+        state.open_pascal_clocks_requested = true;
+        text = frame(state);
+        const auto clocks = text.find("Firmware clock targets"), limits = text.find("BIOS power and voltage limits");
+        check(clocks != std::string::npos && limits != std::string::npos && text.find("Nominal target") > clocks && text.find("Nominal target") < limits &&
+              text.find("REL max") == std::string::npos, "Classic Advanced keeps the BIOS clocks and the power and voltage limits in two sections");
+        state.page = Page::daily;
+        frame(state);
     }
 
     live->data.clock_architecture = 4;
