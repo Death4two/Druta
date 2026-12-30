@@ -7,6 +7,8 @@
 #include "power_weights_service_test.cpp"
 #undef main
 #include "pascal_clock_fixture.h"
+#include "bios_clock_profile.h"
+#include "python_full_profile.h"
 
 namespace {
 dc_gpu_identity opened_clock_id;
@@ -81,6 +83,9 @@ int main() {
     bool store_available = true;
     auto a = api();
     a.identity = clock_identity;
+    a.frequency.architecture = pascal_architecture;
+    a.lock = lock_gpu;
+    a.unlock = unlock_gpu;
     a.pascal_clock_capture = [&](dc_gpu*, bool registry) {
         ++reads;
         if (registry) ++registry_reads;
@@ -95,6 +100,15 @@ int main() {
         CHECK(receipt && receipt->id == previous.id && previous.id != updated.id);
         receipt = updated;
         ++replacements;
+    };
+    bool closable = false;
+    a.close_ended_clock_receipt = [&](const PowerWeightReceipt& saved, const PowerWeightCapture& capture) {
+        CHECK(receipt && saved.id == receipt->id && capture.registry);
+        std::optional<PowerWeightReceipt> closed;
+        if (!closable) return closed;
+        closed = saved; closed->phase = "removed"; closed->uncertain = false;
+        receipt.reset();
+        return closed;
     };
     auto client = create_core_backend_for_test(a);
     std::string error;
@@ -111,7 +125,7 @@ int main() {
     CHECK(!client->execute(prepare).ok && reads == 0);
     CHECK(client->execute(read).ok && reads == 1 && registry_reads == 0);
     const auto snapshot = client->read(false);
-    CHECK(snapshot.pascal_clock_fresh && snapshot.pascal_clocks && snapshot.pascal_clocks->fields.size() == 11);
+    CHECK(snapshot.pascal_clock_fresh && snapshot.pascal_clocks && snapshot.pascal_clocks->fields.size() == 13);
     CHECK(snapshot.pascal_clock_availability == Availability::available);
     CHECK(snapshot.firmware_rail_clamps.size() == 2 && snapshot.firmware_rail_clamps[0].rel_uv == 1012375);
     // Even a byte outside the selected tuple invalidates the staged image.
@@ -146,6 +160,38 @@ int main() {
         CHECK(std::any_of(installed.pascal_clocks->fields.begin(), installed.pascal_clocks->fields.end(),
                           [](const auto& field) { return field.domain == PascalClockDomain::xbar &&
                               field.pstate == 0 && field.current == 7400 && field.maximum == 7400; }));
+        {
+            // A full profile keeps the running BIOS clocks. Loading one with others changes the rest and says so.
+            Command save; save.operation = Command::Operation::save_full_profile; save.return_captured_profile = true;
+            const auto saved = client->execute(save);
+            if (!saved.ok || !saved.captured_profile) {
+                std::fprintf(stderr, "Full capture: %s\n", saved.message.c_str());
+                return 1;
+            }
+            const auto captured = *saved.captured_profile;
+            const auto clocks = profile_bios_clocks(captured);
+            CHECK(clocks && same_bios_clocks(*clocks, changed_bios_clocks(*receipt)) && clocks->size() == 3);
+            const auto edited_image = c.image;
+            c.image = initial_image; // After a crash the change is still saved, but the original BIOS runs.
+            const auto original = client->execute(save);
+            CHECK(original.ok && original.captured_profile && profile_bios_clocks(*original.captured_profile) &&
+                  profile_bios_clocks(*original.captured_profile)->empty());
+            c.image = edited_image;
+            c.image.back() ^= 1;
+            const auto unknown = client->execute(save);
+            CHECK(unknown.ok && unknown.captured_profile && !unknown.captured_profile->contains("bios_clocks") &&
+                  unknown.captured_profile->at("incomplete").dump().find("BIOS clocks NOT captured") != std::string::npos);
+            c.image = edited_image;
+            if (clocks && original.captured_profile) {
+                Command check; check.operation = Command::Operation::preflight_catalog_profile;
+                check.catalog_profile = std::make_shared<const ProfileJson>(select_python_full_profile(captured, {bios_clock_target}));
+                const auto same = client->execute(check);
+                CHECK(same.ok && same.message.find("BIOS clocks") == std::string::npos);
+                check.catalog_profile = std::make_shared<const ProfileJson>(select_python_full_profile(*original.captured_profile, {bios_clock_target}));
+                const auto differs = client->execute(check);
+                CHECK(differs.ok && differs.message.find("need a driver restart") != std::string::npos);
+            }
+        }
         prepare.pascal_clock_edits = std::make_shared<const std::vector<PascalClockEdit>>(
             std::vector<PascalClockEdit>{{PascalClockDomain::xbar, -1, 200, 101}});
         const auto previous = *receipt;
@@ -174,6 +220,25 @@ int main() {
         store_available = false;
         CHECK(!client->execute(read).ok && !client->read(false).pascal_clock_fresh);
         store_available = true;
+        // Once nothing of it is left, reading closes the change by itself and the clocks can be edited.
+        const auto ended = *receipt;
+        closable = true;
+        for (const auto* phase : {"active", "clock_initializing"}) {
+            receipt = ended; receipt->phase = phase; receipt->uncertain = *phase == 'c';
+            CHECK(client->execute(read).ok);
+            const auto closed = client->read(false);
+            CHECK(!receipt && closed.pascal_clock_fresh && closed.pascal_clock_original_receipt.empty() &&
+                  closed.pascal_clock_active_receipt.empty() && closed.power_weights && closed.power_weights->receipt &&
+                  closed.power_weights->receipt->phase == "removed" && !closed.power_weights->receipt_from_active_pointer);
+        }
+        auto again = prepare;
+        again.pascal_clock_edits = std::make_shared<const std::vector<PascalClockEdit>>(
+            std::vector<PascalClockEdit>{{PascalClockDomain::xbar, -1, 95, 101}});
+        CHECK(client->execute(again).ok && receipt && receipt->previous_clocks.empty());
+        receipt = ended;
+        c.image.back() ^= 1; // Another image runs: the change stays.
+        CHECK(client->execute(read).ok && receipt && client->read(false).power_weights->receipt_from_active_pointer);
+        c.image.back() ^= 1;
     }
     {
         using Domain=PascalClockDomain;

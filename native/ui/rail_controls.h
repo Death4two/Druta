@@ -34,6 +34,7 @@ struct RailField {
 // Read by RailControls::readouts(), never by read() or a write preflight.
 struct RailReadout {
     bool stale = false;
+    bool skipped = false; // stale because no page showed it, not because a read failed
     bool listed = false; // the rail is a key of read_volt_rail_limits()
     std::optional<double> boost_mv;
     std::optional<dc_rails_state_row> state;

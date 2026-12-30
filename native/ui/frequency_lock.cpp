@@ -30,7 +30,7 @@ bool FrequencyLock::identity_ok() {
         if(same(target_,id))return true;
         break; // A successful response for a different target is not transient.
     }
-    data_.tables_current=false;data_.current_known=false;data_.legacy_known=false;
+    data_.tables_current=false;data_.current_known=false;data_.legacy_known=data_.adaptive_known=false;
     if(needs_cleanup()){data_.ownership.confirmed=false;data_.ownership.recovery=true;}
     return false;
 }
@@ -63,27 +63,32 @@ bool FrequencyLock::learn_accepted(FrequencyRange& accepted) {
     }
     return false;
 }
+void FrequencyLock::read_adaptive() {
+    data_.adaptive_known=false;
+    if(!api_.adaptive_get || !api_.adaptive_set)return;
+    for(int n=0;n<3;++n) {
+        int32_t on=0;const auto status=api_.adaptive_get(gpu_,&on);
+        if(status!=DC_OK && status!=DC_E_UNAVAILABLE)continue;
+        data_.adaptive_known=true;data_.adaptive_available=status==DC_OK;data_.adaptive_on=status==DC_OK && on==1;return;
+    }
+}
 bool FrequencyLock::discover() {
     data_.tables_current=false;data_.nvml_capable=false;data_.legacy_known=false;
     if(api_.legacy_supported)for(int n=0;n<3;++n){int32_t yes=0;if(api_.legacy_supported(gpu_,&yes)==DC_OK && (yes==0 || yes==1)){
         data_.legacy_known=true;data_.legacy_available=yes!=0;break;}}
+    read_adaptive();
     bool arch_read=false;uint32_t arch=0;
     if(api_.architecture)for(int n=0;n<3;++n)if(api_.architecture(gpu_,&arch)==DC_OK && arch){data_.architecture=arch;arch_read=true;break;}
     // NVML documents Set/ResetGpuLockedClocks for Volta and newer. This is an
     // architectural gate; actual exports, tables and request readback qualify it.
     if(!arch_read){data_.message="GPU architecture unreadable; Retry capabilities. Captured tables are retained.";return false;}
     if(arch<5 || arch==DC_ARCH_TESLA){data_.message="NVML frequency locking requires Volta or newer. Legacy P0 is probed independently.";return false;}
-    if(!api_.export_address || !api_.capabilities || !api_.lockable_clocks || !api_.clock_status
+    if(!api_.export_address || !api_.lockable_clocks || !api_.clock_status
         || !api_.clocks_lock || !api_.last_lock || !api_.clocks_reset){data_.message="Frequency-lock capability interfaces unavailable";return false;}
     void* setter=nullptr;void* resetter=nullptr;
     if(api_.export_address("nvml","nvmlDeviceSetGpuLockedClocks",&setter)!=DC_OK || !setter
         || api_.export_address("nvml","nvmlDeviceResetGpuLockedClocks",&resetter)!=DC_OK || !resetter){
         data_.message="NVML frequency-lock Set/Reset exports unavailable";return false;}
-    dc_capabilities caps{};bool caps_read=false;
-    for(int n=0;n<3;++n){caps={};caps.size=sizeof(caps);if(api_.capabilities(gpu_,&caps)==DC_OK
-        && (caps.present&(DC_C_GFX_MIN|DC_C_GFX_MAX))==(DC_C_GFX_MIN|DC_C_GFX_MAX)
-        && range_valid(caps.gfx_min,caps.gfx_max)){caps_read=true;break;}}
-    if(!caps_read){data_.message="Lockable bounds unreadable; captured tables retained. Retry capabilities.";return false;}
     std::vector<FrequencyClockRow> rows;
     for(int attempt=0;attempt<3 && rows.empty();++attempt) {
         size_t count=0;if(api_.lockable_clocks(gpu_,nullptr,0,&count)!=DC_OK || !count || count>4096)continue;
@@ -102,11 +107,10 @@ bool FrequencyLock::discover() {
         if(valid && !candidate.empty())rows=std::move(candidate);
     }
     if(rows.empty()){data_.message="Lockable-clock table geometry/read unavailable; Retry capabilities. Captured rows retained.";return false;}
-    // The ABI setter snaps against rows.back(), the top memory clock. The
-    // corresponding cached cap must agree; other memory rows can differ.
-    if(rows.back().graphics_mhz.front()!=caps.gfx_min || rows.back().graphics_mhz.back()!=caps.gfx_max){
-        data_.message="Top-memory lockable table and capability bounds disagree; Retry capabilities.";return false;}
-    data_.rows=std::move(rows);data_.minimum_mhz=caps.gfx_min;data_.maximum_mhz=caps.gfx_max;
+    // The ABI setter snaps against rows.back(), the top memory clock, and takes its bounds from it. The
+    // table moves with the core offset, unlike the capabilities, which are read once per opened GPU.
+    const uint32_t lowest=rows.back().graphics_mhz.front(),highest=rows.back().graphics_mhz.back();
+    data_.rows=std::move(rows);data_.minimum_mhz=lowest;data_.maximum_mhz=highest;
     data_.tables_current=true;data_.nvml_capable=true;data_.message="Current-adapter lockable tables read; these are not the V/F curve's boost ceiling.";return true;
 }
 void FrequencyLock::observe_clock(const dc_clk_lock_status& status) {
@@ -125,7 +129,7 @@ void FrequencyLock::observe_clock(const dc_clk_lock_status& status) {
 FrequencyLockData FrequencyLock::read() {
     Guard guard(api_,gpu_);
     if(!guard.held || !identity_ok()) {
-        data_.tables_current=false;data_.current_known=false;data_.legacy_known=false;
+        data_.tables_current=false;data_.current_known=false;data_.legacy_known=data_.adaptive_known=false;
         if(needs_cleanup()){data_.ownership.confirmed=false;data_.ownership.recovery=true;}
         data_.message="GPU identity or handle lock unreadable/changed; no frequency operation issued.";return data_;
     }
@@ -145,6 +149,7 @@ FrequencyLockData FrequencyLock::read() {
         if(!read_legacy_owned(owned)){
             data_.ownership.confirmed=false;data_.ownership.recovery=true;data_.message="Owned legacy P0 status unreadable; Release remains required.";
         } else if(!owned)data_.ownership={};
+        else if(legacy_verified_){data_.ownership.confirmed=true;data_.ownership.recovery=false;} // after a read that failed
     }
     return data_;
 }
@@ -199,14 +204,27 @@ FrequencyLockResult FrequencyLock::hold_legacy_p0() {
     int32_t owned=0;if(!read_legacy_owned(owned)){out.message="Legacy P0 ownership unreadable";return out;}
     if(owned && data_.ownership.mode!=FrequencyLockMode::legacy_p0){out.message="Untracked legacy P0 request; complete handover before acquiring";return out;}
     if(!identity_ok()){out.message="GPU identity changed during P0 preflight; no request issued";return out;}
-    data_.ownership={FrequencyLockMode::legacy_p0,false,true,{}};
+    data_.ownership={FrequencyLockMode::legacy_p0,false,true,{}};legacy_verified_=false;
     dc_outcome result{};dc_status status=DC_E_FAILED;out.may_have_changed=true;
     try {status=api_.legacy_hold(gpu_,&result);}catch(...){/* keep uncertain owned request visible */}
     const bool read=identity_ok() && read_legacy_owned(owned);
     if(read && !owned)data_.ownership={};
-    else if(read && status==DC_OK && result.ok){data_.ownership.confirmed=true;data_.ownership.recovery=false;out.ok=true;}
+    else if(read && status==DC_OK && result.ok){data_.ownership.confirmed=legacy_verified_=true;data_.ownership.recovery=false;out.ok=true;}
     if(!out.ok && read && !owned && terminated(result.message) && result.message[0])out.message=result.message;
     else out.message=out.ok?"Legacy P0 and top memory band verified; this is not a maximum-core clock lock.":"Legacy P0 was not confirmed; inspect/release its retained session ownership.";
+    data_.message=out.message;return out;
+}
+FrequencyLockResult FrequencyLock::set_adaptive(bool on) {
+    FrequencyLockResult out;Guard guard(api_,gpu_);
+    if(!guard.held || !identity_ok()){out.message="GPU identity or handle lock unavailable";return out;}
+    read_adaptive();
+    if(!data_.adaptive_known || !data_.adaptive_available){
+        out.message=data_.adaptive_known?"Adaptive clocking is unavailable on this GPU/driver":"Adaptive clocking could not be read; nothing was written";return out;}
+    dc_outcome result{};dc_status status=DC_E_FAILED;out.may_have_changed=true;
+    try {status=api_.adaptive_set(gpu_,on?1:0,&result);}catch(...){}
+    read_adaptive();
+    out.ok=status==DC_OK && result.ok && data_.adaptive_known && data_.adaptive_available && data_.adaptive_on==on;
+    out.message=out.ok?(on?"Adaptive clocking is on":"Adaptive clocking is off"):"Adaptive clocking was not confirmed. "+std::string(terminated(result.message)?result.message:"");
     data_.message=out.message;return out;
 }
 FrequencyLockResult FrequencyLock::release_locked() {
@@ -218,7 +236,7 @@ FrequencyLockResult FrequencyLock::release_locked() {
             data_.ownership.confirmed=false;data_.ownership.recovery=true;out.message="Owned P0 status unreadable; no release issued";return out;}
         if(!owned){data_.ownership={};out.ok=true;out.message="Owned P0 request is already absent";return out;}
         if(!identity_ok()){data_.ownership.confirmed=false;data_.ownership.recovery=true;out.message="GPU changed during P0 release preflight";return out;}
-        dc_outcome result{};out.may_have_changed=true;dc_status status=DC_E_FAILED;
+        dc_outcome result{};out.may_have_changed=true;legacy_verified_=false;dc_status status=DC_E_FAILED;
         try {status=api_.legacy_release(gpu_,&result);}catch(...){}
         if(identity_ok() && read_legacy_owned(owned) && owned==0){data_.ownership={};out.ok=status==DC_OK && result.ok;out.message="Legacy P0 ownership released; fan policy is unchanged";}
         else {data_.ownership.confirmed=false;data_.ownership.recovery=true;out.message="P0 release unconfirmed; owned recovery retained";}

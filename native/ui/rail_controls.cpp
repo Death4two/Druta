@@ -99,7 +99,10 @@ std::array<RailRow, DC_RAILS_COUNT> RailControls::read(std::optional<double>* nv
 std::array<RailReadout, DC_RAILS_COUNT> RailControls::readouts(bool with_limits,
     std::optional<double>* nvvdd_effective_mv) {
     if (nvvdd_effective_mv) nvvdd_effective_mv->reset();
-    for (auto& r : last_readouts_) r.stale = true;
+    for (auto& r : last_readouts_) {
+        r.stale = true; r.skipped = false;
+        if (with_limits) r.boost_mv.reset(); // an older one is not passed off as the one of this read
+    }
     Lock guard(api_, gpu_);
     if (!guard.held || !identity(api_, gpu_, target_)) return last_readouts_;
     dc_rails_state_set states{}; bool states_ok = false;
@@ -122,9 +125,8 @@ std::array<RailReadout, DC_RAILS_COUNT> RailControls::readouts(bool with_limits,
         if (with_limits && !listing) continue;
         if (with_limits) {
             out.listed = (set.present & (1u << rail)) != 0;
-            out.boost_mv.reset();
-            // The core reports the state's boost, else 0.0: Python's "_boost_mv" default.
-            if (out.listed && std::isfinite(set.rails[rail].boost_mv)) out.boost_mv = set.rails[rail].boost_mv;
+            // Without the rail's state the core reports 0.0 here, which is no reading.
+            if (out.listed && set.rails[rail].absolute_ok == 1 && std::isfinite(set.rails[rail].boost_mv)) out.boost_mv = set.rails[rail].boost_mv;
         }
         if (api_.state && !states_ok) continue; // transient: keep the last reading, marked stale
         out.state.reset();

@@ -50,6 +50,11 @@ inline bool report(bool ok, const char* file, int line, const std::string& what)
     }
     return ok;
 }
+// A function, so that a temporary behind either side lives until both are compared and printed.
+template <typename A, typename E>
+void equal(const A& actual, const E& expected, const char* file, int line, const char* name) {
+    report(actual == expected, file, line, name + (" is " + text(actual)) + ", expected " + text(expected));
+}
 
 }  // namespace test
 
@@ -60,13 +65,7 @@ inline bool report(bool ok, const char* file, int line, const std::string& what)
 
 // Report and continue; both sides are printed when they can be.
 #define CHECK(expression) test::report(static_cast<bool>(expression), __FILE__, __LINE__, #expression)
-#define CHECK_EQ(actual, expected)                                                            \
-    do {                                                                                      \
-        const auto& actual_ = (actual);                                                       \
-        const auto& expected_ = (expected);                                                   \
-        test::report(actual_ == expected_, __FILE__, __LINE__,                                \
-                     std::string(#actual " is ") + test::text(actual_) + ", expected " + test::text(expected_)); \
-    } while (false)
+#define CHECK_EQ(actual, expected) test::equal((actual), (expected), __FILE__, __LINE__, #actual)
 // Report and leave the test: what follows would be meaningless.
 #define REQUIRE(expression) \
     do {                    \

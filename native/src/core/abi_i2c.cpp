@@ -5,6 +5,12 @@
 #include "core/slot.h"
 #include <cstdio>
 #include <cstring>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 using PciFn = int(DRUTA_CDECL*)(void*, unsigned*, unsigned*, unsigned*, unsigned*);
@@ -37,6 +43,78 @@ bool target_ok(dc_gpu* handle) {
     if (other && (!druta::same_slot(other->slot, selected->slot) || (other->devid && *other->devid != selected->devid) || (other->subsys && *other->subsys != subsys))) return false;
     return true;
 }
+// Tuning tools hold this mutex while they work on a page of a controller.
+class SequenceMutex {
+#ifdef _WIN32
+    HANDLE handle_ = nullptr; bool held_ = false;
+public:
+    SequenceMutex() {
+        handle_ = CreateMutexW(nullptr, FALSE, L"Global\\Access_I2C_Sequence");
+        if (!handle_) handle_ = OpenMutexW(SYNCHRONIZE, FALSE, L"Global\\Access_I2C_Sequence");
+        const DWORD waited = handle_ ? WaitForSingleObject(handle_, 1000) : WAIT_FAILED;
+        held_ = waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED;
+    }
+    ~SequenceMutex() { if (held_) ReleaseMutex(handle_); if (handle_) CloseHandle(handle_); }
+    bool ok() const { return held_ || !handle_; }
+#else
+public:
+    bool ok() const { return true; }
+#endif
+    SequenceMutex(const SequenceMutex&) = delete;
+    SequenceMutex& operator=(const SequenceMutex&) = delete;
+};
+void write_error(dc_error* error, const druta::backend::I2cWriteResult& r) {
+    char message[160]{};
+    if (!r.geometry_ok) { error_set(error, DC_ERR_MALFORMED, "I2C packet or payload changed; write may have occurred"); return; }
+    if (r.status == 1) std::snprintf(message, sizeof(message), "The controller answered but kept its %svalue", r.unchanged ? "old " : "own ");
+    else std::snprintf(message, sizeof(message), "The NVIDIA driver refused the I2C write (status %d)%s", r.status, r.unchanged ? "" : "; write may have occurred");
+    error_set(error, DC_ERR_TRANSIENT, message);
+}
+dc_status paged_transaction(dc_gpu* gpu, std::uint32_t port, std::uint32_t addr, std::uint32_t page, std::uint32_t reg,
+    std::uint8_t* data, std::uint32_t count, bool write, bool may_select, dc_error* error) {
+    using namespace druta::backend;
+    if (!gpu || !data || (error && error->size != sizeof(dc_error))) return DC_E_ARGUMENT;
+    if (port > 255 || addr < 8 || addr > 0x77 || page > 1 || reg > 255 || count < 1 || count > 32 || (write && (reg != 0x22 || count != 2))) {
+        error_set(error, DC_ERR_INVALID, "Invalid I2C page, register or route"); return DC_E_ARGUMENT;
+    }
+    if constexpr (sizeof(void*) != 8) { error_set(error, DC_ERR_UNSUPPORTED, "NVAPI Ex I2C packet geometry is not qualified on 32-bit processes"); return DC_E_UNAVAILABLE; } else {
+        druta::LockGuard guard(gpu->gpu.lock());
+        if (!target_ok(gpu)) { error_set(error, DC_ERR_IDENTITY, "Fresh NVAPI PCI target verification failed"); return DC_E_UNAVAILABLE; }
+        const auto sender = gpu->gpu.nvapi.get<I2cExFn>(kWriteEx), reader = gpu->gpu.nvapi.get<I2cExFn>(kReadEx);
+        if (!reader || (!sender && write)) { error_set(error, DC_ERR_UNSUPPORTED, "NVAPI Ex I2C interface unavailable"); return DC_E_UNAVAILABLE; }
+        void* const handle = gpu->gpu.nvapi.gpu;
+        const SequenceMutex sequence;
+        if (!sequence.ok()) { error_set(error, DC_ERR_TRANSIENT, "Another program is using the I2C bus"); return DC_E_FAILED; }
+        const auto fetch = [&](std::uint32_t at, std::uint8_t* out, std::uint32_t size) {
+            for (int i = 0; i < 2; ++i) { const auto r = i2c_exchange_bytes(reader, handle, port, addr, at, out, size, false); if (r.geometry_ok && r.status == 0) return true; }
+            return false;
+        };
+        constexpr std::uint8_t expected[]{4, 0x16, 0xa8, 2, 0};
+        std::uint8_t id[5]{}, home = 0, now = 0;
+        if (!fetch(0xad, id, 5) || !fetch(0, &home, 1)) { error_set(error, DC_ERR_TRANSIENT, "The controller did not answer"); return DC_E_FAILED; }
+        if (std::memcmp(id, expected, sizeof(id)) != 0 || home > 1) { error_set(error, DC_ERR_IDENTITY, "Not an MP29816"); return DC_E_UNAVAILABLE; }
+        const auto selected = static_cast<std::uint8_t>(page);
+        if (home != selected) {
+            if (!may_select || !sender) { error_set(error, DC_ERR_UNSUPPORTED, "The controller has its other page selected"); return DC_E_UNAVAILABLE; }
+            const auto r = i2c_write_checked(sender, reader, handle, port, addr, 0, &selected, 1);
+            if (r.status != 0) {
+                if (!r.unchanged) (void)i2c_write_checked(sender, reader, handle, port, addr, 0, &home, 1);
+                write_error(error, r); return DC_E_FAILED;
+            }
+        }
+        std::uint8_t local[32]{}; bool ok = false; I2cWriteResult sent{};
+        if (write) { sent = i2c_write_checked(sender, reader, handle, port, addr, reg, data, count); ok = sent.status == 0; }
+        else ok = fetch(reg, local, count);
+        const bool same_page = fetch(0, &now, 1) && now == selected;
+        bool back = home == selected;
+        for (int i = 0; i < 3 && !back; ++i) back = i2c_write_checked(sender, reader, handle, port, addr, 0, &home, 1).status == 0;
+        if (!target_ok(gpu)) { error_set(error, DC_ERR_IDENTITY, write ? "GPU identity changed after write; write may have occurred" : "GPU identity changed during read"); return DC_E_FAILED; }
+        if (!ok) { if (write) write_error(error, sent); else error_set(error, DC_ERR_TRANSIENT, "The controller did not answer"); return DC_E_FAILED; }
+        if (!same_page || !back) { error_set(error, DC_ERR_TRANSIENT, same_page ? "The controller's previous page could not be selected again" : "Another program changed the controller's page"); return DC_E_FAILED; }
+        if (!write) std::memcpy(data, local, count);
+        error_set(error, DC_ERR_NONE, ""); return DC_OK;
+    }
+}
 dc_status transaction(dc_gpu* gpu, std::uint32_t port, std::uint32_t addr, std::uint32_t reg, std::uint32_t width,
                       std::uint32_t value, bool write, std::uint32_t* out, dc_error* error) {
     if (!gpu || (!write && !out) || (error && error->size != sizeof(dc_error))) return DC_E_ARGUMENT;
@@ -64,7 +142,7 @@ dc_status bytes_transaction(dc_gpu* gpu, std::uint32_t family, std::uint32_t por
     std::uint32_t reg, std::uint8_t* data, std::uint32_t count, bool write, dc_error* error) {
     if (!gpu || !data || (error && error->size != sizeof(dc_error))) return DC_E_ARGUMENT;
     if (port > 255 || addr > 127 || reg > 255 || count < 1 || count > 32 ||
-        (write && !(family < 7 ? druta::backend::i2c_controller_payload(family, reg, data, count)
+        (write && !(family < 6 ? druta::backend::i2c_controller_payload(family, reg, data, count)
                                : druta::backend::i2c_board_payload(family, addr, reg, data, count)))) {
         error_set(error, DC_ERR_INVALID, "Invalid I2C controller packet or route"); return DC_E_ARGUMENT;
     }
@@ -90,11 +168,21 @@ dc_status bytes_transaction(dc_gpu* gpu, std::uint32_t family, std::uint32_t por
         }
         auto fn = gpu->gpu.nvapi.get<druta::backend::I2cExFn>((!write || indexed) ? kReadEx : kWriteEx);
         if (!fn) { error_set(error, DC_ERR_UNSUPPORTED, "NVAPI Ex I2C interface unavailable"); return DC_E_UNAVAILABLE; }
+        if (write && family == 6) {
+            const auto reader = gpu->gpu.nvapi.get<druta::backend::I2cExFn>(kReadEx);
+            const auto sent = druta::backend::i2c_write_checked(fn, reader, gpu->gpu.nvapi.gpu, port, addr, reg, data, count);
+            if (!target_ok(gpu)) { error_set(error, DC_ERR_IDENTITY, "GPU identity changed after write; write may have occurred"); return DC_E_FAILED; }
+            if (sent.status != 0) { write_error(error, sent); return DC_E_FAILED; }
+            error_set(error, DC_ERR_NONE, ""); return DC_OK;
+        }
         std::uint8_t local[32]{}; if (write) std::memcpy(local, data, count);
         const auto result = druta::backend::i2c_exchange_bytes(fn, gpu->gpu.nvapi.gpu, port, addr, reg, local, count, write, indexed, family==3);
         if (!target_ok(gpu)) { error_set(error, DC_ERR_IDENTITY, write ? "GPU identity changed after write; write may have occurred" : "GPU identity changed during read"); return DC_E_FAILED; }
         if (!result.geometry_ok) { error_set(error, DC_ERR_MALFORMED, write ? "I2C packet or payload changed; write may have occurred" : "I2C packet geometry changed during read"); return DC_E_FAILED; }
-        if (result.status != 0) { error_set(error, DC_ERR_TRANSIENT, write ? "I2C write failed; write may have occurred" : "I2C read failed"); return DC_E_FAILED; }
+        if (result.status != 0) {
+            char message[128]{}; std::snprintf(message, sizeof(message), "NVAPI I2C %s failed with status %d%s", write ? "write" : "read", result.status, write ? "; write may have occurred" : "");
+            error_set(error, DC_ERR_TRANSIENT, message); return DC_E_FAILED;
+        }
         if (!write) std::memcpy(data, local, count);
         error_set(error, DC_ERR_NONE, ""); return DC_OK;
     }
@@ -119,6 +207,14 @@ dc_status indexed_transaction(dc_gpu* gpu, std::uint32_t port, std::uint32_t add
 
 }
 extern "C" {
+DC_API dc_status DC_CALL dc_i2c_paged_read(dc_gpu* gpu, uint32_t port, uint32_t addr, uint32_t page, uint32_t reg, uint8_t* out, uint32_t count, uint32_t may_select, dc_error* error) {
+    try { return paged_transaction(gpu, port, addr, page, reg, out, count, false, may_select != 0, error); }
+    catch (...) { error_set(error, DC_ERR_TRANSIENT, "I2C read failed unexpectedly"); return DC_E_FAILED; }
+}
+DC_API dc_status DC_CALL dc_i2c_paged_write(dc_gpu* gpu, uint32_t port, uint32_t addr, uint32_t page, uint32_t reg, const uint8_t* data, uint32_t count, dc_error* error) {
+    try { return paged_transaction(gpu, port, addr, page, reg, const_cast<uint8_t*>(data), count, true, true, error); }
+    catch (...) { error_set(error, DC_ERR_TRANSIENT, "I2C write failed unexpectedly; write may have occurred"); return DC_E_FAILED; }
+}
 DC_API dc_status DC_CALL dc_i2c_indexed_read(dc_gpu* gpu, uint32_t port, uint32_t addr, uint32_t index, uint8_t* out, dc_error* error) {
     try { return indexed_transaction(gpu, port, addr, index, out, error); }
     catch (...) { error_set(error, DC_ERR_TRANSIENT, "I2C read failed unexpectedly"); return DC_E_FAILED; }

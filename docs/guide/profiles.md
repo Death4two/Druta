@@ -7,23 +7,45 @@ versions in `%LOCALAPPDATA%\Thermetery\Druta\profiles`.
 Saving reads what is applied to the card, not your staged edits. Loading checks
 every item against the card before the first write, keeps one common undo for the
 whole profile and reports each result. A profile never ticks XOC, Rail limits or
-I2C rail for you.
+I2C rail for you. If a load fails, the reason stands below the profile bar.
+
+A full profile also holds settings that a card reports but cannot change, such as power
+policies on a BIOS without a power limit. They are left alone while they still match, and
+the result names them. If one differs, nothing is applied.
+
+A core or memory offset above the card's present limit is lowered to that limit, and the result says so. That happens
+when the limit was raised in the BIOS limits while the profile was saved: on GTX 16, RTX 20 and newer cards a profile does
+not hold that change. Raise the limit first, then load the profile.
+
+Voltages that go up, from the driver or over I2C, are set before the clocks, and
+voltages that go down after them, so the faster clocks never run on the lower voltage.
+Undo works the other way round.
+
+### BIOS clocks and limits
+
+On Tesla to Pascal cards a full profile also holds the values you changed in the BIOS
+sections, such as the XBAR and SYS ratios and maximums. If they differ from the running
+ones, Druta lists the changes and asks before it restarts the graphics driver. The screen
+goes black for a few seconds, Druta opens again and loads the rest of the profile.
+**Load without these** skips them.
+
+A profile saved with the original BIOS values takes such changes back. A profile from an
+older Druta version says nothing about them; save it again to include them. **Undo** does
+not change BIOS values back, and **Apply on startup** skips them.
 
 ## Quick slots
 
-The Classic layout has a profile bar with five numbered buttons; each applies its
-profile. The selector shows and changes the assignments.
+Both layouts have the same profile bar with the slots 1 to 5. Each card has its own
+five: with another card in the PC you see that card's slots. A click on a slot
+selects its profile and **Apply** loads it. Empty slots are grey.
 
-**Save...** stores the present settings in the library or a slot:
+To save, click **Save...** and then the slot. A slot that is already in use is replaced
+and keeps its name. Everything Druta can read together is saved.
 
-| Capture | Contents |
-| --- | --- |
-| **Daily / Advanced** | Offsets, power, fan, boost and other everyday settings |
-| **V/F curve** | The complete curve |
-| **Full tune** | Everything Druta can capture together |
-
-Click an empty slot to save into it, or right-click a used one to replace it.
-Focused has **Save profile...** and **Load profile...** at the top of the window.
+The selector shows all profiles of this card and changes what a slot holds.
+**Profile actions > Save profile...** and **Load profile...** use a file you choose, for
+the daily settings only: power, memory, core, boost, fan, clock and voltage offsets. Load
+other profile files with **Profile catalog... > Choose profile files...**.
 
 ## Apply on startup
 
@@ -32,6 +54,8 @@ Druta stores a copy of the profile in a Windows scheduled task that runs 30
 seconds after you sign in, applies it once and stays in the notification area.
 Click its icon to open the window.
 
+- The task starts Druta with administrator rights from the folder it is in. On a PC
+  that others use too, keep Druta in a folder that only administrators can change.
 - The copy does not follow later changes. Clear and tick the box again to update
   it, and also after you move the Druta folder.
 - After a crash, a power loss or an unclean shutdown the profile is skipped for
@@ -46,7 +70,7 @@ Click its icon to open the window.
 - It is skipped when Druta cannot save a complete Undo point first, for example on
   a full disk.
 - If the driver does not answer yet, Druta tries again for a minute.
-- **Profile actions > Disable startup profile** (Classic) removes the task even if the file
+- **Profile actions > Disable startup profile** removes the task even if the file
   or the card is gone.
 
 ## Profile catalog

@@ -102,4 +102,80 @@ Outcome LegacyP0::request(bool& acquired) {
     return {true, ""};
 }
 
+namespace {
+constexpr std::uint32_t kAdaptive = 3, kOff = 6, kOn = 7;
+using PowerMizerGetFn = int(DRUTA_CDECL*)(void*, std::uint32_t, std::uint32_t, std::uint32_t*);
+using PowerMizerSetFn = int(DRUTA_CDECL*)(void*, std::uint32_t, std::uint32_t, std::uint32_t);
+}  // namespace
+
+AdaptiveClocking::State AdaptiveClocking::read(Values& values) {
+    values = {};
+    Nvapi& a = gpu_.nvapi;
+    if (!(a.ok && a.interface(nvapi_id::PowerMizerInfoGet) && a.interface(nvapi_id::PowerMizerInfoSet) &&
+          gpu_.pairing_error.empty()))
+        return State::unavailable;
+    auto arch = telemetry_.arch();
+    if (!arch) return State::unreadable;
+    if (!DC_ARCH_BEFORE_PASCAL(*arch) && *arch != DC_ARCH_PASCAL) return State::unavailable;
+    bool any = false, on = false;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        std::uint32_t value = 0;
+        const int status = a.get<PowerMizerGetFn>(nvapi_id::PowerMizerInfoGet)(a.gpu, sources[i], kAdaptive, &value);
+        if (refused(status)) continue;
+        if (status != 0 || (value != kOff && value != kOn)) return State::unreadable;
+        values[i] = value;
+        any = true;
+        on = on || value == kOn;
+    }
+    return !any ? State::unavailable : on ? State::on : State::off;
+}
+
+AdaptiveClocking::State AdaptiveClocking::read() {
+    Values values;
+    return read(values);
+}
+
+Outcome AdaptiveClocking::write(const Values& wanted) {
+    Nvapi& a = gpu_.nvapi;
+    int failed = 0;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (!wanted[i]) continue;
+        const int status = a.get<PowerMizerSetFn>(nvapi_id::PowerMizerInfoSet)(a.gpu, sources[i], kAdaptive, wanted[i]);
+        if (status != 0 && !failed) failed = status;
+    }
+    if (failed) return {false, "adaptive clocking request failed (NVAPI status " + std::to_string(failed) + ")"};
+    Values after;
+    const State state = read(after);
+    if (state == State::unavailable || state == State::unreadable) return {false, "adaptive clocking could not be read back"};
+    if (after != wanted) return {false, "the driver did not keep the adaptive clocking request"};
+    return {true, state == State::on ? "adaptive clocking is on" : "adaptive clocking is off"};
+}
+
+Outcome AdaptiveClocking::set(bool on) {
+    Values before;
+    const State state = read(before);
+    if (state == State::unavailable) return {false, "adaptive clocking is unavailable on this GPU/driver"};
+    if (state == State::unreadable) return {false, "adaptive clocking could not be read; nothing was written"};
+    Values wanted = before;
+    for (auto& value : wanted)
+        if (value) value = on ? kOn : kOff;
+    if (!original_) original_ = before;
+    Outcome out = write(wanted);
+    if (!out.ok) {
+        const Outcome back = write(before);
+        out.message += back.ok ? "; the earlier setting is back" : "; the earlier setting could not be put back";
+        if (back.ok && *original_ == before) original_.reset();
+    } else if (*original_ == wanted) {
+        original_.reset();
+    }
+    return out;
+}
+
+Outcome AdaptiveClocking::restore() {
+    if (!original_) return {true, "adaptive clocking was not changed"};
+    Outcome out = write(*original_);
+    if (out.ok) original_.reset();
+    return out;
+}
+
 }  // namespace druta::backend

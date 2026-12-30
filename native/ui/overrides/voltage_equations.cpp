@@ -16,6 +16,7 @@ constexpr std::size_t kInfoSize = kHeader + kCapacity * kInfoStride,
 constexpr std::uint32_t kInfoCommand = 0x2080A0B5, kControlCommand = 0x2080A0B6;
 constexpr std::uint32_t kInfoExport = 0x8D49471C, kControlExport = 0x4C75C9FE;
 static_assert(kInfoSize == 0xE0408 && kControlSize == 0x100408);
+constexpr int kCompareRow = 1, kConstantRow = 3, kPolynomialRow = 6;  // loaded row types; 3 is also a quadratic
 constexpr int kNoEquation = 0xFFFF, kMicrovolts = 2;  // a row's next link and output type
 constexpr std::int64_t kInt32Max = INT32_MAX;
 
@@ -254,6 +255,51 @@ Json read_equations(dc_gpu* gpu) {
         false, [](dc_gpu* stale) { dc_rm_transport_reset(stale, DC_TRANSPORT_POWER); });
 }
 void check_equations(const Json& observation) { decode(observation); }
+
+Json equation_digest(const Json& observation) {
+    Definitions loaded = decode(observation);
+    for (std::size_t index = 0; index < kCapacity; ++index) {
+        const std::size_t at = kHeader + index * kControlStride;
+        if (loaded.has(static_cast<std::int64_t>(index)) && loaded.control[at] == kConstantRow &&
+            f32(loaded.control, at + 0x14) == 0 && f32(loaded.control, at + 0x18) == 0)
+            std::fill_n(loaded.control.begin() + static_cast<std::ptrdiff_t>(at), kControlStride, std::uint8_t{0});
+    }
+    return {{"info", sha256(loaded.info)}, {"control", sha256(loaded.control)}};
+}
+
+Json move_equation_inputs(const Json& observation, const Json& inputs) {
+    Definitions loaded = decode(observation);
+    for (const Json& input : inputs) {
+        require(integer_in(member(input, "equation"), 0, kCapacity - 1) && integer_in(member(input, "term"), -1, 12) &&
+                    integer_in(member(input, "variable"), 0, 254) && integer_in(member(input, "locked"), 0, 254),
+                "Malformed VFE equation input");
+        const auto index = input["equation"].get<std::int64_t>();
+        const int term = input["term"].get<int>();
+        const std::size_t info = kHeader + static_cast<std::size_t>(index) * kInfoStride;
+        const std::size_t control = kHeader + static_cast<std::size_t>(index) * kControlStride;
+        const int type = loaded.info[info];
+        require(loaded.has(index) && type == loaded.info[info + 0x6C] && type == loaded.control[control] &&
+                    type == loaded.control[control + 0x7C] &&
+                    (term < 0 ? type == kCompareRow || type == kConstantRow : type == kPolynomialRow),
+                "The driver's equation differs from the BIOS");
+        std::uint8_t* variable = &loaded.info[info + 0x6D];
+        if (term >= 0) {
+            const int variables = loaded.control[control + 0x78], terms = variables + loaded.control[control + 0x79];
+            require(counts_understood(static_cast<std::size_t>(variables), static_cast<std::size_t>(terms - variables)) &&
+                        term < terms,
+                    "VFE polynomial variable/coefficient counts are not understood");
+            const std::size_t at = control + (term < variables ? 0x10 + 8 * term : 0x28 + 8 * (term - variables));
+            require(loaded.control[at] == 2, "The driver's equation differs from the BIOS");
+            variable = &loaded.control[at + 4];
+        }
+        require(*variable == input["variable"], "The driver's equation differs from the BIOS");
+        *variable = input["locked"].get<std::uint8_t>();
+    }
+    Json result = observation;
+    result["info_hex"] = hex(loaded.info);
+    result["control_hex"] = hex(loaded.control);
+    return result;
+}
 
 Json equation_row(EquationEdit edit, const Json& observation, const Json& index) {
     return row_of(edit, decode(observation), index);

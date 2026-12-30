@@ -10,6 +10,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -106,6 +107,9 @@ struct StaticCapabilities {
     std::string mem_type = "unknown";
     std::optional<std::uint32_t> mem_div;
     std::optional<OffsetRange> core_off_range, mem_off_range;
+
+    // Takes over what is missing here. Known values stay, also when the later read failed.
+    void fill(const StaticCapabilities& later);
 };
 
 // NVML architecture enum (nvbackend.GPU.ARCH_*), or nullopt. When source is given and the
@@ -191,6 +195,20 @@ public:
     const Pstate20Clock* pstate20_clock(const Pstates20& info, std::uint32_t ctype) const;
 
 private:
+    // The channel count of the card's thermal sensors, found by a search of one driver call per channel. It is
+    // used directly once two searches agree, and searched again after a failed read and now and then.
+    struct ThermalChannels { std::uint32_t count = 0, agreed = 0, reads = 0; } thermal_channels_;
+    // The locks are only shown, and their read is by far the slowest of a poll: a result is used for a few
+    // seconds unless this handle has written a lock since.
+    struct LockState {
+        std::chrono::steady_clock::time_point read;
+        std::uint32_t writes = 0;
+        std::vector<std::uint32_t> domains;
+        std::optional<double> point_mv;
+        std::optional<std::pair<std::uint32_t, std::uint32_t>> clocks_mhz;
+    };
+    std::optional<LockState> locks_;
+    std::optional<LockState> read_locks();
     bool offset_handles_paired() const;
     // A successful local dispatch with split or inconclusive readback requires
     // fresh compatible reads. Only a previously verified split can explain disagreement.

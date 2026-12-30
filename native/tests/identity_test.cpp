@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <thread>
 
 using namespace fake;
 
@@ -313,8 +314,8 @@ TEST(identity_core_voltage_falls_back_to_the_older_reader) {
     CHECK(!vcore(card));
 }
 
-TEST(identity_xbar_is_half_of_its_doubled_slot_from_fermi_to_maxwell) {
-    for (const u32 architecture : {DC_ARCH_FERMI, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, DC_ARCH_PASCAL}) {
+TEST(identity_xbar_is_half_of_its_doubled_slot_from_fermi_to_pascal) {
+    for (const u32 architecture : {DC_ARCH_FERMI, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, DC_ARCH_PASCAL, 6u}) {
         Card card;
         card.set_nvml_architecture(architecture);
         card.nvapi_struct<nv::AllClocksPriv>(id::AllClocksPriv, [](nv::AllClocksPriv& pc) {
@@ -323,7 +324,7 @@ TEST(identity_xbar_is_half_of_its_doubled_slot_from_fermi_to_maxwell) {
         });
         auto t = sized<dc_telemetry>();
         CHECK(dc_gpu_read_telemetry(card.open(), &t) == DC_OK);
-        CHECK(architecture == DC_ARCH_PASCAL ? !(t.present & DC_T_XBAR) : (t.present & DC_T_XBAR) && t.xbar == 700);
+        CHECK(architecture == 6 ? !(t.present & DC_T_XBAR) : (t.present & DC_T_XBAR) && t.xbar == 700);
     }
 }
 
@@ -404,6 +405,56 @@ TEST(identity_one_failed_reader_leaves_every_other_value) {
         entry = healthy;
         CHECK_EQ(telemetry(card.open()).present, all);
     }
+}
+
+TEST(identity_thermal_channels_are_searched_only_until_they_are_known) {
+    Card card;
+    int calls = 0;
+    bool busy = false;
+    u32 channels = 3;
+    card.nvapi_struct<nv::ThermalSensorsEx>(id::ThermalSensors, [&](nv::ThermalSensorsEx& tx) {
+        ++calls;
+        if (busy || tx.mask >> channels) return -1;
+        for (u32 k = 0; k < channels; ++k) tx.temps[k] = static_cast<i32>((50 + k) * 256);
+        return 0;
+    });
+    dc_gpu* gpu = card.open();
+    const auto polled = [&] { calls = 0; return telemetry(gpu); };
+    channels = 1;  // one poor answer is not taken for the card's channel count
+    CHECK_EQ(polled().temp_sensor_count, 1u);
+    channels = 3;
+    for (int poll = 0; poll < 2; ++poll) { CHECK_EQ(polled().temp_sensor_count, 3u); CHECK_EQ(calls, 4); }
+    CHECK_EQ(polled().temp_hotspot, 52.0);
+    CHECK_EQ(calls, 1);
+    busy = true;
+    CHECK(!(polled().present & DC_T_TEMP_HOTSPOT));
+    busy = false;  // and a failed read ends with the whole set again
+    CHECK_EQ(polled().temp_sensor_count, 3u);
+    channels = 4;  // a count that grew is found as well
+    u32 seen = 0;
+    for (int poll = 0; poll < 70; ++poll) seen = polled().temp_sensor_count;
+    CHECK_EQ(seen, 4u);
+}
+
+TEST(identity_locks_are_read_again_after_each_lock_write) {
+    Card card;
+    Lock lock(card);
+    dc_gpu* gpu = card.open();
+    const auto reads = [&] { card.calls.clear(); telemetry(gpu); return card.count("BoostLock"); };
+    CHECK_EQ(telemetry(gpu).present & DC_T_VF_LOCK_MV, 0u);
+    CHECK_EQ(reads(), 0u);  // the last result is still fresh
+    dc_outcome out{};
+    CHECK(dc_gpu_vf_lock_set(gpu, 900000, 0, 0, &out) == DC_OK);
+    CHECK(out.ok);
+    CHECK_EQ(telemetry(gpu).vf_lock_mv, 900.0);
+    CHECK(dc_gpu_vf_lock_clear(gpu, 0, 0, 0, 0, &out) == DC_OK);
+    CHECK(out.ok);
+    CHECK_EQ(telemetry(gpu).present & DC_T_VF_LOCK_MV, 0u);
+    lock.get_status = -1;  // a failed read is not kept: the next poll asks again
+    std::this_thread::sleep_for(std::chrono::milliseconds(2600));
+    CHECK(reads() > 0 && reads() > 0);
+    lock.get_status = 0;
+    CHECK(telemetry(gpu).present & DC_T_VF_LOCKED);
 }
 
 TEST(identity_telemetry_works_with_either_library_alone) {

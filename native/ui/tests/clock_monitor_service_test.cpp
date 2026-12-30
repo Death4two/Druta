@@ -99,6 +99,12 @@ int main(){
     // Malformed classifier output is a transient miss, not a lost capability.
     response.count=33;++jitter.input.sample_id;data=jitter.service.update(classify,jitter.input);CHECK(data.available&&data.stale&&!data.message.empty());
     jitter.service.reset();++jitter.input.sample_id;data=jitter.service.update(nullptr,jitter.input);CHECK(!data.available&&data.rows.empty());
+    // GTX 10 and older: domain 1 is empty and the tile pairs with the doubled XBAR slot.
+    Feeder pascal;pascal.feed(3796000,3795000,99,1.05,15,2);
+    response.rows[1]=domain(1,"",0,0,1,"unpopulated");response.rows[2]=domain(16,"XBAR2CLK",3670000,3668000,2,"likely");
+    pascal.t.xbar=1835;++pascal.input.sample_id;pascal.input.now_seconds+=1;
+    const auto paired=pascal.service.update(classify,pascal.input).readings[1];
+    CHECK(paired.available&&paired.domain==16&&paired.scale==2&&paired.a_mhz==1835&&paired.b_mhz==1834);
     // Row unit normalization: doubled frequency versus raw PCIe geometry.
     auto doubled=domain(15,"GPC2CLK",3000000,2970000,2);auto normalized=normalize_clock_domain(doubled,15);
     CHECK(normalized.a=="3000.0 MHz"&&normalized.delta=="-30.0"&&normalized.band=="warn");

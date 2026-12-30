@@ -21,7 +21,7 @@ DC_API dc_status DC_CALL dc_i2c_write(dc_gpu* gpu, uint32_t port, uint32_t addr7
                                       uint32_t width, uint32_t value, dc_error* error);
 /* Block read (1..32 bytes) and family-scoped volatile controller write.
  * Family values: NCT3933=1, NCP4206=2, uP9512R=3, iCX=4,
- * MP2888=5, MP29816=6. Board layouts, checked per chip address: EVGA Classified=7,
+ * MP2888=5. Board layouts, checked per chip address: MP2988 beside an MP29816=6, EVGA Classified=7,
  * Galax HOF=8, CHL8318 / MSI Lightning=9, VT1165=10, EVGA K|NGP|N RTX 2080 Ti=11,
  * ASUS ROG=12. Identity and exact readback remain caller duties. */
 DC_API dc_status DC_CALL dc_i2c_read_bytes(dc_gpu*, uint32_t port, uint32_t addr7, uint32_t reg,
@@ -33,6 +33,14 @@ DC_API dc_status DC_CALL dc_i2c_controller_write(dc_gpu*, uint32_t family, uint3
  * following plain read returns the byte. Both happen under one GPU lock. */
 DC_API dc_status DC_CALL dc_i2c_indexed_read(dc_gpu*, uint32_t port, uint32_t addr7, uint32_t index,
                                               uint8_t* out, dc_error* error);
+/* One register on one page (0 or 1) of an MPS MP29816, under one GPU lock: checks the controller's device ID, selects
+ * the page if another one is selected, transfers, and selects the previous page again. Without may_select nothing is
+ * ever written: a register on the other page is DC_E_UNAVAILABLE. A write takes only the offset register 0x22 (2 bytes),
+ * and DC_OK means that it read back exactly. */
+DC_API dc_status DC_CALL dc_i2c_paged_read(dc_gpu*, uint32_t port, uint32_t addr7, uint32_t page, uint32_t reg,
+                                            uint8_t* out, uint32_t count, uint32_t may_select, dc_error* error);
+DC_API dc_status DC_CALL dc_i2c_paged_write(dc_gpu*, uint32_t port, uint32_t addr7, uint32_t page, uint32_t reg,
+                                             const uint8_t* data, uint32_t count, dc_error* error);
 #ifdef __cplusplus
 }
 #endif

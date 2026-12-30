@@ -15,9 +15,9 @@ static dc_gpu_identity target() {
 }
 static TimingSnapshot snapshot() {
     TimingSnapshot s; s.ok=s.top_band=s.memory_clock_stable=true; s.slot="00000000:09:00.0"; s.codename="AD102";
-    s.helper_token="current-helper-token"; s.memory_before_mhz=s.memory_after_mhz=10000; s.pstate_before=s.pstate_after=0; s.offset_before=s.offset_after=0;
-    s.broadcast={{"REG_A","DOCUMENTED",0x100,0xa5a51234},{"REG_B","",0x108,0x87654321}};
-    s.fields={{"tA","REG_A","",0,3,15},{"tB","REG_A","",8,15,255},{"tC","REG_B","",16,23,255}};
+    s.memory_before_mhz=s.memory_after_mhz=10000; s.pstate_before=s.pstate_after=0; s.offset_before=s.offset_after=0;
+    s.broadcast={{"REG_A",0x100,0xa5a51234},{"REG_B",0x108,0x87654321}};
+    s.fields={{"tA","REG_A","",0,3,15,false},{"tB","REG_A","",8,15,255,false},{"tC","REG_B","",16,23,255,false}};
     return s;
 }
 static bool rejected(const ProfileJson& p,const dc_gpu_identity& id,const TimingSnapshot& s) {
@@ -31,7 +31,7 @@ int main() {
     auto bad=doc; bad["target"]["uuid"]="GPU-other"; CHECK(rejected(bad,id,s));
     bad=doc; bad["target"]["slot"]="0000:10:00.0"; CHECK(rejected(bad,id,s));
     bad=doc; bad["codename"]="OTHER"; CHECK(rejected(bad,id,s));
-    bad=doc; bad["band"]["memory_mhz"]=9999; CHECK(rejected(bad,id,s));
+    bad=doc; bad["band"]["memory_mhz"]=9990; CHECK(rejected(bad,id,s));
     bad=doc; bad["band"]["memory_offset"]=1; CHECK(rejected(bad,id,s));
     bad=doc; bad["fields"][2]["offset"]=0x10c; CHECK(rejected(bad,id,s));
     bad=doc; bad["fields"][2]["lo"]=15; CHECK(rejected(bad,id,s));
@@ -44,17 +44,17 @@ int main() {
     bad=doc; bad["fields"][2]["extra"]=1; CHECK(rejected(bad,id,s));
     bad=doc; bad["version"]=2; CHECK(rejected(bad,id,s));
     bad=doc; bad["fields"]=ProfileJson::array(); CHECK(rejected(bad,id,s));
-    auto changed=s; changed.fields[2].inferred=true; CHECK(rejected(doc,id,changed));
-    changed=s; changed.fields[2].structural=true; CHECK(rejected(doc,id,changed));
-    changed=s; changed.fields[2].overlapping=true; CHECK(rejected(doc,id,changed));
-    changed=s; changed.fields.push_back({"hidden","REG_A","",2,6,31}); CHECK(rejected(doc,id,changed));
+    auto changed=s; changed.fields[2].structural=true; CHECK(rejected(doc,id,changed));
+    changed=s; changed.fields.push_back({"hidden","REG_A","",2,6,31,false}); CHECK(rejected(doc,id,changed));
     changed=s; changed.fields.push_back(changed.fields[0]); CHECK(rejected(doc,id,changed));
-    changed=s; changed.broadcast[0].confidence="INFERRED"; CHECK(rejected(doc,id,changed));
     changed=s; changed.broadcast[1].offset=0x100; CHECK(rejected(doc,id,changed));
-    changed=s; changed.memory_after_mhz=9999; CHECK(rejected(doc,id,changed));
+    changed=s; changed.memory_before_mhz=changed.memory_after_mhz=9998; CHECK(!rejected(doc,id,changed)); // a rounding step
+    changed=s; changed.memory_clock_stable=false; CHECK(rejected(doc,id,changed));
     changed=s; changed.top_band=false; CHECK(rejected(doc,id,changed));
-    changed=s; changed.offset_after.reset(); CHECK(rejected(doc,id,changed));
-    changed=s; changed.codename="UNKNOWN"; CHECK(rejected(doc,id,changed));
+    // A card that reports no memory offset neither saves nor misses one.
+    changed=s; changed.offset_before.reset(); changed.offset_after.reset(); CHECK(!rejected(doc,id,changed));
+    const auto without=capture_timing_profile(id,changed,request); CHECK(without["band"]["memory_offset"].is_null() && !rejected(without,id,s));
+    changed=s; changed.codename="AD103"; CHECK(rejected(doc,id,changed));
     auto bad_id=id; std::strcpy(bad_id.slot,"0000:10:00.0"); CHECK(rejected(doc,bad_id,s));
     bad_id=id; bad_id.pairing_error[0]='x'; CHECK(rejected(doc,bad_id,s));
     bool capture_rejected=false; try { (void)capture_timing_profile(id,s,{{"tA",2},{"tA",2}}); } catch(const std::runtime_error&) {capture_rejected=true;}
@@ -66,10 +66,9 @@ int main() {
     CHECK(!editor.contains("registers"));
     auto current_only=capture_timing_editor_profile(id,s,{});CHECK(validate_timing_profile(current_only,id,s).size()==3);
     bool duplicate_staged=false;try{capture_timing_editor_profile(id,s,{{"tA",1},{"tA",2}});}catch(const std::runtime_error&){duplicate_staged=true;}CHECK(duplicate_staged);
-    s.aliases={{"t0","tB"}};
-    ProfileJson flat={{"fields",{{"tA",5},{"t0",77}}}};
+    ProfileJson flat={{"fields",{{"tA",5},{"tB",77}}}};
     CHECK(is_legacy_timing_profile(flat));auto flat_fields=validate_timing_profile(flat,id,s);
-    CHECK(flat_fields.size()==2&&flat_fields[0].field=="tB"&&flat_fields[0].value==77&&flat_fields[1].field=="tA");
+    CHECK(flat_fields.size()==2&&flat_fields[0].field=="tA"&&flat_fields[0].value==5&&flat_fields[1].field=="tB"&&flat_fields[1].value==77);
     const auto normalized=normalize_timing_profile(flat,id,s);CHECK(normalized["format"]=="druta-native-timing"&&normalized["target"]["uuid"]=="GPU-alternate");
     ProfileJson python={{"schema","druta.timing-profile"},{"version",1},{"capture",{{"source","nvtune decoded broadcast capture"},{"gpu",{{"slot","0000:09:00.0"},{"codename","AD102"}}},{"band",{{"memory_mhz_reported",10000},{"performance_band",true},{"pstate",0},{"matched_memory_state_mhz",10000}}},{"pending_modifications",ProfileJson::array()}}},{"fields",{{"tA",6},{"tB",55}}}};
     CHECK(validate_timing_profile(python,id,s).size()==2);
@@ -84,8 +83,7 @@ int main() {
     mixed=upstream;mixed["schema"]="druta.timing-profile";CHECK(!is_legacy_timing_profile(mixed)&&rejected(mixed,id,s));
     auto described=flat;described["name"]="Memory profile";described["description"]="informational";described["slot"]="0000:09:00.0";
     CHECK(is_legacy_timing_profile(described)&&validate_timing_profile(described,id,s).size()==2);
-    auto invalid_legacy=flat;invalid_legacy["fields"]["tB"]=77;CHECK(rejected(invalid_legacy,id,s));
-    invalid_legacy=flat;invalid_legacy["fields"]["T0"]=5;CHECK(rejected(invalid_legacy,id,s));
+    auto invalid_legacy=flat;invalid_legacy["fields"]["T0"]=5;CHECK(rejected(invalid_legacy,id,s));
     invalid_legacy=flat;invalid_legacy["fields"]["tA"]=true;CHECK(rejected(invalid_legacy,id,s));
     invalid_legacy=flat;invalid_legacy["fields"]["tA"]=16;CHECK(rejected(invalid_legacy,id,s));
     invalid_legacy=flat;invalid_legacy["registers"]=ProfileJson::object();CHECK(rejected(invalid_legacy,id,s));
@@ -95,12 +93,22 @@ int main() {
     invalid_legacy=python;invalid_legacy["capture"]["band"]["memory_mhz_reported"]=9000;CHECK(rejected(invalid_legacy,id,s));
     invalid_legacy=python;invalid_legacy["capture"]["band"]["performance_band"]=false;CHECK(rejected(invalid_legacy,id,s));
     invalid_legacy=upstream;invalid_legacy["fields"]={{"tA",3}};CHECK(rejected(invalid_legacy,id,s));
-    auto bad_alias=s;bad_alias.aliases.push_back({"T0","tA"});CHECK(rejected(flat,id,bad_alias));
-    bad_alias=s;bad_alias.aliases={{"t0","missing"}};CHECK(rejected(flat,id,bad_alias));
-    auto no_helper=s;no_helper.helper_token.clear();CHECK(rejected(flat,id,no_helper));
     auto unsafe=s;unsafe.fields[1].structural=true;CHECK(rejected(flat,id,unsafe));
-    unsafe=s;unsafe.fields[1].inferred=true;CHECK(rejected(flat,id,unsafe));
-    unsafe=s;unsafe.fields.push_back({"overlap","REG_A","",8,10,7});CHECK(rejected(flat,id,unsafe));
+    unsafe=s;unsafe.fields.push_back({"overlap","REG_A","",8,10,7,false});CHECK(rejected(flat,id,unsafe));
     CHECK(s.broadcast[0].value==0xa5a51234); // stage-only normalization
+    // Loading into the table: another card of this chip or another clock is fine, another chip is not.
+    auto other=doc;other["target"]={{"uuid","GPU-other"},{"slot","0000:01:00.0"}};other["band"]["memory_mhz"]=9000;
+    CHECK(rejected(other,id,s)&&timing_profile_values(other,s).size()==3&&timing_profile_values(other,s)[0]==TimingRequest({"tA",5}));
+    const auto refused=[&](const ProfileJson& p,const TimingSnapshot& at){try{(void)timing_profile_values(p,at);}catch(const std::runtime_error&){return true;}return false;};
+    other["codename"]="GA102";CHECK(refused(other,s));CHECK(refused(ProfileJson{{"power_limit_w",250}},s));CHECK(refused(ProfileJson::array(),s));
+    // The Python version names the chip only in its capture. The saved clock is told, not enforced.
+    auto saved=python;saved["capture"]["gpu"]["codename"]=s.codename;CHECK(!refused(saved,s)&&timing_profile_memory(saved)==saved["capture"]["band"]["memory_mhz_reported"].get<uint32_t>());
+    saved["capture"]["gpu"]["codename"]="GA102";CHECK(refused(saved,s));
+    CHECK(timing_profile_memory(doc)==doc["band"]["memory_mhz"].get<uint32_t>()&&!timing_profile_memory(ProfileJson{{"fields",{{"tA",3}}}})&&!timing_profile_memory(ProfileJson::array()));
+    // An nvtune file of a user, with its notes and one internal field.
+    ProfileJson note={{"name","fast"},{"description","mine"},{"applies_to","FAW and RRD"},{"fields",{{"tA",3},{"tC",9}}}};
+    auto inner=s;inner.fields[2].structural=true;const auto loaded=timing_profile_values(note,inner);CHECK(loaded.size()==1&&loaded[0]==TimingRequest({"tA",3}));
+    note["fields"]["tA"]=16;CHECK(refused(note,s));note["fields"]={{"missing",1}};CHECK(refused(note,s));note["fields"]=ProfileJson::object();CHECK(refused(note,s));
+    inner=s;inner.ok=false;CHECK(refused(doc,inner));inner=s;inner.top_band=false;CHECK(!refused(doc,inner));
     std::printf("timing_profile_test: %u checks passed\n",checks);
 }

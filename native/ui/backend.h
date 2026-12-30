@@ -56,10 +56,11 @@ struct ControlState {
     std::optional<double> current, low, high, stock, step;
     std::string unit, detail;
 };
-// xbar_ratio: domain is the relation index, the request a percentage of the core clock.
+// xbar_ratio: domain is the relation index, the request the XBAR clock per core clock (1 = equal).
 // direct_clock: domain is the private clock slot, the request a frequency in MHz (Maxwell and older).
 // driver_voltage: domain is the P-state, or DC_DRIVER_OVERVOLTAGE; the request an offset in mV.
-enum class AdvancedKind { clock_domain, nvvdd, msvdd, xbar_ratio, direct_clock, driver_voltage };
+// power_target: the board power limit in percent, only listed where the driver gives none in watts.
+enum class AdvancedKind { clock_domain, nvvdd, msvdd, xbar_ratio, direct_clock, driver_voltage, power_target };
 struct AdvancedId { AdvancedKind kind = AdvancedKind::clock_domain; uint32_t domain = 0; };
 enum class ClockCheck { unavailable, candidate, known_pattern, verified, recovery };
 struct AdvancedControl {
@@ -72,6 +73,7 @@ struct AdvancedControl {
     std::string observed_clocks;
     std::optional<uint32_t> observed_private_domain;
     std::string known_clocks;
+    bool driver_named = false; // known because this card's driver names the clock, not from a measured pattern
     bool tested_pattern = false; // usable without a test in this session
 };
 struct RailId { uint32_t rail = 0; uint32_t field = 0; };
@@ -119,6 +121,7 @@ struct I2cViewData {
     I2cFamily family = I2cFamily::mp2888;
     ControllerView controller;
     uint64_t selection_revision = 0;
+    uint64_t live_sequence = 0; // counts the readings in controller.live
     bool needs_clock_clamp = true;
     bool captured_preset = false, pending_preset = false;
     std::string preset_preview;
@@ -226,22 +229,22 @@ struct Command {
     enum class Operation { apply, stock, undo, save_profile, load_profile, apply_curve, reset_curve, set_xoc, set_rail_mode,
         i2c_scan, i2c_select, i2c_gate, i2c_read, i2c_verify, i2c_apply,
         i2c_recipe, i2c_reset, i2c_prepare_profile, i2c_save_profile, i2c_load_profile, i2c_stage_captured, i2c_apply_profile, i2c_release,
-        timings_select_helper, timings_read, timings_preview, timings_apply, timings_undo,
-        max_it, reset_controls, hold_curve_point, release_hold, save_curve_profile, i2c_zero_nct_outputs,
+        timings_start_driver, timings_read, timings_apply, timings_undo, timings_restore_initial, timings_keep, timings_save_profile,
+        max_it, reset_controls, hold_curve_point,
+        hold_max_point, // Boost Lock+: the highest curve point the voltage limit allows; value: no higher than this voltage in mV, 0 for the limit alone; enabled: keep the clock steady
+        release_hold, save_curve_profile, i2c_zero_nct_outputs,
         prepare_scoped_profile, save_scoped_profile, apply_scoped_profile, refresh_perf_diagnostics,
-        frequency_lock_apply, frequency_lock_max, frequency_legacy_p0_max_fan, frequency_lock_release, frequency_lock_refresh,
-        timings_preview_batch, timings_apply_batch, timings_restore_initial, timings_save_profile,
+        frequency_lock_apply, frequency_lock_max, frequency_legacy_p0, frequency_legacy_p0_max_fan, frequency_adaptive_clocking, frequency_lock_release, frequency_lock_refresh,
         refresh_power_arbitration, power_integral_read, power_integral_apply, power_integral_undo, power_integral_restore, power_integral_save, power_integral_preview_profile, power_integral_apply_profile, power_integral_undo_profile, power_integral_recover_profile,
         voltage_policy_read, voltage_policy_apply, voltage_policy_restore, voltage_policy_undo, voltage_policy_recover, voltage_policy_save,
         preflight_catalog_profile, apply_catalog_profile,
         voltage_tables_read, voltage_tables_apply, voltage_tables_restore, voltage_tables_undo, voltage_tables_recover, voltage_tables_save,
         voltage_limits_read, voltage_limits_apply, voltage_limits_restore, voltage_limits_rom, voltage_limits_undo, voltage_limits_recover, voltage_limits_save,
-        timings_capture_p0, timings_release_capture_hold,
         power_saving_read,power_saving_apply,power_saving_undo,power_saving_restore,power_saving_recover,power_saving_release,power_saving_save,
         clock_gating_read,clock_gating_apply,clock_gating_undo,clock_gating_restore,clock_gating_recover,clock_gating_release,clock_gating_save, save_fan_profile,
         power_weights_read,power_weights_preview,power_weights_prepare,power_weights_inspect,
         maxwell_power_read,maxwell_power_preview,
-        save_full_profile,timings_forget_helper,
+        save_full_profile,
         // Python restore_raised_limits_now and the headroom setting turned off:
         // take this session's hold raise off; the hold stays.
         restore_raised_limits, pascal_clock_read, pascal_clock_prepare, pascal_timing_read,
@@ -255,6 +258,8 @@ struct Command {
     I2cFamily i2c_family = I2cFamily::unknown;
     std::string i2c_recipe, i2c_field;
     bool i2c_full_scan = false;
+    bool i2c_auto_connect = false; // Only the remembered route and the known routes of i2c_family; no search beyond them.
+    bool i2c_scope_suggested = false; // Druta chose the family from the board maker: search it first, then the others.
     uint64_t i2c_selection_revision = 0;
     uint64_t i2c_preset_revision = 0;
     std::wstring profile_path;
@@ -264,13 +269,9 @@ struct Command {
     std::shared_ptr<const ExpertRequest> expert;
     // Immutable UI-owned display metadata snapshot; never a tuning request.
     std::shared_ptr<const PolicyAnnotations> annotation_snapshot;
-    std::shared_ptr<const GpuTask> task;
-    std::wstring timing_helper_path;
+    std::shared_ptr<const GpuTask> task;  // enabled: it captures requests that are the user's
+    std::wstring timing_driver_path; // timings_start_driver; empty: the installed or enclosed driver
     std::shared_ptr<const TimingEditorRequest> timing_editor;
-    std::string timing_field;
-    uint32_t timing_value = 0;
-    uint64_t timing_generation = 0;
-    bool timing_allow_hold = true;
     int64_t frequency_min_mhz = 0, frequency_max_mhz = 0;
     uint32_t integral_policy = 0, integral_raw = 0;
     bool integral_upper = false;
@@ -348,10 +349,7 @@ inline bool is_frequency_operation(Command::Operation operation) {
     return operation >= Command::Operation::frequency_lock_apply && operation <= Command::Operation::frequency_lock_refresh;
 }
 inline bool is_timing_operation(Command::Operation operation) {
-    return (operation >= Command::Operation::timings_select_helper && operation <= Command::Operation::timings_undo) ||
-        (operation >= Command::Operation::timings_preview_batch && operation <= Command::Operation::timings_save_profile) ||
-        operation==Command::Operation::timings_capture_p0 || operation==Command::Operation::timings_release_capture_hold ||
-        operation==Command::Operation::timings_forget_helper;
+    return operation >= Command::Operation::timings_start_driver && operation <= Command::Operation::timings_save_profile;
 }
 class IBackend {
 public:
@@ -360,7 +358,6 @@ public:
     // Installed before the worker starts. Only read-only discovery observes
     // cancellation; restoration and hardware writes always finish normally.
     virtual void configure_i2c_discovery(std::function<bool()>, std::function<void(const I2cDiscoveryProgress&)>, const std::wstring&) {}
-    virtual void configure_timing_capture_cancellation(std::function<bool()>) {}
     virtual void configure_clock_check_cancellation(std::function<bool()>) {}
     virtual std::vector<Device> enumerate() = 0;
     virtual bool open(const std::string& slot, std::string& error) = 0;
@@ -369,15 +366,14 @@ public:
     virtual ActionResult prepare_close() { ActionResult r; r.ok = true; return r; }
     virtual std::optional<I2cViewData> i2c_state() const { return {}; } // worker state only, no hardware reads
     virtual bool maintenance_needed() const { return false; }
-    // A timing helper or CUDA worker exit is still unconfirmed. maintenance_needed()
-    // includes it, but it is not V/F hold ownership.
-    virtual bool timing_exit_pending() const { return false; }
     virtual std::optional<TuningState> tuning_state() const { return {}; }
     virtual std::optional<FrequencyLockData> frequency_state() const { return {}; }
     virtual ActionResult maintain() { ActionResult r; r.ok = true; return r; }
     // Set on the worker before each read: whether the host shows the display-only
     // readouts (Classic). A backend skips their per-poll reads when they are hidden.
     virtual void set_live_readouts(bool) {}
+    // The rail part of those readouts alone, for Focused's rail panel.
+    virtual void set_rail_readouts(bool) {}
     // Set on the worker before each read: Classic's Power policies section is open.
     // With live readouts shown, a read then re-reads the policy table at most once a
     // second (Python refresh_power_policies, POLICY_REFRESH_S). Read-only.
@@ -386,6 +382,7 @@ public:
     virtual LiveData rediscover_capabilities() { return read(true); }
     virtual ActionResult execute(const Command& command) = 0;
 };
-// markers: tracks voltage limits raised for a hold across a crash. Unset for tools and headless runs.
-std::unique_ptr<IBackend> create_core_backend(std::shared_ptr<HeadroomMarkers> markers = {});
+// markers: tracks voltage limits raised for a hold across a crash, steady: the changes for a steady clock.
+// Unset for tools and headless runs.
+std::unique_ptr<IBackend> create_core_backend(std::shared_ptr<HeadroomMarkers> markers = {}, std::shared_ptr<SteadyRecords> steady = {});
 }

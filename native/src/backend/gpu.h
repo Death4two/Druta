@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -61,6 +62,13 @@ public:
     // Serializes driver access by the owner (the UI thread writes while a
     // background poll reads), as nvbackend's _synchronized RLock does.
     Mutex& lock() { return lock_; }
+
+    // By RM command: the size of the older parameter layout the driver last took (rm_layouts.h), 0 for the
+    // current one. Under lock().
+    std::map<std::uint32_t, std::uint32_t> rm_older_layouts;
+
+    // Counts this handle's own V/F and clock lock writes: telemetry reads the locks anew after each. Under lock().
+    std::uint32_t lock_writes = 0;
 
 private:
     std::string pair();

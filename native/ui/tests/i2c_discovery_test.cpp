@@ -13,7 +13,7 @@ int failures=0;
 void check(bool value,const char* label){if(!value){++failures;std::printf("FAIL: %s\n",label);}}
 struct Fake {
     dc_gpu_identity id{};uint8_t port=2,address=0x12;int reads=0,writes=0,locks=0,fail_reads=0,cancel_at=-1;
-    bool cancel=false,partial=false,present=true;std::vector<I2cDiscoveryProgress> progress;
+    bool cancel=false,partial=false,present=true,answers_zero=false;std::vector<I2cDiscoveryProgress> progress;
     Fake(){id.size=sizeof(id);id.nvapi_ok=id.nvapi_selected=1;id.nvapi_handle=7654321;id.nvapi_devid=0x9876;id.nvapi_subsys=0x12345678;
         std::snprintf(id.slot,sizeof(id.slot),"0000:9e:00.0");std::snprintf(id.uuid,sizeof(id.uuid),"GPU-route-test-alternate");}
     dc_gpu* gpu(){return reinterpret_cast<dc_gpu*>(this);}
@@ -22,11 +22,12 @@ Fake& fake(dc_gpu* gpu){return *reinterpret_cast<Fake*>(gpu);}
 dc_status DC_CALL identity(const dc_gpu* gpu,dc_gpu_identity* out){*out=reinterpret_cast<const Fake*>(gpu)->id;return DC_OK;}
 dc_status DC_CALL lock(dc_gpu* gpu){++fake(gpu).locks;return DC_OK;}
 dc_status DC_CALL unlock(dc_gpu* gpu){--fake(gpu).locks;return DC_OK;}
-dc_status DC_CALL bytes(dc_gpu* gpu,uint32_t port,uint32_t address,uint32_t reg,uint8_t* out,uint32_t count,dc_error*) {
+dc_status DC_CALL bytes(dc_gpu* gpu,uint32_t port,uint32_t address,uint32_t reg,uint8_t* out,uint32_t count,dc_error* error) {
     auto& f=fake(gpu);++f.reads;check(f.locks>0,"read-only discovery serialized on selected GPU");
     if(f.cancel_at>0 && f.reads>=f.cancel_at)f.cancel=true;
-    if(f.fail_reads-->0 || port!=f.port || address!=f.address || count!=1 || !out)return DC_E_UNAVAILABLE;
+    if(f.fail_reads-->0 || port!=f.port || address!=f.address || count!=1 || !out){if(error)std::snprintf(error->message,sizeof(error->message),"status -1");return DC_E_UNAVAILABLE;}
     if(reg==0x5d)*out=f.present?0x39:0;else if(reg==0x5e)*out=0x33;
+    else if(reg==0 && f.answers_zero)*out=0x11;
     else if(reg==5)*out=0;else if(reg>=1 && reg<=3){if(f.partial)return DC_E_UNAVAILABLE;*out=static_cast<uint8_t>(reg*2);}
     else return DC_E_UNAVAILABLE;return DC_OK;
 }
@@ -60,6 +61,36 @@ void discovery(){
     Command apply;apply.operation=Command::Operation::i2c_apply;apply.i2c_field="out1";apply.value=0;
     check(!s.execute(apply).ok && f.writes==0,"explicit Apply revalidates current controller identity before any write");
 }
+void suggested_scope(){
+    // Druta's own guess only decides what comes first; it never hides a controller of another family.
+    Command guess=scan();guess.i2c_scope_suggested=true;
+    {Fake f;I2cSession s(api(f),f.gpu(),f.id);check(s.execute(guess).ok && s.data().selected && f.progress.back().completed==48 && f.progress.back().total==48,"a right guess ends the scan after its own family");}
+    guess.i2c_family=I2cFamily::galax_hof;
+    {Fake f;I2cSession s(api(f),f.gpu(),f.id);check(s.execute(guess).ok && s.data().family==I2cFamily::nct3933,"a wrong guess goes on to the other families");
+     const auto revision=s.data().selection_revision;check(s.execute(guess).ok && s.data().selection_revision==revision && f.progress.back().total==3,"a wrong guess still reconnects the selected controller");}
+    {Fake f;I2cSession s(api(f),f.gpu(),f.id);guess.i2c_scope_suggested=false;s.execute(guess);check(!s.data().selected && f.writes==0,"the user's own choice searches only that family");}
+}
+void auto_connect(const std::wstring& path){
+    // Read-only and short: the remembered route first, then only the routes of the board maker's family.
+    Command c=scan();c.i2c_auto_connect=true;
+    {Fake f;I2cSession s(api(f),f.gpu(),f.id);check(s.execute(c).ok && s.data().selected && !s.data().gate && f.writes==0,"Auto connect selects the maker's controller, without the gate or a write");}
+    c.i2c_family=I2cFamily::galax_hof;
+    {Fake f;I2cSession s(api(f),f.gpu(),f.id);const auto r=s.execute(c);
+     check(!s.data().selected && f.progress.back().total==3 && f.reads<20 && r.message.find("no Galax / KFA2 HOF")!=std::string::npos,"no answer ends it without searching other families or listing the bus");}
+    {Fake f;remember_i2c_route(path,hint(f));I2cSession s(api(f,path),f.gpu(),f.id);check(s.execute(c).ok && s.data().family==I2cFamily::nct3933,"a remembered controller comes before the maker's family");}
+    c.i2c_family=I2cFamily::unknown;
+    {Fake f;I2cSession s(api(f,path),f.gpu(),f.id);check(s.execute(c).ok && s.data().selected,"a remembered controller connects on a board of an unknown maker");}
+    {Fake f;I2cSession s(api(f),f.gpu(),f.id);check(s.execute(c).ok && !s.data().selected && f.reads==0 && !f.progress.back().running,"an unknown maker without a remembered controller touches nothing");}
+}
+void nothing_found(){
+    // An unknown board: the report names every port, not only the one the known boards use.
+    Fake f;f.present=false;f.answers_zero=true;f.port=2;f.address=0x40;I2cSession s(api(f),f.gpu(),f.id);
+    auto r=s.execute(scan());
+    check(r.message.find("Card 9876, board 5678:1234")!=std::string::npos && r.message.find("answer: port 2: 40")!=std::string::npos,"an empty scan lists the port and address that answer");
+    f.answers_zero=false;f.port=200;r=s.execute(scan());
+    check(r.message.find("none on ports 0 to 9 (status -1)")!=std::string::npos,"a silent bus reports the driver's reason");
+    check(f.writes==0 && !s.data().selected,"the report writes nothing and selects nothing");
+}
 void partial_cancel(){
     Fake f;f.port=0;f.address=0x10;auto a=api(f);a.discovery_progress=[&f](const auto& p){f.progress.push_back(p);if(p.running && p.completed>0 && !p.candidates.empty())f.cancel=true;};
     I2cSession s(a,f.gpu(),f.id);const auto r=s.execute(scan());
@@ -85,8 +116,8 @@ void cached(const std::wstring& path){
     check(!full.progress.empty() && full.progress.back().total>48,"Full scan bypasses cache and retains all-family scope");
 }
 }
-int main(){discovery();partial_cancel();wchar_t directory[MAX_PATH]{};GetTempPathW(MAX_PATH,directory);
+int main(){discovery();nothing_found();partial_cancel();wchar_t directory[MAX_PATH]{};GetTempPathW(MAX_PATH,directory);
     const auto path=(std::filesystem::path(directory)/(L"druta-i2c-discovery-test-"+std::to_wstring(GetCurrentProcessId())+L".json")).wstring();
-    std::filesystem::remove(path);cached(path);std::filesystem::remove(path);
+    std::filesystem::remove(path);auto_connect(path);std::filesystem::remove(path);cached(path);std::filesystem::remove(path);
     std::printf("I2C discovery: %d failures\n",failures);return failures?1:0;
 }

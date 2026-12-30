@@ -3,6 +3,7 @@
 //
 // prepare() and execute() against a simulated machine.
 #include "machine.h"
+#include "overrides/core_curve.h"
 #include "power_relationships.h"
 
 using namespace druta::ui::overrides;
@@ -94,6 +95,403 @@ TEST(transaction_stacks_edits_and_undoes_them_in_order) {
         CHECK_EQ(machine.maximum(), maximum);
     }
     CHECK(original.in(machine, false) && active_receipt(machine, machine.target).is_null());
+}
+
+TEST(transaction_locks_the_core_clock_curve_and_undoes_it) {
+    Machine machine(core_curve_bios());
+    const Original original(machine);
+    const Json edit{{"changes", {{kBoostLock, true}}}};
+    const auto loaded = [&](int index) { return f32(machine.speedo_control, index * 0xA0 + 0x70); };
+    CHECK(loaded(1) == 105 && loaded(3) == FLT_MAX);
+    const Json applied = machine.apply(edit);
+    CHECK_EQ(applied["runtime_verified_fields"], Json{kBoostLock});
+    CHECK(loaded(1) == -5 && loaded(3) == 0);
+    CHECK_EQ(f32(machine.speedo_control, 0xA0 + 0x6C), -5.0f);
+    CHECK_EQ(active_change(machine, kSlot, kBoostLock)["id"], applied["id"]);
+    CHECK(active_change(machine, kSlot, "power.2.maximum").is_null());
+    CHECK(fixes_core_curve(applied) && !fixes_core_curve(nullptr) && !fixes_core_curve(Json::object()));
+    Json capped = applied;
+    capped["core_curve_contracts"]["after"]["1"]["minimum"] = -10.0;
+    CHECK(!fixes_core_curve(capped));
+    CHECK_EQ(loaded(2), 105.0f);
+    CHECK_EQ(machine.count("restart"), 1u);
+    CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+    CHECK(original.in(machine, false) && loaded(1) == 105 && loaded(3) == FLT_MAX);
+    CHECK(active_change(machine, kSlot, kBoostLock).is_null());
+
+    // A driver that keeps other limits than those of its image: the change is taken back.
+    machine.quiet();
+    machine.on_observe = [&] {
+        if (!machine.count("restart")) return;
+        put_f32(machine.speedo_control, 0xA0 + 0x70, 105);
+    };
+    const Json undone = machine.run(prepare(machine.card.gpu, edit, machine));
+    CHECK_EQ(undone["state"], "rolled-back");
+    CHECK(contains(undone["message"], "temperature limits the driver loaded"));
+    CHECK(original.in(machine, false));
+}
+
+TEST(transaction_locks_the_crossbar_and_sys_clock_curves_too) {
+    Machine machine(core_curve_bios(105, FLT_MAX, true));
+    const Original original(machine);
+    const Json edit{{"changes", {{kBoostLock, true}}}};
+    const auto reads = [&](int equation) { return machine.voltage.control[control_at(equation) + 0x14]; };
+    const auto compares = [&](int equation) { return machine.voltage.info[info_at(equation) + 0x6D]; };
+    CHECK(reads(10) == 6 && compares(12) == 6 && reads(13) == 6 && reads(15) == 6);
+    const Json applied = machine.apply(edit);
+    CHECK_EQ(applied["runtime_verified_fields"], Json{kBoostLock});
+    CHECK(reads(10) == 1 && compares(12) == 1 && reads(13) == 1);
+    CHECK_EQ(reads(15), 6);  // the voltage the memory needs
+    CHECK(fixes_core_curve(applied));
+    CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+    CHECK(original.in(machine, false) && reads(10) == 6 && compares(12) == 6);
+
+    // Two parts of the edit the driver may ignore: the change is taken back.
+    for (const bool term : {true, false}) {
+        machine.quiet();
+        machine.on_observe = [&] {
+            if (machine.count("restart") != 1) return;
+            if (term) machine.voltage.control[control_at(13) + 0x14] = 6;
+            else machine.voltage.info[info_at(12) + 0x6D] = 6;
+        };
+        const Json undone = machine.run(prepare(machine.card.gpu, edit, machine));
+        CHECK_EQ(undone["state"], "rolled-back");
+        CHECK(contains(undone["message"], "crossbar and SYS clock equations"));
+        CHECK(original.in(machine, false));
+    }
+    machine.on_observe = [] {};
+
+    // A driver whose equations are not those of the BIOS is refused before anything changes.
+    machine.voltage.info[info_at(12) + 0x6D] = 2;
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, edit, machine); }), "equation differs from the BIOS"));
+}
+
+namespace {
+const Json kBoostEdit{{"changes", {{kBoostLock, true}}}};
+Json with_boost(Json edit) {
+    edit["changes"][kBoostLock] = true;
+    return edit;
+}
+// Undoes the newest change, one after the other, as Druta offers them.
+int undo_everything(Machine& machine) {
+    int undone = 0;
+    for (Json receipt; !(receipt = recovery_receipt(machine, kSlot)).is_null() && undone < 5; ++undone) {
+        machine.quiet();
+        const Json restored = machine.run(receipt, true);
+        if (!CHECK(restored["state"] == "restored")) std::printf("  %s\n", restored["message"].dump().c_str());
+    }
+    return undone;
+}
+}  // namespace
+
+// A BIOS change while the boost runs, and both at once: one restart loads both, and only the boost ends with
+// the next start of the driver.
+TEST(transaction_loads_a_bios_change_together_with_the_boost) {
+    const auto cap = [](Machine& machine) { return f32(machine.speedo_control, 0xA0 + 0x70); };
+    for (const bool running : {true, false}) {
+        Machine machine(core_curve_bios());
+        const Json below = machine.apply(kPowerEdit);
+        const Original original(machine);
+        Json boost = kBoostEdit;
+        boost[kTemperatureOnly] = true;
+        Json edit = power(520);
+        Json first;
+        if (running) first = machine.apply(boost);
+        else (edit = with_boost(edit))[kTemperatureOnly] = true;
+        machine.quiet();
+        const Json applied = machine.apply(edit);
+        CHECK_EQ(machine.count("restart"), 1u);
+        CHECK(!applied["changes"].contains(kBoostLock) && !applied.contains(kLayer) && !applied.contains(kOneStart));
+        CHECK(contains(applied["message"], "a restart of Windows ends Temp Boost"));
+        CHECK(machine.maximum() == 520000 && cap(machine) == -5.0f);
+        CHECK(machine.values == applied["after"] && machine.values != original.values);
+        // The boost is the newest change, above the edit and what was there before.
+        const Json layer = active_receipt(machine, machine.target);
+        CHECK(layer[kOneStart] == true && layer[kTemperatureOnly] == true && fixes_core_curve(layer));
+        CHECK(layer["parent"] == applied["path"] && applied["parent"] == below["path"]);
+        CHECK_EQ(layer["id"], active_change(machine, kSlot, kBoostLock)["id"]);
+        if (running) CHECK_EQ(state_of(load_receipt(machine, path_of(first))), "restored");
+        end_unloaded(machine.card.gpu, machine);
+        CHECK_EQ(active_receipt(machine, machine.target)["id"], layer["id"]);
+
+        // Another change on top of both, then the driver starts again: the changes stay, the boost ends.
+        const Json more = machine.apply(power(530));
+        CHECK(machine.maximum() == 530000 && cap(machine) == -5.0f && more["parent"] == applied["path"]);
+        machine.boot();
+        CHECK(machine.maximum() == 530000 && cap(machine) == 105.0f);
+        end_unloaded(machine.card.gpu, machine);
+        CHECK_EQ(active_receipt(machine, machine.target)["id"], more["id"]);
+        CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+        CHECK(machine.maximum() == 520000);
+
+        // Turned on again and off: only the boost goes.
+        machine.apply(kBoostEdit);
+        CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+        CHECK(machine.maximum() == 520000 && cap(machine) == 105.0f);
+        CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+        CHECK(original.in(machine, false));
+        CHECK_EQ(undo_everything(machine), 1);
+    }
+}
+
+// The window asks it whether to hold the clock after the restart: only for a boost that is newly turned on.
+TEST(transaction_names_the_boost_that_an_edit_turns_on) {
+    Machine machine(core_curve_bios());
+    CHECK(new_boost(prepare(machine.card.gpu, power(520), machine), machine).is_null());
+    CHECK(new_boost(prepare(machine.card.gpu, kBoostEdit, machine), machine)["changes"][kBoostLock] == true);
+    Json both = with_boost(power(520));
+    both[kTemperatureOnly] = true;
+    const Json layer = new_boost(prepare(machine.card.gpu, both, machine), machine);
+    CHECK(fixes_core_curve(layer) && layer[kTemperatureOnly] == true);
+    machine.apply(both);
+    CHECK(new_boost(prepare(machine.card.gpu, power(530), machine), machine).is_null());
+}
+
+// A recovery without the window undoes what the registry holds, not the boost that ends by itself.
+TEST(transaction_recovery_skips_the_boost_of_one_start) {
+    Machine machine(core_curve_bios());
+    const Original original(machine);
+    const Json edit = machine.apply(with_boost(power(520)));
+    const Json boost = active_receipt(machine, machine.target);
+    const Json left = without_one_start(boost, machine);
+    CHECK_EQ(left["id"], edit["id"]);
+    CHECK_EQ(state_of(load_receipt(machine, path_of(boost))), "restored");
+    CHECK_EQ(active_receipt(machine, machine.target)["id"], edit["id"]);
+    CHECK_EQ(state_of(machine.run(left, true)), "restored");
+    CHECK(original.in(machine, false) && active_receipt(machine, machine.target).is_null());
+    // On its own it is all there is to undo.
+    const Json alone = machine.apply(kBoostEdit);
+    CHECK_EQ(without_one_start(alone, machine)["id"], alone["id"]);
+}
+
+// Changes that the crossbar and SYS curves, the driver flags and the voltage inputs are part of.
+TEST(transaction_loads_other_kinds_of_changes_below_the_boost) {
+    Machine machine(core_curve_bios(105, FLT_MAX, true));
+    const Original original(machine);
+    const auto reads = [&](int equation) { return machine.voltage.control[control_at(equation) + 0x14]; };
+    machine.apply(kBoostEdit);
+    const Json edits[] = {power(520), {{"clock_vf_changes", {{"clock_vf.smoothening", false}}}}, {{"named_changes", {{kSpeedo, 2100}}}}};
+    for (const Json& edit : edits) {
+        const Json applied = machine.apply(edit);
+        CHECK(reads(10) == 1 && reads(13) == 1 && machine.values == applied["after"]);
+        CHECK(fixes_core_curve(active_receipt(machine, machine.target)));
+    }
+    CHECK_EQ(undo_everything(machine), 4);
+    CHECK(original.in(machine, false) && reads(10) == 6);
+    // What replaces the whole image or checks every input of the model stays separate, and says what to do.
+    const Json iddq{{"named_changes", {{"RmPmgrIddqNvvddOverride", 19500}}}};
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, [&] { Json both = iddq; both["changes"][kBoostLock] = true; return both; }(), machine); }),
+                   "Apply this change first, then turn on Boost Lock+"));
+    machine.apply(kBoostEdit);
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, iddq, machine); }), "For this change, first turn off Boost Lock+"));
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, kBoostEdit, machine); }), "is on already"));
+}
+
+// The change and its boost are one step: without a crash both are there or neither is, and after a crash at
+// any point everything can be undone.
+TEST(transaction_undoes_a_change_with_the_boost_after_every_interruption) {
+    for (const bool running : {true, false}) {
+        Machine machine(core_curve_bios());
+        const Original original(machine);
+        const auto prepared = [&] {
+            if (running) machine.apply(kBoostEdit);
+            const Json receipt = prepare(machine.card.gpu, running ? power(520) : with_boost(power(520)), machine);
+            machine.quiet();
+            return receipt;
+        };
+        CHECK_EQ(state_of(machine.run(prepared())), "active");
+        const std::vector<std::string> calls = machine.log;
+        CHECK_EQ(undo_everything(machine), 2);
+        for (const Break& stop : interruptions(calls)) {
+            const std::string where = describe(stop, calls), &call = calls[static_cast<std::size_t>(stop.at) - 1];
+            const Json receipt = prepared();
+            machine.stop = stop;
+            Json result;
+            try {
+                result = machine.run(receipt);
+            } catch (const Crash&) {
+            }
+            CHECK(machine.count("restart") <= 2);
+            if (!stop.crash) {
+                const bool applied = result["state"] == "active";
+                // A failed read is repeated. After the restart a failed write or save only keeps the boost in the registry.
+                if (!CHECK(applied ? call != "restart" && call != "registry"
+                                   : machine.values == original.values && machine.maximum() == 450000))
+                    std::printf("  %s after %s: %s\n", result["state"].dump().c_str(), where.c_str(), result["message"].dump().c_str());
+                if (applied) CHECK(machine.maximum() == 520000 && f32(machine.speedo_control, 0xA0 + 0x70) == -5.0f);
+            }
+            machine.quiet();
+            undo_everything(machine);
+            if (!CHECK(original.in(machine, false) && recovery_receipt(machine, kSlot).is_null())) std::printf("  after %s\n", where.c_str());
+        }
+    }
+}
+
+// The next start of the driver, for example after a crash, is without it.
+TEST(transaction_boost_lock_lasts_for_one_start_of_the_driver) {
+    const Json edit{{"changes", {{kBoostLock, true}}}};
+    Machine machine(core_curve_bios());
+    const Json below = machine.apply(kPowerEdit);
+    const Original original(machine);
+    const Json applied = machine.apply(edit);
+    CHECK(applied[kOneStart] == true && machine.values == original.values && machine.running != original.running);
+    CHECK(contains(applied["message"], "a restart of Windows ends it"));
+    CHECK(!below.contains(kOneStart) && !applied.contains(kTemperatureOnly));
+
+    // While it is loaded it stays listed, and the BIOS that other changes start from is not the one of the registry.
+    end_unloaded(machine.card.gpu, machine);
+    CHECK_EQ(active_change(machine, kSlot, kBoostLock)["id"], applied["id"]);
+    // What cannot be read now decides nothing.
+    machine.boot();
+    const Bytes rom = machine.running;
+    machine.running.resize(16);
+    end_unloaded(machine.card.gpu, machine);
+    CHECK_EQ(active_change(machine, kSlot, kBoostLock)["id"], applied["id"]);
+    machine.running = rom;
+    // The driver started again: nothing is left of it, and the change below is the active one.
+    CHECK(original.in(machine, false));
+    end_unloaded(machine.card.gpu, machine);
+    CHECK(active_change(machine, kSlot, kBoostLock).is_null());
+    CHECK_EQ(active_receipt(machine, machine.target)["id"], below["id"]);
+    CHECK_EQ(state_of(load_receipt(machine, path_of(applied))), "restored");
+
+    // Temp Boost is the same change under its own name.
+    Json temperature = edit;
+    temperature[kTemperatureOnly] = true;
+    const Json second = machine.apply(temperature);
+    CHECK(second[kTemperatureOnly] == true && second[kOneStart] == true && fixes_core_curve(second));
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, edit, machine); }), "is on already"));
+    CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+    CHECK(original.in(machine, false));
+
+    // A registry that cannot be written back keeps the change, and the message says so.
+    machine.quiet();
+    machine.on_write = [&] { if (machine.count("write") == 1) fail("denied"); };
+    const Json kept = machine.apply(edit);
+    machine.on_write = [] {};
+    CHECK(!kept.contains(kOneStart) && contains(kept["message"], "also stays after a restart of Windows"));
+    machine.quiet();
+    CHECK(machine.values != original.values);
+    CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+    CHECK(original.in(machine, false));
+}
+
+TEST(transaction_undoes_every_edit_in_one_go) {
+    Machine machine(core_curve_bios());
+    const Original original(machine);
+    machine.apply(kPowerEdit);
+    machine.apply({{"clock_vf_changes", {{"clock_vf.smoothening", false}}}});
+    machine.apply({{"changes", {{kBoostLock, true}}}});
+    CHECK(!active_change(machine, kSlot, "power.2.maximum").is_null());  // below the newest one
+    const Applied applied(machine);
+    machine.quiet();
+    Json last = restore_all(active_receipt(machine, machine.target), machine);
+    CHECK_EQ(state_of(last), "restored");
+    CHECK_EQ(machine.count("restart"), 3u);
+    CHECK(original.in(machine, false) && active_receipt(machine, machine.target).is_null());
+
+    // One that fails or needs a reboot ends it; the ones below stay for the next time.
+    for (const Restart& outcome : {Restart{false, false, "refused"}, Restart{false, true, "reboot"}}) {
+        applied.again(machine);
+        machine.on_restart = [&] {
+            if (machine.count("restart") == 2) machine.outcome = outcome;
+        };
+        last = restore_all(active_receipt(machine, machine.target), machine);
+        CHECK_EQ(last["ok"], false);
+        CHECK(contains(last["changes"].dump() + last["clock_vf_changes"].dump(), "smoothening"));
+        CHECK_EQ(machine.count("restart"), 2u);
+        machine.on_restart = [] {};
+        machine.outcome = {true, false, "Restart completed"};
+        CHECK(!active_receipt(machine, machine.target).is_null());
+        machine.quiet();
+        CHECK_EQ(state_of(restore_all(active_receipt(machine, machine.target), machine)), "restored");
+        CHECK(original.in(machine, false) && active_receipt(machine, machine.target).is_null());
+    }
+}
+
+TEST(transaction_moves_the_power_limits_of_the_connector_too) {
+    // One simulated card at a time.
+    const auto rom = [](std::vector<SetLimit> limits) {
+        return voltage_rom(8).add(kPointersP + 0xF4, 0x21, kLimitSets, limit_sets(limits)).bytes();
+    };
+    {
+        Machine machine(rom({{6, 2, false, 300000}, {7, 2, false, 450000}, {7, 2, true, 360000}}));
+        const Original original(machine);
+        const Json first = machine.apply(power(500));
+        CHECK_EQ(machine.maximum(), 500000);
+        CHECK(first["changes"] == power(500)["changes"]);  // what the user asked for
+        machine.apply({{"changes", {{"power.2.maximum", 520000}, {"power.2.default", 510000}}}});
+        CHECK_EQ(machine.maximum(), 520000);
+        CHECK_EQ(machine.driver.policies.at(2).standard, 510000u);
+        CHECK_EQ(u32(machine.running, kLimitSets + kFirstLimitSet + 73 * 6 + 6), 300000u);  // another state
+        for (int i = 0; i < 2; ++i)
+            CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+        CHECK(original.in(machine, false));
+    }
+    {   // Lowered to the values of another state, a second edit still changes only the state in use.
+        Machine machine(rom({{6, 2, false, 300000}, {7, 2, false, 450000}, {7, 2, true, 360000}}));
+        const Original original(machine);
+        machine.apply({{"changes", {{"power.2.maximum", 300000}, {"power.2.default", 300000}}}});
+        machine.apply({{"clock_vf_changes", {{"clock_vf.smoothening", false}}}});
+        machine.apply(power(500));
+        CHECK_EQ(machine.maximum(), 500000);
+        CHECK_EQ(u32(machine.running, kLimitSets + kFirstLimitSet + 73 * 6 + 6), 300000u);
+        for (int i = 0; i < 3; ++i)
+            CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+        CHECK(original.in(machine, false));
+    }
+    {   // A lost older receipt does not stop the next edit.
+        Machine machine(rom({{7, 2, false, 450000}, {7, 2, true, 360000}}));
+        const Json first = machine.apply({{"clock_vf_changes", {{"clock_vf.smoothening", false}}}});
+        machine.apply(kStartupEdit);
+        std::filesystem::remove(path_of(first));
+        machine.apply(power(500));
+        CHECK_EQ(machine.maximum(), 500000);
+    }
+    {   // Lowering the default of the policy never raises the maximum of the state.
+        Machine machine(rom({{7, 2, false, 300000}}));
+        machine.apply({{"changes", {{"power.2.default", 350000}}}});
+        CHECK_EQ(machine.maximum(), 300000);
+    }
+    {   // A state with nothing but a maximum, below the default of the policy.
+        Machine machine(rom({{7, 2, false, 300000}}));
+        const Original original(machine);
+        CHECK_EQ(machine.maximum(), 300000);
+        machine.apply({{"changes", {{"power.2.maximum", 290000}, {"power.2.default", 280000}}}});
+        CHECK_EQ(machine.maximum(), 290000);
+        CHECK_EQ(machine.driver.policies.at(2).standard, 280000u);
+        machine.apply({{"changes", {{"power.2.maximum", 470000}, {"power.2.default", 460000}}}});
+        CHECK_EQ(machine.maximum(), 470000);
+        CHECK_EQ(machine.driver.policies.at(2).standard, 460000u);
+        for (int i = 0; i < 2; ++i)
+            CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+        CHECK(original.in(machine, false));
+    }
+    {   // The policy allows this default; the set has to follow.
+        Machine machine(rom({{7, 2, false, 400000}, {7, 2, true, 360000}}));
+        CHECK_EQ(machine.maximum(), 400000);
+        machine.apply({{"changes", {{"power.2.default", 420000}}}});
+        CHECK_EQ(machine.maximum(), 420000);
+        CHECK_EQ(machine.driver.policies.at(2).standard, 420000u);
+    }
+    {   // Without a set for the state the driver found, the limits of the policy count.
+        Machine machine(rom({{6, 2, false, 300000}}));
+        machine.apply(power(500));
+        CHECK_EQ(machine.maximum(), 500000);
+    }
+}
+
+TEST(transaction_changes_the_number_of_fan_outputs) {
+    Machine machine(spare_fan_bios(voltage_rom(8)));
+    const Original original(machine);
+    for (const int count : {3, 1}) {
+        machine.apply({{"changes", {{"fan.channels", count}}}});
+        CHECK_EQ(field_of(inspect_bios(machine.running), "fan.channels")["current"], count);
+        CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+        CHECK(original.in(machine, false));
+    }
+    CHECK_EQ(refusal([&] { prepare(machine.card.gpu, {{"changes", {{"fan.channels", 3}, {"fan.0.rpm_maximum", 3100}}}}, machine); }),
+             "Apply the number of fan outputs separately from other fan settings");
 }
 
 TEST(crash_anywhere_keeps_the_original_settings) {
@@ -511,6 +909,19 @@ TEST(transaction_restore_never_sends_requests_from_before) {
     }
 }
 
+TEST(transaction_applies_the_voltage_limits_in_one_restart) {
+    const Json edit{{"changes", {{"voltage.0.REL.value", 1050000}, {"voltage.0.ALT.addend", 30000},
+                                 {"voltage.0.OV.constant", 1175000}, {"power.2.maximum", 500000}}}};
+    Machine machine;
+    const Original original(machine);
+    const Json active = machine.apply(edit);
+    CHECK_EQ(active["runtime_verified_fields"].size(), 4u);
+    CHECK_EQ(machine.maximum(), 500000);
+    const Json restored = machine.run(active, true);
+    CHECK_EQ(restored["state"], "restored");
+    CHECK(original.in(machine, true));
+}
+
 TEST(transaction_sends_the_voltage_requests_once_per_phase) {
     const Json minimum{{"changes", {{"voltage.0.VMIN", 756250}}}};
     for (const Json& edit : {kCeiling, kStartupEdit, minimum}) {
@@ -752,6 +1163,70 @@ TEST(transaction_accepts_a_relocated_firmware_region) {
     CHECK(machine.running == original.running && machine.values == original.values);
     more = true;  // any other difference is refused as before
     CHECK_EQ(state_of(machine.run(prepare(machine.card.gpu, kPowerEdit, machine))), "rolled-back");
+}
+
+TEST(transaction_loads_a_bios_file) {
+    Machine machine;
+    const Original original(machine);
+    const std::filesystem::path path = machine.folder / "card.rom";
+    Bytes file = whole_bios(machine.bios);
+    const auto edit = [&](const Bytes& bytes, bool allow) -> Json {
+        std::ofstream(path, std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        return {{kBiosFileChanges, {{"path", path.u8string()}, {"allow_different", allow}}}};
+    };
+    const auto stored = [&] {
+        const Json& entry = entry_of(machine.values, "vbios");
+        return entry.is_null() ? std::string() : entry.at("value").get<std::string>();
+    };
+    // The BIOS of the card itself: complete in the registry, and the same settings.
+    Json active = machine.apply(edit(file, false));
+    CHECK_EQ(machine.values["vbios"], (Json{{"type", kBinary}, {"value", hex(file)}}));
+    CHECK_EQ(machine.values["EnableGpuFirmware"], dword(0x11));
+    CHECK(machine.running == original.running);
+    CHECK_EQ(active["bios_file"]["sha256"], sha256(file));
+
+    // A change of a setting then goes into that file, and each undo takes back its own step.
+    const Json second = machine.apply(kPowerEdit);
+    CHECK_EQ(machine.maximum(), 500000);
+    CHECK(entry_of(machine.values, kRecord).is_null() && stored() != hex(file));
+    CHECK_EQ(stored().size(), 2 * file.size());
+    CHECK_EQ(state_of(machine.run(second, true)), "restored");
+    CHECK_EQ(stored(), hex(file));
+    CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+    CHECK(original.in(machine, false));
+
+    // Another BIOS needs the user's word, and is checked like the first.
+    put32(file, policy_at(2) + 21, 600000);
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, edit(file, false), machine); }), "differs from the BIOS"));
+    active = machine.apply(edit(file, true));
+    CHECK_EQ(machine.maximum(), 600000);
+    CHECK_EQ(state_of(machine.run(active, true)), "restored");
+    CHECK(original.in(machine, false));
+
+    // A driver that loads something else is undone.
+    const Json receipt = prepare(machine.card.gpu, edit(file, true), machine);
+    machine.loads = [&](Bytes image) {
+        if (!stored().empty()) image[policy_at(3) + 21] ^= 1;
+        return image;
+    };
+    CHECK_EQ(state_of(machine.run(receipt)), "rolled-back");
+    CHECK(original.in(machine, false));
+    machine.loads = [](Bytes image) { return image; };
+
+    // The preview holds the file: a later change on disk has no effect.
+    const Json gone = edit(file, true), saved = prepare(machine.card.gpu, gone, machine);
+    std::filesystem::remove(path);
+    CHECK_EQ(state_of(machine.run(saved)), "active");
+    CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, gone, machine); }), "could not be read"));
+
+    // It stands alone, and does not cover changes that are there already.
+    Json both = edit(file, true);
+    both["changes"] = kPowerEdit["changes"];
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, both, machine); }), "separately"));
+    machine.apply(kPowerEdit);
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, edit(file, true), machine); }), "Restore the previous BIOS"));
 }
 
 TEST(transaction_restore_keeps_an_edit_another_window_added) {

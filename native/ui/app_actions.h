@@ -44,8 +44,11 @@ struct AppActionsState {
 void cancel_pending_app_actions(AppActionsState& state);
 AppTarget app_target(const SessionSnapshot& snapshot);
 bool app_target_matches(const AppTarget& target, const SessionSnapshot& snapshot);
+// Why this card cannot be restarted from here, apart from an operation that is still running; empty when it can.
+std::string restart_blocker(const SessionSnapshot&,bool administrator=false);
 std::optional<AppTarget> restart_device_target(const SessionSnapshot&,std::string& why,bool administrator=false);
 void draw_device_restart_button(ViewState&);
+void draw_monitoring_checkbox(ViewState&);
 std::optional<AppTarget> second_window_target(const SessionSnapshot& snapshot, std::string& why);
 // Released 1.9.1 open_gpu_window: a second window on any enumerated card. The
 // selected card needs its verified session identity (second_window_target);
@@ -62,7 +65,8 @@ std::wstring elevated_relaunch_parameters(const std::vector<std::wstring>& argum
 std::wstring second_window_command(const std::wstring& executable, const AppTarget& target, bool classic);
 std::vector<BundledNotice> load_bundled_notices(const std::wstring& directory);
 void draw_app_actions_menu(ViewState& state);
-void draw_classic_profile_bar(ViewState& state);
+// Focused can end the line with controls of its own, `end_width` wide.
+void draw_classic_profile_bar(ViewState& state, float end_width = 0, const std::function<void()>& draw_end = {});
 void draw_app_actions_windows(ViewState& state);
 // Released 1.9.1 vfheadroom.clamp_margin: DEFAULT_MARGIN_MV, MIN_MARGIN_MV and
 // MAX_MARGIN_MV (= drutacore's HOLD_HEADROOM_MAX_MARGIN_MV). A non-finite entry

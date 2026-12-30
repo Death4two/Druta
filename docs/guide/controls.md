@@ -1,10 +1,13 @@
 # Controls
 
 Classic shows these on the **Control** tab. Focused has every clock control in the
-**Clocks** section of **Daily tuning**, with power and fan below it, and every voltage
-control on the **Voltage** page, the board controller (I2C) included. Each row shows the configured request, your staged value and the live
+**Clocks** section of **Daily tuning**, with the rail limits and offsets beside it (below it in a narrow
+window) and power, fan and the board controller (I2C) below it, the voltage boost and voltage tables on the
+**Voltage** page, and all that comes from the card's BIOS on the **BIOS** page:
+limits, clocks, memory timing and replaced fields. The short table of RTX 50 cards is on **Daily tuning**. Each row shows the configured request, your staged value and the live
 reading. **Apply** writes one row; **Stock** or **Auto** gives it back to the
-driver.
+driver. Focused leaves out what the card gives no value for and names it at the end of the section;
+**Device > Refresh capabilities** looks again.
 
 ## Clock offsets
 
@@ -15,7 +18,7 @@ table in the driver, so applying one also changes the other; undo restores both.
 Memory offsets are in true MHz. Tools that use NVML's numbers show twice the
 value.
 
-Further rows (XBAR, SYS, video, HOST, HUB, PWR, extra memory offset, XBAR ratio, clocks set in MHz) are described in
+Further rows (XBAR, SYS, video, HOST, HUB, PWR, extra memory offset, XBAR/SYS ratio, clocks set in MHz) are described in
 [Per-domain clocks](per-domain-clocks.md).
 
 ## Power limit
@@ -28,6 +31,11 @@ readings.
 With **XOC** the slider goes up to 1999 W where the driver offers the live power
 interface. That is the range of the request. Firmware can still enforce less.
 See [Extended power requests](advanced.md#extended-power-requests).
+
+Some drivers give no limit in watts, for example for many GTX 700 cards. Druta
+then shows **Power limit (%)** instead, with the range and default from the card's
+BIOS. If that row is missing too, the BIOS allows no change. The live board power of such a card is a
+percentage too. Druta shows it as an estimate in watts when it knows what the BIOS rates the board at.
 
 Know what your power supply, cables and connectors can carry before you raise
 power.
@@ -81,7 +89,8 @@ the fields the card reports:
 | VMIN | Floor |
 
 The lowest of the three upper limits applies. **Link reliability +
-alt-reliability** moves both together. Raising the limits alone may change nothing: the V/F curve must
+alt-reliability** moves both together; it is ticked at the start. Above the rows are the live voltage of each
+rail, the limit in effect and the estimated cap. Raising the limits alone may change nothing: the V/F curve must
 also ask for a point in the new range. With both, a TITAN RTX and a TITAN Xp went
 from 1093.75 to 1112.5 mV.
 
@@ -89,7 +98,8 @@ Absolute values are estimates: the driver stores a signed difference, and Druta
 adds the value it read first. **Initial** returns to that first reading, which
 can already contain earlier tuning.
 
-If no rail is detected, press **Retry** beside the badge (Focused: **Retry rail detection**). **Copy info**
+If no rail is detected, press **Retry** beside the badge (Focused: **Retry rail detection** under **Rails**, or
+**Device > Refresh capabilities**). **Copy info**
 in Classic collects the details for a bug report. Some cards report only NVVDD.
 
 MSVDD requests need **XOC**.
@@ -140,6 +150,12 @@ On Maxwell and older Classic shows **Lock P0 and max fan** instead; in Focused i
 memory state, not the highest core clock. **Release P0** ends it; the fan stays
 as set until you press **Auto** or undo.
 
+On GTX 10 and older cards, older drivers also show **Disable adaptive clocking**: in
+Classic in the same row, in Focused in **Clocks** below the offsets. It asks the driver
+to stop lowering the clocks when the card has little to do. It is separate from
+Lock P0 and stays when Druta closes; **Enable adaptive clocking** or, in the
+same session, **Reset controls** puts it back. Not yet tested on a card.
+
 ## Clock locks
 
 **Hold selected point** (Ctrl+H) pins the card to one point of the V/F curve.
@@ -148,7 +164,7 @@ whose driver offers it. The offered steps come from the card's clock table; its
 top entry is not the boost ceiling. **Release** ends the range lock, also one that a
 crash or another program left behind. A V/F hold of another program stays.
 
-While Druta holds a point you can still change board power, power policies, fan
-and memory offset. Voltage boost, core and domain offsets, voltage offsets, rail
+While Druta holds a point you can still change board power, power policies, fan,
+memory offset and memory timings. Voltage boost, core and domain offsets, voltage offsets, rail
 limits and the curve could move the held point, so they wait until you release
 it. Closing Druta releases its holds.

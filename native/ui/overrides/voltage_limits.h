@@ -28,9 +28,15 @@ void require_no_boost(const Json& percent);  // null: this GPU reports no boost 
 
 Json voltage_ceiling_contract(const Json& observation, const Json& inspection, const Json& changes);
 Json voltage_rel_contract(const Json& observation, const Json& inspection, const Json& changes);
-// The changes that belong to the family, {} when none. Throws when they are mixed with others.
+// The changes that belong to the family, {} when none.
 Json voltage_ceiling_selected(const Json& changes);
 Json voltage_rel_selected(const Json& changes);
+
+// One edit may have both contracts. They must start from the same state, and the readback is compared
+// with what they imply together; one of them alone, or a restore, is checked by its family.
+void check_voltage_pair(const Json& ceiling, const Json& rel);
+std::vector<std::string> verify_voltage_limits(const Json& observation, const Json& ceiling, const Json& rel,
+                                               bool restore);
 
 extern const Family voltage_ceiling_family, voltage_rel_family;
 

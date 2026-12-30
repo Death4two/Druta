@@ -153,7 +153,7 @@ inline constexpr u32 ThermalSettings = 0xE3640A56, ThermalSensors = 0x65FE3AAD, 
                      FanCoolersSetControl = 0xA58971A5, VfpCurve = 0x21537AD4, BoostTableGet = 0x23F1B133,
                      BoostTableSet = 0x0733E009, ClkDomCtlGet = 0xF58938F5, ClkDomCtlSet = 0xD14B69CF,
                      ClkMeasureFreq = 0x527FC458, VoltRailsCtlGet = 0xA3070DB0, VoltRailsCtlSet = 0x87C55C8A,
-                     VoltRailsAbs = 0x5D0634EE, ForcePstate = 0x025BFB10, ClkPropInfo = 0xE826E4F0,
+                     VoltRailsAbs = 0x5D0634EE, ForcePstate = 0x025BFB10, PowerMizerGet = 0x76BFA16B, PowerMizerSet = 0x50016C78, ClkPropInfo = 0xE826E4F0,
                      ClkPropGet = 0xCBFF71D0, ClkPropSet = 0xEF3D20EA,
                      ClocksSet = 0x6F151055;
 }  // namespace id

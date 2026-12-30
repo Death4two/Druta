@@ -74,7 +74,8 @@ void print_data(const LiveData& d) {
                            a.id.kind == AdvancedKind::nvvdd ? "nvvdd" :
                            a.id.kind == AdvancedKind::msvdd ? "msvdd" :
                            a.id.kind == AdvancedKind::xbar_ratio ? "xbar_ratio" :
-                           a.id.kind == AdvancedKind::driver_voltage ? "driver_voltage" : "direct_clock";
+                           a.id.kind == AdvancedKind::driver_voltage ? "driver_voltage" :
+                           a.id.kind == AdvancedKind::power_target ? "power_target" : "direct_clock";
         std::cout << key << ".kind=" << kind << '\n' << key << ".domain=" << a.id.domain
                   << '\n' << key << ".label=" << a.label << '\n' << key << ".availability=" << availability(a.state.availability)
                   << '\n' << key << ".writable=" << a.state.writable << '\n' << key << ".unit=" << a.state.unit

@@ -1,110 +1,87 @@
 # Memory timings
 
-Druta has two independent ways to change memory timings:
+The **Timings** page shows the timings the memory controller uses now, in one table.
+Each timing has its stock value and an editable box with the present one. Rest the
+mouse on a timing to see what it does.
 
-| | nvtune | Pascal BIOS memory timing |
-| --- | --- | --- |
-| Reads | Every chip nvtune knows | Pascal |
-| Writes | Live, Pascal | Pascal, through a GPU restart |
-| Needs | nvtune, its kernel driver and Windows test signing | Administrator rights only |
+| Generation | Timings page |
+| --- | --- |
+| Tesla to Pascal (GeForce 8 to GTX 10) | Read and change |
+| Volta, Turing and newer (RTX) | Read only; the memory controller takes no timing writes |
 
-Turing hardware rejects timing writes. On a TITAN RTX none of 25 tested fields
-changed, even with adjacent register writes and reads from a kernel driver.
+Pascal cards also have a second way, described [below](#pascal-bios-memory-timing),
+that needs no extra driver. On GeForce 8 to GTX 200 cards the
+[BIOS panel](per-domain-clocks.md#tesla-bios-voltages-and-memory-timings) can change them without it too.
 
-## nvtune
+## The timing driver
 
-[nvtune](https://github.com/sebastianmarrufo/nvtune) is a separate free program
-by Sebastian Marrufo. Druta neither contains nor downloads it. Without it the
-rest of Druta works normally.
+Windows does not let a program reach these registers by itself. Druta uses
+`nvtunedrv.sys`, the kernel driver of [nvtune](https://github.com/sebastianmarrufo/nvtune)
+by Sebastian Marrufo (GPL-3.0-or-later). The nvtune program itself is not needed.
+Druta does not contain the driver, never downloads it, and never starts it by itself.
+Without it the rest of Druta works normally.
 
-Its kernel driver is signed with a test certificate, so Windows loads it only if
+The driver is only test-signed, so Windows loads it only if
 
 1. Secure Boot is off,
-2. Core Isolation > Memory Integrity (HVCI) is off,
-3. test signing is on and Windows was restarted,
-4. nvtune's certificate is in the machine's *Trusted Root* and *Trusted
-   Publishers* stores.
+2. Core isolation > Memory integrity is off,
+3. test signing is on and the PC was restarted since.
 
-From then on the computer accepts everything signed with that certificate. Think
-twice before you do this on a computer with personal data.
+**Test signing setup...** on the Timings page shows the state of each point and can turn
+test signing on. Windows then accepts any test-signed driver, so think twice before
+you do this on a PC with personal data. It warns when BitLocker is on, because
+changing the boot configuration can make Windows ask for the recovery key.
 
-**Device > Enable test signing...** (Focused: **Test-signing setup...**) shows the
-state of each requirement and the exact commands, and can run them as
-administrator. It warns when BitLocker is on, because changing the boot
-configuration can make Windows ask for the recovery key.
+Put `nvtunedrv.sys` in the folder of `druta-ui.exe` and press **Start timing driver**, or
+pick the file with **Choose driver file...**. Druta must run as administrator. The driver
+stays until the PC restarts; after a restart press **Start timing driver** again.
 
-### Finding nvtune
+nvtune's own driver covers Fermi to Pascal. The GeForce 8 to 300 registers
+(`0x100220` to `0x10024B`) must be added to its list in `nvtune_ranges.h`.
 
-Druta looks for `nvtune.exe` in this order:
+## Changing timings
 
-1. the environment variable `DRUTA_NVTUNE` (or `TITANTUNE_NVTUNE`); if it is set,
-   nothing else is tried,
-2. the file chosen with **Device > Locate nvtune...**,
-3. the folder of `druta-ui.exe`,
-4. a folder `nvtune` under `%LOCALAPPDATA%`, both Program Files folders, Desktop,
-   Downloads and your home folder,
-5. `PATH`.
+1. Tick **Unlock controls**.
+2. Hold the card at P0: tick **Force P0**, turn adaptive clocking off, or use a
+   V/F or P-state lock. Until then the table is greyed out, because the driver
+   loads other timings with every other memory clock.
+3. Type new values. Changed boxes that are not applied yet are amber.
+4. Press **Apply timings**. Druta checks the P-state and the memory clock, writes one
+   register at a time, reads it back and says which timing the card did not keep.
 
-**Forget nvtune location** clears the second entry. The service `nvtunedrv` must
-be running: `sc start nvtunedrv` as administrator. The Timings page says which
-part is missing.
+A timing that differs from stock is blue. **Undo** takes back what you wrote since
+the last undo. **Restore stock** writes the stock values. **Refresh** reads again.
 
-### Reading
+Stock means the values Druta first read at P0 since the PC started. Druta
+remembers them until you sign out or restart, also when you close it. They are wrong
+only if another program had changed the timings before.
 
-Timings belong to a memory clock. At idle they are much smaller and useless for
-tuning, so read them at P0:
+A change of the memory clock, a driver restart and a PC restart bring the driver's
+own timings back. **Keep applying timings** writes yours again as soon as the
+card is back at P0. It works while **Monitoring** is on and stops after three failures.
 
-- **Read memory timings (will hold P0)** (Focused: **Capture at performance band**) takes a V/F hold, waits for the full
-  memory clock, reads and then releases that hold. If no hold is possible it runs
-  a small CUDA copy load and reads while it runs. To write afterwards, keep the
-  card at P0 yourself, for example with Ctrl+H.
-- **Re-read timings** (Focused: **Read timings**) reads again at the present state, for a check after a write.
-- **Auto-capture at P0** (Focused: **Auto-capture on stable P0 entry**) reads once whenever the card reaches a stable P0 by
-  itself, at most every 30 seconds. It never starts a load or a hold.
+A copy of the timings from before the first write is kept under `timing-backups` in
+the profile library.
 
-Nanoseconds are shown only when the memory type and its clock divisor are known.
+A wrong timing can hang the PC or damage what is in the card's memory. Change one
+at a time in small steps, and test each step.
 
-### Writing
+### Timing files
 
-1. Tick **Unlock controls** and read the timings at P0.
-2. Type new values. A changed value is red. Structural fields and fields whose
-   register is only guessed by nvtune cannot be edited.
-3. Preview. Druta shows what would change without writing.
-4. Press **Apply to memory controller** (Focused: **Apply all staged**). Druta checks the memory clock again
-   first; a reading taken earlier does not permit a write at idle.
-
-Fields are written one by one. If one is **dropped** (the hardware ignored it),
-**refused** by nvtune or cannot be confirmed, Druta stops there, shows its asked
-and read values and lists the fields that **landed** and those **not sent**.
-
-If nvtune warns that a value is outside its usual range or less than half of the
-present one, nothing is written. **Write despite range warnings** allows exactly
-the previewed values; any other warning still stops the write.
-
-**Undo timing write** puts back the values from before all timing writes since
-the last undo. **Restore captured initial** returns to the first reading of this
-session. A copy of each
-card's first registers is kept under `timing-backups` in the profile library.
-A lower memory state or a driver restart also drops written timings.
-
-If nvtune does not know the chip, Druta shows raw registers only.
-
-### Timing profiles
-
-**Save timing profile...** stores the decoded fields together with your staged
-edits. **Load timing profile...** accepts Druta profiles and nvtune's `fields`
-files. It only stages values; preview and apply them as usual. A raw `nvtune save
--o` backup is for nvtune's own restore and is refused. A profile loads only at the
-memory clock and offset it was saved at.
+**Save...** stores the timings with the changes in the table. **Load...** takes Druta's files
+and nvtune's `fields` files; it only fills the table, nothing is written before **Apply timings**.
+A file loads only on the same kind of chip. Timings belong to a memory clock, so Druta says
+when the file was saved at another one. A raw `nvtune save -o` backup is
+refused. A normal profile can hold timings too.
 
 ## Pascal BIOS memory timing
 
 This editor changes the timing row in the running firmware image through
-temporary driver records. It needs neither nvtune nor test signing, and it does
-not write the BIOS chip.
+temporary driver records. It needs neither the timing driver nor test signing, and it
+does not write the BIOS chip.
 
 1. Bring the card to P0 with a steady memory clock, for example with Ctrl+H.
-2. **Timings > BIOS memory timing > Read P0 BIOS timings**. Druta lists 22 fields
+2. **Timings > BIOS memory timing > Read P0 BIOS timings** (Focused: **BIOS > BIOS memory timing**). Druta lists 22 fields
    and offers those whose value in the memory controller agrees with the
    firmware. tCL is read-only.
 3. Enter values and press **Review BIOS timing changes**.

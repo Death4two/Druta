@@ -73,9 +73,6 @@ int main(){
         CHECK(stage_scoped_profile(rail_kept,*current,kept)&&can_apply_scoped_profile(kept,s,true));
         s.data.tuning={};CHECK(can_apply_scoped_profile(state,s,true));}
     s.data.tuning={};s.tuning_ownership_uncertain=true;CHECK(!can_apply_scoped_profile(state,s,true));s.tuning_ownership_uncertain=false;
-    // The worker refuses everything until a timing helper exit is confirmed; Apply says why.
-    s.timing_exit_pending=true;CHECK(!can_apply_scoped_profile(state,s,true));
-    text=frame(state,s,true,commands,"Apply loaded profile");CHECK(commands.empty()&&text.find("exit is unconfirmed")!=std::string::npos);s.timing_exit_pending=false;
     s.i2c_ownership_uncertain=true;CHECK(!can_apply_scoped_profile(state,s,true));s.i2c_ownership_uncertain=false;
     s.data.i2c.status.owned=true;CHECK(!can_apply_scoped_profile(state,s,true));s.data.i2c.status.owned=false;
     s.data.i2c.status.recovery_pending=true;CHECK(!can_apply_scoped_profile(state,s,true));s.data.i2c.status.recovery_pending=false;

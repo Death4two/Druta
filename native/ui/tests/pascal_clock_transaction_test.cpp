@@ -245,19 +245,36 @@ void tests() {
  for (uint32_t architecture : {2u, 3u}) {
   Bench b;
   b.current.target.architecture = b.current.identity.architecture = architecture;
-  const auto original = test::legacy_step_fixture(architecture);
+  auto original = test::legacy_step_fixture(architecture);
+  original[0x300+original[0x301]+2] = 7;  // a state with a voltage row of its own
+  original[test::legacy_voltage_row(7)+1] = 255;
   b.current.image = original;
   const auto receipt=make_pascal_clock_receipt(b.current,{{PascalClockDomain::power_limit,2,265000,450000,{},PascalClockKind::maximum},
    {PascalClockDomain::power_limit,2,250000,400000},{PascalClockDomain::volt_rel,0,1200000,1212500,{},PascalClockKind::maximum},
-   {PascalClockDomain::volt_step,2,1112500,1150000,{},PascalClockKind::maximum}});
+   {PascalClockDomain::volt_step,2,1112500,1150000,{},PascalClockKind::maximum},
+   {PascalClockDomain::volt_state,8,850000,1000000,{},PascalClockKind::maximum}});
   const auto copy=decode_weight_receipt(encode_weight_receipt(receipt));
-  check(copy.clocks.size()==4&&copy.clocks[3].pstate==2&&derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
+  check(copy.clocks.size()==5&&copy.clocks[3].pstate==2&&copy.clocks[4].pstate==8&&derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
         "Power and voltage limits did not survive the receipt");
   PowerWeightTransaction worker(b.api(), nullptr, b.current.adapter);
   check(worker.run(PowerWeightOperation::apply, receipt).ok && b.current.image == derive_weight_receipt(receipt).clock_plan.image &&
         b.current.image != original, "Cannot activate the BIOS limits");
   check(worker.run(PowerWeightOperation::remove, b.durable).ok && b.current.image == original && !b.active,
         "Restore must recover the original BIOS limits");
+ }
+ {
+  Bench b;
+  b.current.target.architecture = b.current.identity.architecture = DC_ARCH_TESLA;
+  const auto original = b.current.image = test::tesla_bios_fixture();
+  const auto receipt=make_pascal_clock_receipt(b.current,{{PascalClockDomain::volt_state,0,1150000,1180000},{PascalClockDomain::mem_cl,3,15,11},
+   {PascalClockDomain::mem_rfc,3,52,48},{PascalClockDomain::core,0,602,650}});
+  const auto copy=decode_weight_receipt(encode_weight_receipt(receipt));
+  check(copy.clocks.size()==4&&copy.clocks[1].pstate==3&&derive_weight_receipt(copy).clock_plan.image==derive_weight_receipt(receipt).clock_plan.image,
+        "Tesla voltages and timings did not survive the receipt");
+  PowerWeightTransaction worker(b.api(), nullptr, b.current.adapter);
+  check(worker.run(PowerWeightOperation::apply, receipt).ok && b.current.image == derive_weight_receipt(receipt).clock_plan.image &&
+        worker.run(PowerWeightOperation::remove, b.durable).ok && b.current.image == original && !b.active,
+        "Tesla voltages and timings must apply and restore");
  }
  {
   Bench b;const auto r=b.make();

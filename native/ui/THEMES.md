@@ -3,6 +3,10 @@
 A skin changes the colors of Druta. You can use the same file in **Focused**
 and **Verbose (Classic)**. Switching skins leaves your GPU settings alone.
 
+Druta also has a built-in theme, **Neon**: dark cards, a purple to cyan accent,
+switches, and the icons of Windows. Choose it in the **Layout** dropdown. The
+colors of a skin file replace it.
+
 ## Try a skin
 
 1. Open the **Layout** dropdown in Druta. In a small window, look under **View**.

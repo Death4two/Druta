@@ -3,7 +3,7 @@
 #pragma once
 #include "frequency_lock.h"
 namespace druta::ui {
-enum class FrequencyLockAction { refresh,apply,lock_max,legacy_p0_max_fan,release };
+enum class FrequencyLockAction { refresh,apply,lock_max,legacy_p0,legacy_p0_max_fan,release,adaptive_on,adaptive_off };
 struct FrequencyLockIntent {FrequencyLockAction action=FrequencyLockAction::refresh;int64_t minimum_mhz=0,maximum_mhz=0;};
 struct FrequencyLockViewContext {
     uint64_t generation=0;
@@ -47,7 +47,9 @@ bool legacy_p0_capable(const FrequencyLockData& data,const FrequencyLockViewCont
 // last established answer through a transient probe failure (legacy_known then
 // clears and only disables the action), so the row does not flip.
 inline bool legacy_p0_gate_shown(const FrequencyLockData& data){return data.legacy_available;}
-// Draws the two gate-row buttons (Classic sizes and 1.9.1's yellow theme) and
-// returns their intents. Release P0 acts only on this session's own P0 request.
+// Draws the two gate-row buttons (Classic sizes and 1.9.1's yellow theme) and returns
+// their intents. Release P0 acts only on this session's own P0 request.
 std::vector<FrequencyLockIntent> draw_legacy_p0_gate(const FrequencyLockData& data,const FrequencyLockViewContext& context);
+// The adaptive clocking button after those two or Max it (Focused: after Frequency locks), where the driver offers it.
+std::vector<FrequencyLockIntent> draw_adaptive_clocking_gate(const FrequencyLockData& data,const FrequencyLockViewContext& context,bool classic=true);
 }

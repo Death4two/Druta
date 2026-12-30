@@ -152,12 +152,19 @@ struct EventHandle {
     explicit EventHandle(EVT_HANDLE h) : handle(h) { require(h != nullptr,"Windows boot evidence is unavailable"); }
     ~EventHandle() { events().close(handle); }
 };
-struct EventStamp { ULONGLONG record, time; };
-EventStamp latest_boot_event(const wchar_t* query) {
+// Counted from the newest; empty when the log has no such event.
+std::optional<EventStamp> boot_event(const wchar_t* query, unsigned newer = 0) {
     EventHandle search(events().query(nullptr,L"System",query,EvtQueryChannelPath | EvtQueryReverseDirection));
     EVT_HANDLE raw = nullptr;
-    DWORD found = 0;
-    require(events().next(search.handle,1,&raw,3000,0,&found) && found == 1,"Windows boot evidence is missing");
+    for (DWORD found = 0;; --newer) {
+        if (!events().next(search.handle,1,&raw,3000,0,&found)) {
+            require(GetLastError() == ERROR_NO_MORE_ITEMS,"Windows boot evidence is unreadable");
+            return {};
+        }
+        require(found == 1,"Windows boot evidence is missing");
+        if (!newer) break;
+        events().close(raw);
+    }
     EventHandle event(raw), context(events().context(0,nullptr,EvtRenderContextSystem));
     DWORD bytes = 0, count = 0;
     events().render(context.handle,event.handle,EvtRenderEventValues,0,nullptr,&bytes,&count);
@@ -166,11 +173,21 @@ EventStamp latest_boot_event(const wchar_t* query) {
     require(events().render(context.handle,event.handle,EvtRenderEventValues,bytes,values.data(),&bytes,&count) &&
         count > EvtSystemEventRecordId && values[EvtSystemEventRecordId].Type == EvtVarTypeUInt64 &&
         values[EvtSystemTimeCreated].Type == EvtVarTypeFileTime,"Windows boot evidence is unreadable");
-    return {values[EvtSystemEventRecordId].UInt64Val, values[EvtSystemTimeCreated].FileTimeVal};
+    return EventStamp{values[EvtSystemEventRecordId].UInt64Val, values[EvtSystemTimeCreated].FileTimeVal};
+}
+EventStamp latest_boot_event(const wchar_t* query) {
+    const auto event = boot_event(query);
+    require(event.has_value(),"Windows boot evidence is missing");
+    return *event;
 }
 StartupBoot windows_boot() {
-    auto start = latest_boot_event(L"*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12]]");
-    auto status = latest_boot_event(L"*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=20]]");
+    const auto* starts = L"*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12]]";
+    auto start = latest_boot_event(starts);
+    const auto verdict = boot_event(L"*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=20]]");
+    if (!verdict) // a Windows that does not write one, such as Windows 7
+        return {std::to_string(start.time),shut_down_in_order(boot_event(starts,1),
+            boot_event(L"*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=13]]"))};
+    const auto status = *verdict;
     if (status.record < start.record || status.time < start.time || status.time-start.time > 1200000000ULL)
         throw std::runtime_error("Windows shutdown evidence does not belong to the current boot");
     auto good = latest_boot_event(L"*[System[Provider[@Name='Microsoft-Windows-Kernel-Boot'] and EventID=20] and "
@@ -211,7 +228,7 @@ std::string startup_profile_reason(const ProfileDescription& d, const std::strin
         d.scope == ProfileScope::python_rails || d.scope == ProfileScope::power_integral ||
         d.scope == ProfileScope::icx || std::any_of(d.targets.begin(),d.targets.end(),[&](const auto& t){
             // Every full tune of a card that reports rail limits contains them.
-            return (t.compare(0,5,"rail:") == 0 && d.scope != ProfileScope::python_full_tune) || t == "clock-gating:3" || t == "i2c:controller";
+            return (t.compare(0,5,"rail:") == 0 && d.scope != ProfileScope::python_full_tune) || t == "clock-gating:3" || (t == "i2c:controller" && !d.controller_optional);
         });
     return manual ? "This profile includes controls that require manual application" : std::string{};
 }
@@ -228,7 +245,8 @@ bool startup_xoc(const ProfileJson& document, const SessionSnapshot& live) {
         const auto& rows = live.data.advanced_controls;
         if (std::none_of(rows.begin(),rows.end(),[&](const AdvancedControl& row){
                 return row.id.kind == AdvancedKind::clock_domain && row.id.domain == domain && row.tested_pattern; }))
-            throw std::runtime_error("Clock control " + std::to_string(domain) + " has to be tested in every session "
+            throw std::runtime_error(domain == 2 ? std::string("Druta does not know what the additional memory offset does on this GPU, "
+                "so this profile cannot load at sign-in") : "Clock control " + std::to_string(domain) + " has to be tested in every session "
                 "on this GPU, so this profile cannot load at sign-in");
     };
     for (const auto& component : flatten_profile_collection(document)) {
@@ -295,12 +313,15 @@ std::optional<StartupResult> StartupProfileLaunch::tick(Session& session, bool h
     const auto current = session.snapshot();
     if (current->opening || current->busy) return {};
     StartupResult result{false,{}};
+    const bool again = profile_->after_restart;
+    const std::string failed = again ? "Your settings from before the GPU restart were not set again. " : "Sign-in profile skipped. ",
+                      held = again ? "your settings from before the GPU restart are held until " : "startup profile held until ";
     const auto& marker = current->data.tuning.marker;
     if (current->generation == generation_ && held_) {
         const auto last = current->last_action_operation;
         if (current->completed_actions > held_actions_ && (last == Command::Operation::load_profile ||
             last == Command::Operation::apply_scoped_profile || last == Command::Operation::apply_catalog_profile)) {
-            result = {true,"startup profile '" + profile_->name + "' will not run on its own now: a profile was loaded by hand"};
+            result = {true,(again ? "your settings from before the GPU restart will not be set" : "startup profile '" + profile_->name + "' will not run") + std::string(" on its own now: a profile was loaded by hand")};
             profile_.reset();
             held_ = false;
             return result;
@@ -329,22 +350,22 @@ std::optional<StartupResult> StartupProfileLaunch::tick(Session& session, bool h
     if (current->generation == generation_ && !actions_ && !xoc_actions_ && !rail_actions_ && reopen(session,*current)) return {};
     if (current->generation != generation_ || !current->data.connected ||
         current->data.identity.uuid != profile_->uuid || current->selected_slot != profile_->slot) {
-        result.message = "Sign-in profile skipped. The selected GPU is unavailable or changed.";
+        result.message = failed + "The selected GPU is unavailable or changed.";
     } else if (!actions_ && marker.open()) {
         // Its undo point and its limits would be taken from the raised values.
         held_ = true;
         held_actions_ = current->completed_actions;
         session.note(true,marker.state == HeadroomMarkerStatus::State::raised
-            ? "startup profile held until the raised-voltage-limits dialog is answered"
-            : "startup profile held until a raised-voltage-limits marker left by an earlier session can be checked; "
+            ? held + "the raised-voltage-limits dialog is answered"
+            : held + "a raised-voltage-limits marker left by an earlier session can be checked; "
               "load it by hand if the limits stay unreadable");
         return {};
     } else if (!actions_ && profile_->xoc && !(current->data.xoc_known && current->data.xoc_enabled)) {
         if (enable(Command::Operation::set_xoc,xoc_actions_)) return {};
-        result.message = "Sign-in profile skipped. XOC mode, which it needs, could not be turned on.";
+        result.message = failed + "XOC mode, which " + (again ? "they need" : "it needs") + ", could not be turned on.";
     } else if (!actions_ && rail_limits_ && !(current->data.rail_mode_known && current->data.rail_mode_enabled)) {
         if (enable(Command::Operation::set_rail_mode,rail_actions_)) return {};
-        result.message = "Sign-in profile skipped. The rail limits mode, which it needs, could not be turned on.";
+        result.message = failed + "The rail limits mode, which " + (again ? "they need" : "it needs") + ", could not be turned on.";
     } else if (!actions_) {
         Command command;
         command.operation = Command::Operation::apply_catalog_profile;
@@ -355,13 +376,13 @@ std::optional<StartupResult> StartupProfileLaunch::tick(Session& session, bool h
             actions_ = current->completed_actions;
             return {};
         }
-        result.message = "Sign-in profile could not be queued.";
+        result.message = again ? failed : "Sign-in profile could not be queued.";
     } else {
         if (current->completed_actions <= *actions_) return {};
         result.ok = current->last_action_operation == Command::Operation::apply_catalog_profile && current->last_action_ok &&
                     (annotation_action_log != current->last_action_log_id || annotation_ok);
-        result.message = result.ok ? "Loaded " + profile_->name + " at Windows sign-in." :
-                                     "Sign-in profile failed. See the operation log.";
+        result.message = again ? result.ok ? "Your settings from before the GPU restart are set again." : failed + "See the operation log."
+                         : result.ok ? "Loaded " + profile_->name + " at Windows sign-in." : "Sign-in profile failed. See the operation log.";
     }
     profile_.reset();
     if (hidden) session.set_paused(true);
@@ -443,6 +464,10 @@ std::string claim_startup_boot(ProfileJson& journal, const StartupBoot& boot) {
     if (!boot.clean) return "Windows reports an abnormal previous shutdown or boot";
     if (interrupted) return "The previous sign-in profile application was interrupted";
     return {};
+}
+bool shut_down_in_order(const std::optional<EventStamp>& previous_start, const std::optional<EventStamp>& last_shutdown) {
+    return previous_start && last_shutdown && last_shutdown->time > previous_start->time &&
+        last_shutdown->record > previous_start->record;
 }
 std::string windows_boot_id() { return windows_boot().id; }
 void claim_profile_startup() {

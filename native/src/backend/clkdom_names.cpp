@@ -71,8 +71,12 @@ struct GradedName {  // the (name, grade) tables
     const char* grade;
 };
 
-// GP102: behaviour measured, words by analogy with TU102, so both hedged; the row reads scale 2.
-constexpr GradedName kPascalNames[] = {{16, "XBAR2CLK", kGradeLikely}, {17, "SYS2CLK", kGradeLikely}};
+// GP102: 16 and 17 behave like XBAR and SYS at twice the clock. The other names come from the same nvapi64.dll 391.35
+// table as Kepler's and Maxwell's, which gives a clock its slot whatever the chip; a slot the card leaves empty gets none.
+constexpr ScaledName kPascalNames[] = {
+    {5, "HOSTCLK", 1},  {6, "DISP", 1}, {8, "PCLK0", 1},  {9, "PCLK1", 1}, {16, "XBAR2CLK", 2}, {17, "SYS2CLK", 2},
+    {18, "HUB2CLK", 2}, {20, "PWR", 1}, {21, "VIDEO", 1}, {22, "UTILS", 1}, {25, "L2C2CLK", 2},
+};
 
 // RTX 5080 / 580.97: its own table, so TU102's HOSTCLK is never put on Blackwell's empty domain 5.
 // SYSCLK: CLK_DOMAINS INFO on an RTX 5090 names control 3 as SYS, and that control moved domain 2 and the SYS counter
@@ -240,10 +244,10 @@ void classify_domain_names(std::vector<PrivDomainRow>& rows, std::optional<std::
             r.name = scaled->name;
             r.scale = scaled->scale;
             r.grade = kGradeLikely;
-        } else if (pascal_like && (graded = lookup(kPascalNames, dom))) {
-            r.name = graded->name;
-            r.grade = graded->grade;
-            r.scale = 2;
+        } else if (pascal_like && (scaled = lookup(kPascalNames, dom))) {
+            r.name = scaled->name;
+            r.scale = scaled->scale;
+            r.grade = kGradeLikely;
         } else if (!unknown && arch == 7 && (graded = lookup(kAmpereNames, dom))) {
             r.name = graded->name;
             r.grade = graded->grade;

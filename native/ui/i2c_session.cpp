@@ -37,12 +37,13 @@ struct I2cProfilePlanState {
     uint64_t selection_revision=0;
     I2cFamily family=I2cFamily::unknown;
     ProfileJson held; // the state an owned request already holds, when the profile asks for exactly that
-    std::variant<Nct3933Plan,Up9512rPlan,Ncp4206Plan,OffsetProfilePlan> driver;
+    bool idle=false; // board settings only, and no controller connected: nothing to do
+    std::variant<Nct3933Plan,Up9512rPlan,Ncp4206Plan,OffsetProfilePlan,BoardVoltagePlan> driver;
 };
 struct I2cProfileReceiptState {
     std::shared_ptr<const I2cProfilePlanState> plan;
     bool released=false; // Release put the captured state back: Undo has nothing left to restore
-    std::variant<Nct3933Receipt,Up9512rReceipt,Ncp4206Receipt,OffsetProfileReceipt> driver;
+    std::variant<Nct3933Receipt,Up9512rReceipt,Ncp4206Receipt,OffsetProfileReceipt,BoardVoltageReceipt> driver;
 };
 namespace {
 ActionResult failure(const std::string& message) { ActionResult r; r.message=message; return r; }
@@ -107,16 +108,17 @@ void I2cSession::before_history_effect() {
 }
 bool I2cSession::write(uint8_t port,uint8_t addr,uint8_t reg,uint8_t width,uint32_t value) {
     dc_error error{}; error.size=sizeof(error);
-    if(discovery_readonly_ || !clock_request() || !api_.write)return false;
+    if(discovery_readonly_ || !clock_ready() || !api_.write)return false;
     before_history_effect();
     return bound() && api_.write(gpu_,port,addr,reg,width,value,&error)==DC_OK && bound();
 }
-bool I2cSession::read_bytes(I2cRoute route, uint8_t reg, size_t count, std::vector<uint8_t>& out) {
+bool I2cSession::read_bytes(I2cRoute route, uint8_t reg, size_t count, std::vector<uint8_t>& out) { return read_bytes(route,reg,count,out,nullptr); }
+bool I2cSession::read_bytes(I2cRoute route, uint8_t reg, size_t count, std::vector<uint8_t>& out, std::string* reason) {
     cancellation_boundary();
     if (!bound() || !count || count > 32) return false;
     std::vector<uint8_t> value(count); dc_error error{}; error.size=sizeof(error);
     if (api_.read_bytes) {
-        if (api_.read_bytes(gpu_,route.port,route.addr7,reg,value.data(),static_cast<uint32_t>(count),&error)!=DC_OK || !bound()) return false;
+        if (api_.read_bytes(gpu_,route.port,route.addr7,reg,value.data(),static_cast<uint32_t>(count),&error)!=DC_OK || !bound()) { if(reason && terminated(error.message,sizeof(error.message)))*reason=error.message; return false; }
     } else {
         uint32_t raw=0;
         if (count>4 || !read(route.port,route.addr7,reg,static_cast<uint8_t>(count),raw)) return false;
@@ -126,13 +128,15 @@ bool I2cSession::read_bytes(I2cRoute route, uint8_t reg, size_t count, std::vect
 }
 bool I2cSession::write_bytes(I2cFamily family,I2cRoute route,uint8_t reg,const std::vector<uint8_t>& bytes) {
     if (discovery_readonly_ || !bound() || !api_.controller_write || bytes.empty() || bytes.size()>32 ||
-        (controller_ && controller_->needs_clock_clamp() && !clock_request())) return false;
-    dc_error error{}; error.size=sizeof(error);
+        (controller_ && controller_->needs_clock_clamp() && !clock_ready())) return false;
+    dc_error error{}; error.size=sizeof(error); write_failure_.clear();
     before_history_effect();
     if(!bound())return false;
     selection_write_attempted_=true;
-    return api_.controller_write(gpu_,static_cast<uint32_t>(family),route.port,route.addr7,reg,
+    const bool ok=api_.controller_write(gpu_,static_cast<uint32_t>(family),route.port,route.addr7,reg,
         bytes.data(),static_cast<uint32_t>(bytes.size()),&error)==DC_OK && bound();
+    if(!ok && terminated(error.message,sizeof(error.message)))write_failure_=error.message;
+    return ok;
 }
 bool I2cSession::read_indexed(I2cRoute route,uint8_t index,uint8_t& value) {
     cancellation_boundary();
@@ -140,6 +144,23 @@ bool I2cSession::read_indexed(I2cRoute route,uint8_t index,uint8_t& value) {
     dc_error error{};error.size=sizeof(error);uint8_t read=0;
     if(api_.indexed_read(gpu_,route.port,route.addr7,index,&read,&error)!=DC_OK || !bound())return false;
     cancellation_boundary();value=read;return true;
+}
+bool I2cSession::read_paged(I2cRoute route,uint8_t page,uint8_t reg,size_t count,std::vector<uint8_t>& out) {
+    cancellation_boundary();
+    if(!bound() || !api_.paged_read || !count || count>32)return false;
+    std::vector<uint8_t> value(count);dc_error error{};error.size=sizeof(error);
+    if(api_.paged_read(gpu_,route.port,route.addr7,page,reg,value.data(),static_cast<uint32_t>(count),may_select(),&error)!=DC_OK || !bound())return false;
+    cancellation_boundary();out=std::move(value);return true;
+}
+bool I2cSession::write_paged(I2cRoute route,uint8_t page,uint8_t reg,const std::vector<uint8_t>& bytes) {
+    write_failure_.clear();
+    if(discovery_readonly_ || !data_.gate || !bound() || !api_.paged_write || bytes.empty() || bytes.size()>32)return false;
+    before_history_effect();
+    if(!bound())return false;
+    selection_write_attempted_=true;dc_error error{};error.size=sizeof(error);
+    const bool ok=api_.paged_write(gpu_,route.port,route.addr7,page,reg,bytes.data(),static_cast<uint32_t>(bytes.size()),&error)==DC_OK && bound();
+    if(!ok && terminated(error.message,sizeof(error.message)))write_failure_=error.message;
+    return ok;
 }
 std::optional<double> I2cSession::rail_limit_mv(unsigned rail) const {
     dc_rails_limit_set limits{};limits.size=sizeof(limits);
@@ -177,7 +198,8 @@ std::optional<ControllerOperatingPoint> I2cSession::operating_point() const {
 }
 bool I2cSession::xoc() const {
     int32_t enabled=0,unrestricted=0;
-    return api_.flags && api_.flags(gpu_,&unrestricted,&enabled)==DC_OK && enabled!=0;
+    for(int attempt=0;api_.flags && attempt<3;++attempt)if(api_.flags(gpu_,&unrestricted,&enabled)==DC_OK)return enabled!=0;
+    return false;
 }
 std::unique_ptr<ControllerDriver> I2cSession::driver(I2cFamily family,I2cRoute route) {
     switch(family) {
@@ -186,7 +208,6 @@ std::unique_ptr<ControllerDriver> I2cSession::driver(I2cFamily family,I2cRoute r
     case I2cFamily::up9512r:return make_up9512r(*this,route);
     case I2cFamily::icx:return make_icx(*this,route);
     case I2cFamily::mp2888:return make_mp2888_offset(*this,route);
-    case I2cFamily::mp29816:return make_mp29816(*this,route);
     default:return i2c_board_family(family)?make_board_voltage(*this,route,family):nullptr;
     }
 }
@@ -203,6 +224,11 @@ bool I2cSession::select(I2cFamily family,I2cRoute route,const std::string& recip
     auto chosen=manual ? nullptr : driver(family,route);
     const bool present=manual?service->select(route):(chosen && chosen->probe());
     cancellation_boundary();if(!present)return false;
+    if(family==I2cFamily::mp2888 && recipe.empty() && !chosen->read(xoc()).readable) {
+        // The offset method cannot read a controller left in manual mode, for example after a crash. The manual one
+        // can, and it can end that mode.
+        cancellation_boundary();return service->select(route) && service->status().enabled && select(family,route,"mp2888a-pmbus",cancellable);
+    }
     ControllerView view;I2cStatus status;
     if(manual){status=service->status();cancellation_boundary();if(!status.readable)return false;}
     else {view=chosen->read(xoc());cancellation_boundary();if(!view.readable)return false;}
@@ -213,7 +239,7 @@ bool I2cSession::select(I2cFamily family,I2cRoute route,const std::string& recip
     ReadOnlyScope commit_scope(discovery_cancel_allowed_,false);
     // Commit the freshly inspected controller and service together. A cancelled
     // or partial probe has not touched the established selection or its drafts.
-    service_=std::move(service);profile_receipt_.reset();icx_receipt_.reset();
+    service_=std::move(service);profile_receipt_.reset();icx_receipt_.reset();board_released();
     controller_=std::move(chosen); data_.selected=route;data_.family=family; data_.verified=false;
     data_.controller=std::move(view);data_.status=std::move(status); ++data_.selection_revision;
     data_.control_profile=manual?"mp2888a-pmbus":family==I2cFamily::mp2888?"mp2888a-offset":"controller";
@@ -227,8 +253,10 @@ ActionResult I2cSession::scan(const Command& command) {
     discovery_={};discovery_.running=true;discovery_.label="Preparing read-only controller probes";progress();
     const auto scope=command.i2c_full_scan ? I2cFamily::unknown : command.i2c_family;
     if(static_cast<size_t>(scope)>=i2c_family_names.size())return failure("Unknown controller scan scope");
+    const bool suggested=command.i2c_scope_suggested && scope!=I2cFamily::unknown,any=scope==I2cFamily::unknown || suggested;
+    const bool automatic=command.i2c_auto_connect;
     cancellation_boundary();
-    if(!command.i2c_full_scan && data_.selected && (scope==I2cFamily::unknown || scope==data_.family)) {
+    if(!command.i2c_full_scan && data_.selected && (any || scope==data_.family)) {
         // A reconnect is a bounded read of the established selection, not a
         // reason to discard it and infer a different route after a NACK.
         for(unsigned attempt=0;attempt<3;++attempt) {
@@ -247,7 +275,7 @@ ActionResult I2cSession::scan(const Command& command) {
     if(!command.i2c_full_scan && !api_.route_cache_path.empty()) {
         try {
             const auto hint=load_i2c_route_cache(api_.route_cache_path,identity_.uuid);
-            if(hint && (scope==I2cFamily::unknown || scope==hint->family)) {
+            if(hint && (any || automatic || scope==hint->family)) {
                 discovery_.total=1;discovery_.label="Rechecking remembered route (unverified)";progress();cancellation_boundary();
                 if(select(hint->family,hint->route,hint->recipe)) {
                     I2cCandidate candidate;candidate.route=hint->route;candidate.family=static_cast<uint32_t>(hint->family);candidate.description="Freshly probed remembered route; response verification is not cached";
@@ -258,24 +286,33 @@ ActionResult I2cSession::scan(const Command& command) {
         }catch(const std::exception& error){discovery_.label=std::string("Route hint unavailable; scoped scan: ")+error.what();progress();}
         cancellation_boundary();
     }
+    if(automatic && scope==I2cFamily::unknown) {
+        auto action=failure("Auto connect: no remembered controller, and none known for this board maker. Connect / Scan searches for all of them.");
+        action.ok=true;discovery_.running=false;discovery_.label=action.message;progress();return action;
+    }
     std::vector<I2cCandidate> found;
     struct Probe {I2cFamily family;I2cRoute route;};std::vector<Probe> probes;
     for(uint32_t kind=1;kind<i2c_family_names.size();++kind) {
-        const auto family=static_cast<I2cFamily>(kind);if(scope!=I2cFamily::unknown && family!=scope)continue;
-        if(i2c_board_family(family)) {for(const auto route:i2c_board_routes(family))probes.push_back({family,route});continue;}
+        const auto family=static_cast<I2cFamily>(kind);if(!any && family!=scope)continue;
+        const auto known=i2c_board_routes(family);
+        if(i2c_board_family(family) && family!=I2cFamily::mp29816) {for(const auto route:known)probes.push_back({family,route});continue;}
+        for(const auto route:known)probes.push_back({family,route}); // the usual places of an MP29816 first
         for(uint8_t port=0;port<8;++port) {
             if(family==I2cFamily::icx && port!=1)continue;
             std::vector<uint8_t> addresses;
             if(family==I2cFamily::nct3933) {for(uint8_t a=0x10;a<=0x15;++a)addresses.push_back(a);}
             else if(family==I2cFamily::icx)addresses={0x2d};
-            else {const uint8_t first=family==I2cFamily::up9512r?0x25:family==I2cFamily::mp29816?0x30:0x20;addresses.push_back(first);for(uint8_t a=8;a<=0x77;++a)if(a!=first)addresses.push_back(a);}
+            else {const uint8_t first=family==I2cFamily::up9512r?0x25:0x20;addresses.push_back(first);for(uint8_t a=8;a<=0x77;++a)if(a!=first)addresses.push_back(a);}
             for(const auto address:addresses) {
+                if(std::any_of(known.begin(),known.end(),[&](const I2cRoute& r){return r.port==port && r.addr7==address;}))continue;
                 probes.push_back({family,{port,address}});
             }
         }
     }
+    if(suggested)std::stable_partition(probes.begin(),probes.end(),[&](const Probe& probe){return probe.family==scope;});
     discovery_.completed=0;discovery_.total=static_cast<uint32_t>(probes.size());
     for(const auto& probe:probes) {
+        if(suggested && probe.family!=scope && !found.empty() && found.front().family==static_cast<uint32_t>(scope)){discovery_.total=discovery_.completed;break;}
         cancellation_boundary();if(!bound()){data_.candidates=found;discovery_.running=false;discovery_.label="Selected GPU changed or unreadable; partial hits remain unverified";progress();return failure(discovery_.label);}
         auto candidate=driver(probe.family,probe.route);
         if(candidate && candidate->probe()) {
@@ -288,7 +325,29 @@ ActionResult I2cSession::scan(const Command& command) {
     data_.candidates=found;
     ActionResult action;action.ok=true;
     if(data_.candidates.size()==1 && select(static_cast<I2cFamily>(data_.candidates[0].family),data_.candidates[0].route))
-        action.message="One controller selected; read and verify this control method before Apply";
+        action.message=!board_selected()?"One controller selected; read and verify this control method before Apply":
+            data_.gate?"Controller connected":"Controller connected. Tick I2C rail to change a voltage";
+    else if(data_.candidates.empty() && automatic)
+        action.message="Auto connect: no "+std::string(i2c_family_name(scope))+" controller answered. Connect / Scan searches for the others too.";
+    else if(data_.candidates.empty()) {
+        // What a report needs: the card's identity, every address that answers and, when none does, the driver's reason.
+        char id[64];std::snprintf(id,sizeof(id),"%04X, board %04X:%04X",identity_.nvapi_devid,identity_.nvapi_subsys&0xffff,identity_.nvapi_subsys>>16);
+        constexpr uint8_t ports=10;
+        std::string seen,reason;
+        for(uint8_t port=0;port<ports;++port) {
+            std::string here;
+            for(uint8_t address=8;address<=0x77;++address) {
+                cancellation_boundary();if(!bound())break;
+                std::vector<uint8_t> value;std::string error;
+                if(read_bytes({port,address},0,1,value,&error)){char text[8];std::snprintf(text,sizeof(text)," %02X",address);here+=text;}
+                else if(reason.empty())reason=error;
+            }
+            if(!here.empty())seen+=(seen.empty()?" port ":"; port ")+std::to_string(port)+":"+here;
+            discovery_.label="Listing the addresses that answer: port "+std::to_string(port+1)+" of "+std::to_string(ports);progress();
+        }
+        action.message="No known controller found. Card "+std::string(id)+"; I2C addresses that answer:"+
+            (seen.empty()?" none on ports 0 to "+std::to_string(ports-1)+(reason.empty()?"":" ("+reason+")"):seen);
+    }
     else action.message=std::to_string(data_.candidates.size())+" controller candidates; select one to inspect. Established selection retained.";
     discovery_.running=false;discovery_.label=action.message;progress();
     return action;
@@ -297,6 +356,22 @@ bool I2cSession::clock_request() const {
     dc_clk_lock_status status{};
     return data_.clock_owned && bound() && api_.clock_status && api_.clock_status(gpu_,&status)==DC_OK &&
         !status.error[0] && status.locked && status.min_mhz==data_.clock_mhz && status.max_mhz==data_.clock_mhz;
+}
+// Druta's clock lock is in force, or it can be set again because another program only ended it.
+bool I2cSession::clock_restorable() const {
+    dc_clk_lock_status status{};
+    return clock_request() || (data_.clock_owned && bound() && api_.clock_status && api_.clock_status(gpu_,&status)==DC_OK && !status.error[0] && !status.locked);
+}
+// A restore whose lock was ended sets that lock again. Where the driver refuses it, giving the voltage back still
+// comes first: without this the request could only be removed by cutting the power.
+bool I2cSession::clock_ready() {
+    if(clock_request())return true;
+    if(!releasing_ || !clock_restorable())return false;
+    if(api_.clamp) {
+        dc_outcome out{};(void)api_.clamp(gpu_,data_.clock_mhz,data_.clock_mhz,&out);
+        for(unsigned attempt=0;attempt<10 && clock_request() && !observed_clock();++attempt)api_.sleep(100);
+    }
+    return true;
 }
 std::optional<double> I2cSession::observed_clock() const {
     if (!clock_request() || !api_.telemetry) return {};
@@ -363,9 +438,21 @@ void I2cSession::publish_control_profiles() {
     if(data_.control_profile.empty())data_.control_profile=manual.id;
     data_.control_profiles = {std::move(offset),std::move(manual)};
 }
+// A missed answer keeps the last voltage on screen, marked as old, and poll_live goes on asking.
+void I2cSession::keep_live(const std::vector<I2cLiveVoltage>& shown) {
+    auto& live=data_.controller.live;
+    if(live.empty()) {live=shown;for(auto& voltage:live)voltage.stale=true;return;}
+    for(auto& voltage:live)if(!voltage.mv)for(const auto& old:shown)if(old.key==voltage.key)voltage.mv=old.mv;
+}
 void I2cSession::refresh(bool read_controller) {
     if(data_.selected && controller_) {
-        if(read_controller)data_.controller=controller_->read(xoc());const auto& view=data_.controller;
+        if(read_controller){
+            const auto shown=data_.controller.live; // a copy: a cancelled read leaves everything as it was
+            data_.controller=controller_->read(xoc());
+            keep_live(shown);
+            if(!data_.controller.live.empty()){++data_.live_sequence;last_live_=std::chrono::steady_clock::now();}
+        }
+        const auto& view=data_.controller;
         data_.verified=view.verified || !view.needs_verification;
         auto& status=data_.status;status.readable=view.readable;status.stale=view.stale;
         const bool retained_cleanup=icx_receipt_&&!icx_receipt_->complete&&(icx_receipt_->controller_done||icx_receipt_->clock_done);
@@ -383,6 +470,32 @@ void I2cSession::refresh(bool read_controller) {
     data_.captured_preset=captured_preset_.has_value();data_.pending_preset=pending_preset_.has_value();
     data_.preset_preview=pending_preset_?describe_icx_preset(ProfileJson::parse(*pending_preset_)):"No iCX preset staged.";
     publish_control_profiles();
+}
+void I2cSession::reread() {
+    if(!data_.selected || !controller_ || !data_.available || !bound() || api_.lock(gpu_)!=DC_OK)return;
+    struct Unlock { I2cApi& api; dc_gpu* gpu; ~Unlock(){ api.unlock(gpu); } } unlock{api_,gpu_};
+    refresh();
+}
+void I2cSession::poll_live() {
+    auto& shown=data_.controller.live;
+    if(!data_.gate || !data_.selected || !data_.available)return;
+    const auto& fields=data_.controller.fields;
+    const bool missed=board_selected() && std::any_of(fields.begin(),fields.end(),[](const I2cField& f){return f.stale;});
+    const bool held=controller_?controller_->owned():service_->has_owned_control(); // without one: the manual MP2888A request
+    const bool lost=(board_selected() || held) && (controller_?data_.controller.stale:data_.status.stale);
+    if(shown.empty() && !missed && !lost && !held)return;
+    const auto now=std::chrono::steady_clock::now();
+    if(last_live_ && now-*last_live_<std::chrono::milliseconds(900))return;
+    if(!bound() || api_.lock(gpu_)!=DC_OK)return;
+    struct Unlock { I2cApi& api; dc_gpu* gpu; ~Unlock(){ api.unlock(gpu); } } unlock{api_,gpu_};
+    last_live_=now;
+    // The settings are read again until every one has answered, and now and then while Druta holds one: sleep or a
+    // power loss puts the chip back to its own values.
+    ++polls_;
+    if(lost || (missed && polls_%3==0) || (held && polls_%10==0)){refresh();return;}
+    if(shown.empty() || !controller_)return;
+    const auto before=std::move(shown);
+    shown=controller_->live();keep_live(before);++data_.live_sequence;
 }
 ActionResult I2cSession::preset(const Command& command) {
     if(data_.family!=I2cFamily::icx || !controller_)return failure("Select an iCX controller first");
@@ -565,13 +678,14 @@ ActionResult I2cSession::restore_icx_profile(const IcxProfileReceipt& receipt) {
     if(!api_.lock || !api_.unlock || api_.lock(gpu_)!=DC_OK)return failure("Could not lock GPU for iCX catalog Undo");
     struct Unlock {I2cApi& api;dc_gpu* gpu;~Unlock(){api.unlock(gpu);}} unlock{api_,gpu_};
     const auto before_epoch=clock_epoch_;ActionResult action;
+    ReadOnlyScope releasing(releasing_);
     try {
         if(!receipt.state || !receipt.state->plan || !receipt.state->clamp_issued || !icx_plan_bound(*receipt.state->plan) || receipt.state->clock_epoch!=clock_epoch_ || (icx_receipt_&&icx_receipt_!=receipt.state))
             return failure("iCX Undo belongs to another target, selection or ownership lifecycle");
         auto& saved=*receipt.state;
         if(saved.complete)return verify_icx_profile(receipt,true);
         if(!saved.controller_done) {
-            if(!data_.clock_owned || data_.clock_mhz!=saved.floor || (saved.driver.state&&!observed_clock()))return failure("Restore the exact owned iCX floor before controller Undo");
+            if(!data_.clock_owned || data_.clock_mhz!=saved.floor || (saved.driver.state&&!observed_clock()&&(clock_request()||!clock_ready())))return failure("Restore the exact owned iCX floor before controller Undo");
             if(saved.driver.state){action=result(controller_->restore_icx(saved.driver));if(!action.ok){try{refresh();}catch(...){}return action;}saved.controller_message=action.message;}
             else if(capture_icx_preset(controller_->read(xoc())).at("settings")!=saved.plan->prior.at("settings"))return failure("Unissued iCX fields changed during clamp failure; no replay issued");
             saved.controller_done=true;
@@ -593,11 +707,53 @@ bool I2cSession::profile_bound(const I2cProfilePlanState& plan) const {
         && plan.route.port==data_.selected->port && plan.route.addr7==data_.selected->addr7
         && plan.recipe==data_.control_profile && plan.selection_revision==data_.selection_revision;
 }
-ActionResult I2cSession::preflight_i2c_profile(const ProfileJson& document,I2cProfilePlan& out) {
-    out={};
+void I2cSession::board_released() {
+    for(const auto& receipt:board_receipts_)if(const auto state=receipt.lock())state->released=true;
+    board_receipts_.clear();
+}
+ActionResult I2cSession::preflight_board(const ProfileJson& document,I2cProfilePlan& out,I2cProfilePlan* after_clocks) {
+    const auto saved=parse_board_voltage_profile(document);
+    const auto here=[&]{return data_.selected && controller_ && data_.family==saved.family && data_.selected->port==saved.route.port && data_.selected->addr7==saved.route.addr7;};
+    const auto plan=[&]{auto p=std::make_shared<I2cProfilePlanState>();p->owner=profile_owner_;p->identity=identity_;p->route=saved.route;
+        p->recipe=data_.control_profile;p->selection_revision=data_.selection_revision;p->family=saved.family;return p;};
+    ActionResult action;action.ok=true;
+    if(!data_.gate || !api_.controller_write || (!data_.selected && saved.board_settings_only())) {
+        if(!saved.board_settings_only() || owned())
+            return failure("This profile sets voltages over I2C ("+saved.name+"). Turn on I2C rail and load it again");
+        auto idle=plan();idle->idle=true;out.state=std::move(idle);
+        action.message="No I2C voltage to set";return action;
+    }
+    // The route is the one the profile was saved with, on this very card. Connecting only reads.
+    if(!here() && (owned() || !select(saved.family,saved.route,{},false)))
+        return failure("This profile sets voltages over I2C, but "+saved.name+(owned()?" is not the selected controller. Release that one first":" did not answer. Connect it and load the profile again"));
+    BoardVoltagePlan before,after;
+    const auto checked=controller_->preview_board(saved.values,{data_.gate,xoc()},before,after);
+    if(!checked.ok)return result(checked);
+    auto first=plan();first->driver=before;
+    if(!profile_bound(*first))return failure("Controller profile binding changed during preflight");
+    if(after.state) {
+        if(!after_clocks)return failure("This profile lowers a voltage; load it together with its clocks");
+        auto second=plan();second->driver=after;after_clocks->state=std::move(second);after_clocks->voltage_direction=-1;
+    }
+    out.state=std::move(first);out.voltage_direction=1;
+    action.message="Board voltages checked; no write";return action;
+}
+ActionResult I2cSession::preflight_i2c_profile(const ProfileJson& document,I2cProfilePlan& out,I2cProfilePlan* after_clocks) {
+    out={};if(after_clocks)*after_clocks={};
     if(!api_.lock || !api_.unlock || api_.lock(gpu_)!=DC_OK)return failure("Could not lock GPU for controller profile preflight");
     struct Unlock {I2cApi& api;dc_gpu* gpu;~Unlock(){api.unlock(gpu);}} unlock{api_,gpu_};
     try {
+        if(bound() && is_board_voltage_profile(document))return preflight_board(document,out,after_clocks);
+        if(bound() && document.is_object() && document.contains("offset_mv")) {
+            // Older profiles hold one page of an MP29816 as a single offset.
+            const auto old=parse_python_offset_profile(document);
+            if(old.family==I2cFamily::mp29816) {
+                if(old.scale!=1)return failure("This profile was saved with a controller scale whose offset is not known");
+                BoardVoltageProfile board;board.family=old.family;board.route=old.route;board.name=old.profile;
+                board.values={{old.page==0?"core":"memory",old.offset_mv}};
+                return preflight_board(board_voltage_profile(board),out,after_clocks);
+            }
+        }
         if(!bound() || !data_.selected || !controller_)
             return failure("Explicitly select the saved controller before profile preflight");
         auto plan=std::make_shared<I2cProfilePlanState>();plan->owner=profile_owner_;plan->identity=identity_;plan->route=*data_.selected;
@@ -630,11 +786,9 @@ ActionResult I2cSession::preflight_i2c_profile(const ProfileJson& document,I2cPr
             if(!route_matches(saved.route))return failure("Saved controller route or recipe differs from the selected controller");
             Ncp4206Plan typed;checked=controller_->preview_ncp4206({saved.enabled,saved.command},xoc(),typed);plan->driver=typed;break;
         }
-        case I2cFamily::mp2888:
-        case I2cFamily::mp29816: {
+        case I2cFamily::mp2888: {
             const auto saved=parse_python_offset_profile(document);
-            const auto expected_recipe=data_.family==I2cFamily::mp2888?"mp2888a-offset":"controller";
-            if(saved.family!=data_.family || saved.route.port!=plan->route.port || saved.route.addr7!=plan->route.addr7 || plan->recipe!=expected_recipe)
+            if(saved.family!=data_.family || saved.route.port!=plan->route.port || saved.route.addr7!=plan->route.addr7 || plan->recipe!="mp2888a-offset")
                 return failure("Saved coarse controller route, family or recipe differs from the selected controller");
             OffsetProfilePlan typed;checked=controller_->preview_offset_profile({saved.offset_mv,saved.page,saved.scale},{data_.gate,xoc()},typed);plan->driver=typed;break;
         }
@@ -650,15 +804,17 @@ ActionResult I2cSession::apply_i2c_profile(const I2cProfilePlan& plan,const std:
     struct Unlock {I2cApi& api;dc_gpu* gpu;~Unlock(){api.unlock(gpu);}} unlock{api_,gpu_};
     ActionResult action;bool issued=false;
     try {
-        if(plan.state && !plan.state->held.is_null())return verify_i2c_profile(plan);
-        if(!plan.state || !profile_bound(*plan.state) || owned())
+        if(plan.state && (plan.state->idle || !plan.state->held.is_null()))return verify_i2c_profile(plan);
+        const bool board=plan.state && std::holds_alternative<BoardVoltagePlan>(plan.state->driver);
+        if(!plan.state || !profile_bound(*plan.state) || (owned() && !board))
             return failure("Controller profile binding, gate or independent ownership changed");
-        if(plan.state->family!=I2cFamily::up9512r && (!data_.gate || !data_.verified || !api_.controller_write))
+        if(plan.state->family!=I2cFamily::up9512r && (!data_.gate || (!data_.verified && !board) || !api_.controller_write))
             return failure("Controller profile gate or response verification changed");
         const auto save=[&](const auto& receipt){
             auto stored=std::make_shared<I2cProfileReceiptState>();stored->plan=plan.state;stored->driver=receipt;
             if(history_callback_)history_callback_();
-            if(journal)journal({stored});profile_receipt_=stored;issued=true;
+            if(journal)journal({stored});issued=true;
+            if(board)board_receipts_.push_back(stored);else profile_receipt_=stored;
         };
         const ControllerContext context{data_.gate && bool(api_.controller_write),xoc()};
         action=result(std::visit([&](const auto& typed){
@@ -666,6 +822,7 @@ ActionResult I2cSession::apply_i2c_profile(const I2cProfilePlan& plan,const std:
             if constexpr(std::is_same_v<T,Nct3933Plan>)return controller_->apply_nct3933(typed,context,save);
             else if constexpr(std::is_same_v<T,Up9512rPlan>)return controller_->apply_up9512r(typed,context,save);
             else if constexpr(std::is_same_v<T,Ncp4206Plan>)return controller_->apply_ncp4206(typed,context,save);
+            else if constexpr(std::is_same_v<T,BoardVoltagePlan>)return controller_->apply_board(typed,context,save);
             else return controller_->apply_offset_profile(typed,context,save);
         },plan.state->driver));
         action.may_have_changed=action.may_have_changed || issued;refresh();return action;
@@ -674,6 +831,7 @@ ActionResult I2cSession::apply_i2c_profile(const I2cProfilePlan& plan,const std:
 ActionResult I2cSession::verify_i2c_profile(const I2cProfilePlan& plan) {
     if(!api_.lock || !api_.unlock || api_.lock(gpu_)!=DC_OK)return failure("Could not lock GPU for controller profile verification");
     struct Unlock {I2cApi& api;dc_gpu* gpu;~Unlock(){api.unlock(gpu);}} unlock{api_,gpu_};
+    if(plan.state && plan.state->idle){ActionResult action;action.ok=!owned();action.message=action.ok?"No I2C voltage to set":"The controller was changed during the load";return action;}
     if(!plan.state || !profile_bound(*plan.state))return failure("Controller profile verification binding changed");
     if(!plan.state->held.is_null()) {
         ActionResult action;action.ok=capture_full_profile().i2c==plan.state->held;
@@ -684,6 +842,7 @@ ActionResult I2cSession::verify_i2c_profile(const I2cProfilePlan& plan) {
         if constexpr(std::is_same_v<T,Nct3933Plan>)return controller_->verify_nct3933(typed);
         else if constexpr(std::is_same_v<T,Up9512rPlan>)return controller_->verify_up9512r(typed);
         else if constexpr(std::is_same_v<T,Ncp4206Plan>)return controller_->verify_ncp4206(typed);
+        else if constexpr(std::is_same_v<T,BoardVoltagePlan>)return controller_->verify_board(typed);
         else return controller_->verify_offset_profile(typed);
     },plan.state->driver));}
     catch(const std::exception& error){return failure(std::string("Controller profile verification: ")+error.what());}
@@ -698,6 +857,7 @@ ActionResult I2cSession::verify_i2c_profile(const I2cProfileReceipt& receipt,boo
         if constexpr(std::is_same_v<T,Nct3933Receipt>)return controller_->verify_nct3933(typed,original);
         else if constexpr(std::is_same_v<T,Up9512rReceipt>)return controller_->verify_up9512r(typed,original);
         else if constexpr(std::is_same_v<T,Ncp4206Receipt>)return controller_->verify_ncp4206(typed,original);
+        else if constexpr(std::is_same_v<T,BoardVoltageReceipt>)return controller_->verify_board(typed,original);
         else return controller_->verify_offset_profile(typed,original);
     },receipt.state->driver));}
     catch(const std::exception& error){return failure(std::string("Controller receipt verification: ")+error.what());}
@@ -713,6 +873,7 @@ ActionResult I2cSession::restore_i2c_profile(const I2cProfileReceipt& receipt) {
         if constexpr(std::is_same_v<T,Nct3933Receipt>)return controller_->restore_nct3933(typed);
         else if constexpr(std::is_same_v<T,Up9512rReceipt>)return controller_->restore_up9512r(typed);
         else if constexpr(std::is_same_v<T,Ncp4206Receipt>)return controller_->restore_ncp4206(typed);
+        else if constexpr(std::is_same_v<T,BoardVoltageReceipt>)return controller_->restore_board(typed,{data_.gate && bool(api_.controller_write),xoc()});
         else return controller_->restore_offset_profile(typed);
     },receipt.state->driver));if(action.ok&&profile_receipt_==receipt.state)profile_receipt_.reset();refresh();return action;}
     catch(const std::exception& error){action.message=std::string("Controller profile Undo: ")+error.what();action.may_have_changed=owned();refresh();return action;}
@@ -723,15 +884,22 @@ ActionResult I2cSession::release() {
     if (!api_.lock || !api_.unlock || api_.lock(gpu_)!=DC_OK) return failure("Could not lock GPU for I2C restoration");
     struct Unlock { I2cApi& api; dc_gpu* gpu; ~Unlock(){ api.unlock(gpu); } } unlock{api_,gpu_};
     bool changed=false;std::string controller_message;
+    ReadOnlyScope releasing(releasing_);
+    const auto explain=[&](I2cResult& restored) {
+        dc_clk_lock_status status{};
+        if(data_.clock_owned && !clock_request() && api_.clock_status && api_.clock_status(gpu_,&status)==DC_OK && !status.error[0] && status.locked)
+            restored.message="Another program locked the graphics clock. End that lock, then use Release again";
+    };
     if(controller_ && controller_->owned()) {
         auto restored=controller_->restore();changed=restored.may_have_changed;
-        if(!restored.ok){refresh();data_.message=restored.message;return result(restored);}
+        if(!restored.ok){refresh();explain(restored);data_.message=restored.message;return result(restored);}
         controller_message=restored.message;
         if(profile_receipt_)profile_receipt_->released=true;
+        board_released();
     }
     if (service_->has_owned_control()) {
-        auto restored=service_->restore(clock_request()); changed=restored.may_have_changed;
-        if (!restored.ok) { refresh(); data_.message=restored.message; return result(restored); }
+        auto restored=service_->restore(clock_restorable()); changed=restored.may_have_changed;
+        if (!restored.ok) { refresh(); explain(restored); data_.message=restored.message; return result(restored); }
     }
     if(verify_hold_) {
         std::string reason;
@@ -753,6 +921,16 @@ ActionResult I2cSession::release() {
     }
     profile_receipt_.reset();refresh(); data_.message=controller_message.empty()?"Captured controller state restored; owned clock clamp released":controller_message+"; owned clock clamp released";
     auto r=failure(data_.message); r.ok=true; r.may_have_changed=changed; return r;
+}
+ActionResult I2cSession::reset_board(bool raise_only) {
+    if(!board_selected())return failure("No board voltage controller selected");
+    if(!data_.available || !bound())return failure("Native I2C transport or selected GPU unavailable");
+    if(!api_.lock || !api_.unlock || api_.lock(gpu_)!=DC_OK)return failure("Could not lock GPU for I2C reset");
+    struct Unlock { I2cApi& api; dc_gpu* gpu; ~Unlock(){ api.unlock(gpu); } } unlock{api_,gpu_};
+    const auto done=result(controller_->reset_board({data_.gate && bool(api_.controller_write),xoc()},raise_only));
+    // A profile's Undo must not bring back a voltage that belonged to the old clocks.
+    if(!raise_only && !controller_->owned())board_released();
+    refresh();data_.message=done.message;return done;
 }
 I2cFullProfileCapture I2cSession::capture_full_profile() {
     I2cFullProfileCapture out;
@@ -777,21 +955,22 @@ I2cFullProfileCapture I2cSession::capture_full_profile() {
         }else if(data_.family==I2cFamily::ncp4206){
             if(!controller_)throw std::runtime_error("Selected NCP driver unavailable");Ncp4206State current;require_result(controller_->capture_ncp4206(current));
             document=python_i2c_profile_identity(data_.family,route);document["control"]={{"kind","absolute_vid"},{"command",current.command},{"enabled",current.enabled}};(void)parse_python_ncp4206_profile(document);requires_xoc=current.enabled&&(1600.0-(int(current.command)-2)*6.25>1281);
-        }else if(data_.family==I2cFamily::mp2888||data_.family==I2cFamily::mp29816){
+        }else if(data_.family==I2cFamily::mp2888){
             ControllerDriver* reader=controller_.get();std::unique_ptr<ControllerDriver> canonical;
-            if(data_.family==I2cFamily::mp2888&&data_.control_profile=="mp2888a-pmbus"){
+            if(data_.control_profile=="mp2888a-pmbus"){
                 if(service_->has_owned_control())throw std::runtime_error("MP2888 manual voltage is session-only; not saved");const auto status=service_->status();
                 if(!status.readable||status.stale)throw std::runtime_error("MP2888 manual voltage state unreadable");if(status.enabled)throw std::runtime_error("MP2888 manual voltage is session-only; not saved");
                 canonical=driver(I2cFamily::mp2888,route);if(!canonical||!canonical->probe())throw std::runtime_error("Canonical MP2888 coarse-offset read failed");reader=canonical.get();
-            }else if(data_.control_profile!=(data_.family==I2cFamily::mp2888?"mp2888a-offset":"controller"))throw std::runtime_error("Selected custom recipe has no released profile identity");
-            if(!reader)throw std::runtime_error("Selected coarse-offset driver unavailable");int page=-1,scale=-1;
-            if(data_.family==I2cFamily::mp29816){const auto first_page=word(0,1),selector=word(0x29,2);if(first_page!=word(0,1)||selector!=word(0x29,2))throw std::runtime_error("MP29816 PAGE/scale changed during capture");page=static_cast<int>(first_page);scale=static_cast<int>((selector>>10)&7);}
-            const auto current=reader->read(xoc());if(!current.readable||current.stale)throw std::runtime_error("Selected coarse-offset state unavailable");if(data_.family==I2cFamily::mp29816&&scale!=1){check();return out;}const auto field=std::find_if(current.fields.begin(),current.fields.end(),[](const auto& f){return f.key=="offset"||f.key=="offset_mv";});
+            }else if(data_.control_profile!="mp2888a-offset")throw std::runtime_error("Selected custom recipe has no released profile identity");
+            if(!reader)throw std::runtime_error("Selected coarse-offset driver unavailable");
+            const auto current=reader->read(xoc());if(!current.readable||current.stale)throw std::runtime_error("Selected coarse-offset state unavailable");const auto field=std::find_if(current.fields.begin(),current.fields.end(),[](const auto& f){return f.key=="offset"||f.key=="offset_mv";});
             if(field==current.fields.end()||!field->value||field->stale||!std::isfinite(*field->value))throw std::runtime_error("Selected coarse offset not captured");
-            document=python_i2c_profile_identity(data_.family,route,page,scale);document["offset_mv"]=*field->value;(void)parse_python_offset_profile(document);requires_xoc=*field->value<(data_.family==I2cFamily::mp2888?-200:-50)||*field->value>(data_.family==I2cFamily::mp2888?100:50);
+            document=python_i2c_profile_identity(data_.family,route);document["offset_mv"]=*field->value;(void)parse_python_offset_profile(document);requires_xoc=*field->value<-200||*field->value>100;
         }else if(i2c_board_family(data_.family)) {
-            if(controller_ && controller_->owned())throw std::runtime_error("Board voltage requests last for this session and are not saved");
-            return out;
+            if(!controller_)throw std::runtime_error("Selected board voltage driver unavailable");
+            BoardVoltageProfile board;board.family=data_.family;board.route=route;board.name=controller_->read(xoc()).name;
+            require_result(controller_->capture_board(board.values,requires_xoc));
+            document=board_voltage_profile(board);(void)parse_board_voltage_profile(document);
         }else throw std::runtime_error("Selected controller has no qualified full-profile capture");
         check();out.i2c=std::move(document);out.requires_xoc=requires_xoc;
     }catch(const std::exception& error){out.i2c=nullptr;out.incomplete.push_back(std::string("I2C configured state NOT captured: ")+error.what());}
@@ -805,9 +984,10 @@ ActionResult I2cSession::execute(const Command& cmd) {
         return failure("Undo or release the owned controller catalog transaction before another controller mutation");
     if(cmd.operation==Command::Operation::i2c_gate) {
         if(!cmd.enabled && owned()){auto restored=release();if(!restored.ok)return restored;}
+        if(!cmd.enabled)board_released();
         data_.gate=cmd.enabled;service_->set_gate(cmd.enabled);
         data_.status.writable=cmd.enabled && data_.verified && data_.status.request_eligible;
-        auto action=failure(cmd.enabled?"I2C enabled; choose an IC, then Connect / Scan":"I2C disabled");action.ok=true;data_.message=action.message;return action;
+        auto action=failure(!cmd.enabled?"I2C disabled":data_.selected?"I2C enabled":"I2C enabled; choose an IC, then Connect / Scan");action.ok=true;data_.message=action.message;return action;
     }
     if (!data_.available || !bound()) return failure("Native I2C transport or selected GPU unavailable");
     if (cmd.operation!=Command::Operation::i2c_select && cmd.operation!=Command::Operation::i2c_scan && cmd.i2c_route &&
@@ -906,7 +1086,7 @@ ActionResult I2cSession::execute(const Command& cmd) {
                     if (reason.empty()) reason="Clock handover was refused";
                     return failure(reason);
                 }
-                const bool needs_load=data_.family==I2cFamily::mp2888 || data_.family==I2cFamily::mp29816;
+                const bool needs_load=data_.family==I2cFamily::mp2888;
                 std::optional<double> loaded_voltage;
                 if(needs_load) {
                     I2cWarmupCallbacks callbacks;callbacks.bound=[this]{return bound();};callbacks.voltage_mv=[this]{return reference_mv();};
@@ -934,7 +1114,8 @@ ActionResult I2cSession::execute(const Command& cmd) {
             if(!controller_->owned() && data_.clock_owned){auto released=release();if(!released.ok){action.ok=false;action.message+="; "+released.message;}}
             break;
         }
-        if(cmd.operation==Command::Operation::i2c_reset)return release();
+        const bool leave_manual=cmd.operation==Command::Operation::i2c_reset && !owned() && service_->status().enabled;
+        if(cmd.operation==Command::Operation::i2c_reset && !leave_manual)return release();
         if (!api_.write) return failure("I2C writes unavailable; read-only inspection remains available");
         if (cmd.operation==Command::Operation::i2c_apply && !data_.verified) return failure("Verify controller response before Apply");
         if(cmd.operation==Command::Operation::i2c_apply) {
@@ -945,7 +1126,10 @@ ActionResult I2cSession::execute(const Command& cmd) {
                 return failure("Controller request is not qualified by current bounds and response verification");
         }
         std::string reason; if (!clamp(reason)) { refresh(); data_.message=reason; return failure(reason); }
-        if (cmd.operation==Command::Operation::i2c_verify) {
+        if (leave_manual) {
+            action=result(service_->leave_manual(clock_request()));
+            if (!service_->has_owned_control()) { auto released=release(); if (!released.ok) {action.ok=false;action.message+="; "+released.message;} }
+        } else if (cmd.operation==Command::Operation::i2c_verify) {
             I2cVerifyCallbacks callbacks; callbacks.core_clock_mhz=[this] {return observed_clock();}; callbacks.sleep_ms=api_.sleep;
             auto verified=service_->verify(clock_request(),callbacks,{}); data_.verified=verified.ok; action=result(verified);
             if (!service_->has_owned_control()) { auto released=release(); if (!released.ok) {action.ok=false;action.message+="; "+released.message;} }

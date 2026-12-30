@@ -25,15 +25,20 @@ constexpr std::int64_t kTableStride = 0x66, kRelationStride = 18, kLimitsAt = 13
 constexpr std::int64_t kShortHeader = 0x2C, kShortStride = 0x42, kShortRelationStride = 14, kShortLimitsAt = 2;
 constexpr std::pair<int, int> kShortRuntimeTypes[] = {{1, 0}, {4, 3}, {5, 4}, {8, 9}, {10, 11}};
 
-// The policy INFO packet, whose length identifies its layout. Rows start at 0xCC:
+// The policy INFO packet, whose length identifies its layout. Rows:
 //   +0 table format, +4 type, +5 channel, +6 unit (0 mW, 1 mA), +8 minimum, default, maximum,
 //   +0x34 first relationship of a linked (32) or range (33) policy
+enum class References { modern, compact, unknown };  // where a row names its relationships
 struct InfoLayout {
-    std::size_t size, stride, relations;
+    std::size_t size, base, stride, relations;
+    References references;
 };
-constexpr std::size_t kInfoBase = 0xCC, kRelationSize = 0x24;
-constexpr InfoLayout kInfoLayouts[] = {{20000, 0xFC, 0x3FD0}, {20512, 0x104, 0x41D0}};
-constexpr const InfoLayout& kModernInfo = kInfoLayouts[1];
+constexpr std::size_t kRelationSize = 0x24;
+constexpr InfoLayout kInfoLayouts[] = {{20512, 0xCC, 0x104, 0x41D0, References::modern},
+                                       {20000, 0xCC, 0xFC, 0x3FD0, References::compact},
+                                       {8632, 0x58, 0xE4, 0x1CDC, References::unknown},
+                                       {8620, 0x58, 0xE4, 0x1CDC, References::unknown}};
+constexpr const InfoLayout& kModernInfo = kInfoLayouts[0];
 constexpr std::size_t kControlSize = 13876, kControlBase = 0x14, kControlStride = 0xC4, kCachedAt = 0x28;
 constexpr std::size_t kStatusBase = 0x9C, kStatusStride = 0x1730, kStatusLinkedAt = 0x148;
 
@@ -42,7 +47,7 @@ const InfoLayout* info_layout(std::size_t size) {
         if (layout.size == size) return &layout;
     return nullptr;
 }
-std::size_t info_row(int index) { return kInfoBase + index * kModernInfo.stride; }
+std::size_t info_row(int index) { return kModernInfo.base + index * kModernInfo.stride; }
 std::size_t control_row(int index) { return kControlBase + index * kControlStride; }
 bool understood_row(std::uint8_t format) { return format == 0x30 || format == 0x40; }
 
@@ -688,9 +693,9 @@ Json linked_current_contract(const Json& observation, const Json& inspection, co
 Json relationship_info(const Bytes& packet) {
     const InfoLayout* layout = info_layout(packet.size());
     require(layout, "The policy INFO packet is invalid or incomplete.", Fault::malformed);
-    const bool compact = layout == &kInfoLayouts[0];
+    const bool compact = layout->references == References::compact;
     const std::uint32_t policies = u32(packet, 4), relations = u32(packet, layout->relations - 4);
-    const auto row_of = [&](int policy) { return kInfoBase + policy * layout->stride; };
+    const auto row_of = [&](int policy) { return layout->base + policy * layout->stride; };
 
     Json records = Json::array();
     std::uint32_t usable = 0;  // type 0 relationships with an understood target
@@ -747,7 +752,9 @@ Json relationship_info(const Bytes& packet) {
         const int type = packet[row + 4];
         const bool understood = understood_row(packet[row]);
         const Json unknown_row = understood ? Json() : Json("The source policy row format is not understood.");
-        if (type == kRangeType && !compact) {
+        if (layout->references == References::unknown) {
+            other.push_back(policy);
+        } else if (type == kRangeType && !compact) {
             const int first = u16(packet, row + 0x34), last = u16(packet, row + 0x36);
             Json source{{"policy", policy}, {"first", first},     {"last", last}, {"relationships", Json::array()},
                         {"available", false}, {"reason", unknown_row}};
@@ -799,8 +806,8 @@ Json relationship_info(const Bytes& packet) {
 
 void require_relationship_layout(const dc_power_layout& layout) {
     const InfoLayout* known = info_layout(layout.sizes[0]);  // sizes and commands start with INFO
-    require(known && (!layout.has_commands || layout.commands[0] == kInfoCommand) && layout.info_base == kInfoBase &&
-                layout.info_stride == known->stride,
+    require(known && (!layout.has_commands || layout.commands[0] == kInfoCommand) &&
+                layout.info_base == known->base && layout.info_stride == known->stride,
             "The policy INFO geometry or command is not understood.", Fault::unsupported);
 }
 

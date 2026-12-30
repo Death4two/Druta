@@ -72,7 +72,7 @@ std::string usage_text() {
     return "druta-ui [options]\n\n"
         "  --gpu SLOT                 open this card; add --expect-uuid UUID to insist on it\n"
         "  --classic | --focused      presentation\n"
-        "  --page PAGE                daily, curve, advanced, monitor, timings, rails or i2c\n"
+        "  --page PAGE                daily, curve, advanced, monitor, timings, rails, bios or i2c\n"
         "  --width N --height N       window size; --scale 1..3 sets the text scale\n"
         "  --preview                  sample data, no GPU\n"
         "  --capture FILE.bmp         save a picture of the window and exit\n\n"

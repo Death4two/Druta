@@ -15,6 +15,7 @@ struct PascalClockViewState {
     int selected_pstate = 0;
     int selected_limit = -1;
     int selected_step = -1;
+    int selected_timing = -1;
     std::vector<PascalClockEdit> drafts;
     bool reviewing = false;
     bool arm_safe_mode = false;
@@ -25,7 +26,8 @@ struct PascalClockViewState {
     void stage(const PascalClockField& field, int raw_value);
     void discard();
     bool current(const PascalClockTable* table) const;
-    bool has_ratio_edit() const;
+    // With the table: a Pascal maximum for all states counts too, because it raises the same clocks.
+    bool has_ratio_edit(const PascalClockTable* table = nullptr) const;
     PascalClockApply confirm(const PascalClockTable* table, bool enabled);
 };
 
@@ -42,6 +44,11 @@ double pascal_clock_display_value(const PascalClockField& field, int raw);
 int pascal_clock_raw_value(const PascalClockField& field, double displayed);
 
 // Draws one group of the table, or all of them. Every group shares the drafts and one Apply.
+// Says how far the driver can raise the core voltage, if the BIOS tells.
+void draw_regulator_top(const PascalClockTable* table);
+// One line for each change, from the table's value to the new one.
+void draw_pascal_clock_changes(const PascalClockTable& table, const std::vector<PascalClockEdit>& edits,
+                               const std::optional<PascalClockReference>& reference = {});
 PascalClockApply draw_pascal_clock_sliders(PascalClockViewState& state, const PascalClockTable* table,
                                           uint64_t generation, bool edit_enabled, bool apply_enabled,
                                           const std::optional<PascalClockReference>& reference = {},

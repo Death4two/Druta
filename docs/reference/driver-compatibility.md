@@ -147,7 +147,7 @@ applied and restored ([record](https://github.com/Thermetery-Technology-Co-Limit
 | RTX 3070 Ti, 595.97 | MP2888A, PMBus command | W | 1.049 → 1.074 → 1.049 V |
 | EVGA RTX 3090 Ti Kingpin | iCX | W | A 1295 mV request read 1.285 V (owner) |
 | RTX 4080 SUPER, 581.42 and 617.42 | uP9512R | W (Verify only) | |
-| RTX 5080, 580.97 | MP29816 | R reads, N writes | |
+| RTX 5080, 580.97 | MP29816 | R reads, N writes | The second request form was added later and has not run on a card |
 
 A controller's own ADC or VMON reading is not an external measurement.
 
@@ -208,6 +208,14 @@ The hold lowers the core clock under load: 540 instead of 1072 MHz on the GTX 74
 instead of 1201 MHz on the GTX 690. Application clocks are accepted but do not hold P0.
 Driver 342.01 has the same call for Fermi and Tesla; there it has not run on a card.
 
+### Adaptive clocking on Pascal and older
+
+NVAPI `0x50016C78` with `(source, 3, value)` sets it and `0x76BFA16B` with `(source, 3, &value)`
+reads it: 6 is off, 7 is on, and source is 1 or 2. ThermSpy 3.0.1 writes both sources. In driver
+391.35 both calls end in the RM controls `0x20802053` to `0x20802056`. The nvapi64.dll of a current driver still
+exports them, but its kernel driver has no handler. The handlers in 391.35 do not check the GPU generation;
+a registry value read at start can turn the setting off. This was read from the files; it has not run on a card.
+
 ### Tesla and Fermi
 
 The last drivers are 342.01 for Tesla and 391.35 for Fermi. Druta's support for both was built from those
@@ -219,8 +227,9 @@ driver marks them as editable. NVML has no frequency lock there, and there is no
 
 On the GTX 690 with 472.12 the clock domain and rail getters return success with no
 records, and the live rail getter returns Not Supported (-104). The same driver fills them
-on Turing. Druta offers no per-domain offset, rail or power limit control on these cards. It has two
-other clock controls there: the [firmware clock tables](../guide/per-domain-clocks.md#firmware-clock-controls)
+on Turing. Druta offers no per-domain offset or rail limit control on these cards. The board power
+limit works there, in watts through NVML or in percent; see [Power limit](../guide/controls.md#power-limit).
+There are two other clock controls: the [firmware clock tables](../guide/per-domain-clocks.md#firmware-clock-controls)
 and, when the driver exports `0x6F151055`, [setting a clock directly](../guide/per-domain-clocks.md#set-a-clock-directly).
 
 Both GTX 690 cores share one blower. A fan request takes 0.7 to 1.0 s to read back.
@@ -241,6 +250,17 @@ sent again.
 
 621.01 and 621.40 accept the six-field rail requests of the RTX 5080 and ignore them.
 Druta reports the failure. 595.97, 617.14 and 617.42 store them.
+
+### Performance limits, voltage equations, fans and clocks
+
+580.80 refuses the parameter sizes of 617.42 for these and asks for smaller ones. Druta
+then uses the [older layouts](technical.md#older-request-layouts). Their fields come from
+comparing the code of the two drivers; no result from a card with 580.80 is recorded yet.
+Its power relationship weights are read too, but how its power policies refer to them is
+not known, and Druta lists that as uninterpreted.
+
+595.76 differs from 617.42 in two sizes: the fan cooler information and the power policy information (8632 bytes)
+that the power relationship weights are checked with. These also come from its code; no result from a card is recorded yet.
 
 ### Power and current
 
@@ -275,7 +295,7 @@ default ([record](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob
 
 - GTX 770: raising tCL from 18 to 19 caused a CUDA failure and a driver recovery
   (Windows event 4101).
-- GTX 745: tCCDL and tCCDS start at zero, and `nvtune` warns when zero is restored.
+- GTX 745: tCCDL and tCCDS start at zero, and nvtune warns when zero is restored.
 - TITAN RTX: writes are dropped by the hardware and reported as dropped.
 
 ### Voltage controllers

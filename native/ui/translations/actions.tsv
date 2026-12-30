@@ -2,10 +2,10 @@ Panic / restart GPU	Emergência / reiniciar GPU	紧急重启 GPU	緊急重新啟
 Closes Druta, restarts only the selected GPU through Windows PnP, then opens a fresh session. No tuning settings are reapplied.	Fecha o Druta, reinicia apenas a GPU selecionada pelo PnP do Windows e abre uma nova sessão. Nenhum ajuste é reaplicado.	关闭 Druta，通过 Windows PnP 仅重启所选 GPU，然后打开新会话。不会重新应用调校设置。	關閉 Druta，透過 Windows PnP 只重新啟動所選 GPU，然後開啟新工作階段。不會重新套用調校設定。
 File	Arquivo	文件	檔案
 Always refresh	Sempre atualizar	始终刷新	持續更新
-Off by default. Keep rendering and telemetry running when minimized. Explicit Pause overrides this option.	Por padrão, esta opção fica desativada. Ative-a para manter a renderização e a telemetria com a janela minimizada. O comando Pausar tem prioridade.	默认关闭。开启后，最小化窗口时仍会渲染界面并采集遥测数据。手动暂停优先。	預設關閉。開啟後，視窗最小化時仍會繪製介面並收集遙測資料。手動暫停優先。
-Pause	Pausar	暂停	暫停
-Pause rendering and telemetry. Restore from the taskbar or Ctrl+Shift+F11.	Pausa a renderização e a telemetria. Restaure a janela pela barra de tarefas ou com Ctrl+Shift+F11.	暂停渲染和遥测。可从任务栏或按 Ctrl+Shift+F11 恢复。	暫停繪製與遙測。可從工作列或按 Ctrl+Shift+F11 還原。
-Pause rendering and telemetry. Restore from the taskbar; the shortcut is unavailable.	Pausa a renderização e a telemetria. Use a barra de tarefas para restaurar a janela, pois o atalho está indisponível.	暂停渲染和遥测。快捷键不可用，请从任务栏恢复。	暫停繪製與遙測。快速鍵無法使用，請從工作列還原。
+Off by default. Keep rendering and telemetry running when minimized. Has no effect while Monitoring is off.	Por padrão, esta opção fica desativada. Ative-a para manter a renderização e a telemetria com a janela minimizada. Não tem efeito com o monitoramento desligado.	默认关闭。开启后，最小化窗口时仍会渲染界面并采集遥测数据。监控关闭时无效。	預設關閉。開啟後，視窗最小化時仍會繪製介面並收集遙測資料。監控關閉時無效。
+Monitoring	Monitoramento	监控	監控
+On by default. Off stops the regular reading of clocks, voltages, temperatures and power in the whole app, for example during a benchmark. The window stays open and settings can still be changed.	Ligado por padrão. Desligado, interrompe a leitura regular de clocks, tensões, temperaturas e potência em todo o aplicativo, por exemplo durante um benchmark. A janela continua aberta e os ajustes ainda podem ser alterados.	默认开启。关闭后，整个应用停止定期读取频率、电压、温度和功耗，例如在跑分时使用。窗口保持打开，仍可更改设置。	預設開啟。關閉後，整個應用程式停止定期讀取時脈、電壓、溫度和功耗，例如在跑分時使用。視窗保持開啟，仍可變更設定。
+Turn Monitoring on first.	Ligue o monitoramento primeiro.	请先开启监控。	請先開啟監控。
 Restart as administrator	Reiniciar como administrador	以管理员身份重启	以系統管理員身分重新啟動
 Request Windows administrator approval, then reopen this GPU in an elevated Druta process.	Solicita permissão de administrador ao Windows e reabre esta GPU no Druta com privilégios elevados.	请求 Windows 管理员授权，然后以管理员身份重新打开 Druta 并选中此 GPU。	要求 Windows 系統管理員授權，然後以系統管理員身分重新開啟 Druta 並選取此 GPU。
 Exit	Sair	退出	結束
@@ -31,10 +31,7 @@ Save device report...	Salvar relatório do dispositivo...	保存设备报告...	
 Create GitHub bug report ZIP...	Criar ZIP de diagnóstico para o GitHub...	为 GitHub 创建错误报告 ZIP...	建立供 GitHub 回報錯誤的 ZIP...
 Refresh capabilities	Atualizar recursos disponíveis	刷新可用功能	更新可用功能
 Restart GPU device (PnP)...	Reiniciar GPU (PnP)...	重启 GPU 设备 (PnP)...	重新啟動 GPU 裝置 (PnP)...
-Locate nvtune...	Localizar nvtune...	查找 nvtune...	尋找 nvtune...
-Forget nvtune location	Esquecer local do nvtune	清除 nvtune 路径	清除 nvtune 路徑
 Enable test signing...	Ativar assinatura de teste...	启用测试签名...	啟用測試簽署...
-Memory timings / helper setup	Timings da memória / configurar auxiliar	显存时序 / 辅助工具设置	記憶體時序 / 輔助工具設定
 Shunt mod (corrected power)...	Shunt mod (potência corrigida)...	分流电阻改装（校正功耗）...	分流電阻改裝（校正功耗）...
 LIMITED DE-FLATTEN	DE-FLATTEN PARCIAL	局部解除平坦化	局部解除平坦化
 Makes only the cap point the unique top; leaves\nthe rest of the band alone. Niche - the V/F tab's\n'De-flatten' rebuilds the whole band and is the\none to reach for first.	Torna o ponto limite o único pico, sem alterar\no restante da faixa. É uma opção para casos\nespecíficos. Tente primeiro o De-flatten da\naba V/F, que refaz toda a faixa.	只将上限点设为唯一峰值，\n其余区间保持不变。仅适用于特殊情况。\n建议先用 V/F 选项卡中的「解除平坦化」\n重建整个区间。	只將上限點設為唯一峰值，\n其餘區間保持不變。僅適用於特殊情況。\n建議先用 V/F 分頁的「解除平坦化」\n重建整個區間。
@@ -50,17 +47,14 @@ Restore raised limits now	Restaurar limites agora	立即还原上调的上限	�
 Release hold (Ctrl+H)	Soltar ponto (Ctrl+H)	解除锁定 (Ctrl+H)	解除鎖定 (Ctrl+H)
 Release this session's V/F point hold and take its headroom raise off.	Solta o ponto V/F fixado nesta sessão e desfaz o aumento do limite.	解除本次会话的 V/F 点锁定，并还原为此上调的电压上限。	解除此工作階段的 V/F 點鎖定，並還原為此調高的電壓上限。
 Slot\s	Slot\s	快捷位\s	快捷欄位\s
-Unassigned	Livre	未分配	未指派
-Profile unavailable	Perfil indisponível	配置不可用	設定檔無法使用
 Profile name	Nome do perfil	配置名称	設定檔名稱
-Capture	O que salvar	保存内容	儲存內容
-Save to	Salvar em	保存到	儲存至
-Library	Biblioteca	配置库	設定檔庫
-This name is in use by a different profile. Choose another name.	Outro perfil já usa esse nome. Escolha outro.	已有其他配置使用此名称。请选择其他名称。	其他設定檔已使用此名稱。請另選名稱。
+Empty	Vazio	空	空白
+Empty. Use Save... to fill it	Vazio. Use Salvar... para preenchê-lo	空。使用“保存...”填入	空白。使用「儲存...」填入
+Save the current GPU settings to one of the slots 1-5	Salvar os ajustes atuais da GPU em um dos slots 1-5	将当前 GPU 设置保存到快捷位 1-5 之一	將目前的 GPU 設定儲存到快捷欄位 1-5 之一
+Click 1-5 to choose where to save the profile.	Clique em 1-5 para escolher onde salvar o perfil.	点击 1-5 选择保存位置。	按一下 1-5 選擇儲存位置。
+Replace 	Substituir 	替换 	取代 
+Save here	Salvar aqui	保存到此处	儲存到此處
 Reading saved profiles...	Lendo perfis salvos...	正在读取已保存的配置...	正在讀取已儲存的設定檔...
-The slot assignment changed. Choose the destination again.	O perfil deste slot mudou. Escolha o destino novamente.	快捷位分配已更改。请重新选择保存位置。	快捷欄位的指派已變更。請重新選擇儲存位置。
-Update profile	Atualizar perfil	更新配置	更新設定檔
-Save profile	Salvar perfil	保存配置	儲存設定檔
 Cancel	Cancelar	取消	取消
 The saved profile is unavailable	O perfil salvo está indisponível	保存的配置不可用	儲存的設定檔無法使用
 Unreadable profile	Não foi possível ler o perfil	无法读取配置	無法讀取設定檔
@@ -78,14 +72,10 @@ Assign a saved profile to this quick slot	Atribuir um perfil salvo a este slot r
 Swap this quick slot with the indicated slot	Trocar o conteúdo deste slot com o do slot indicado	与指定快捷位交换配置	與指定快捷欄位交換設定檔
 No selectable profiles	Nenhum perfil disponível para seleção	没有可选配置	沒有可選的設定檔
 No saved profiles	Nenhum perfil salvo	没有已保存的配置	沒有已儲存的設定檔
-Save current GPU settings to this slot	Salvar os ajustes atuais da GPU neste slot	将当前 GPU 设置保存到此快捷位	將目前的 GPU 設定儲存到此快捷欄位
 Unlock controls to apply\s	Desbloqueie os controles para aplicar\s	解锁控件后可应用\s	解鎖控制項後即可套用\s
-Apply\s	Aplicar\s	应用\s	套用\s
-\nRight-click to save current settings to this slot	\nClique com o botão direito para salvar os ajustes atuais neste slot	\n右键单击可将当前设置保存到此快捷位	\n按一下滑鼠右鍵即可將目前設定儲存到此快捷欄位
 Select a saved profile	Selecione um perfil salvo	选择已保存的配置	選擇已儲存的設定檔
 Unlock controls to apply this profile	Desbloqueie os controles para aplicar este perfil	解锁控件后可应用此配置	解鎖控制項後即可套用此設定檔
 Check and apply the selected profile to this GPU	Verificar e aplicar o perfil selecionado a esta GPU	检查所选配置并将其应用到此 GPU	檢查所選設定檔並將其套用至此 GPU
-Save current GPU settings to the library or a quick slot	Salvar os ajustes atuais da GPU na biblioteca ou em um slot rápido	将当前 GPU 设置保存到配置库或快捷位	將目前的 GPU 設定儲存到設定檔庫或快捷欄位
 The selected GPU identity is unavailable	Não foi possível identificar a GPU selecionada	无法识别所选 GPU	無法識別所選 GPU
 Select an available named profile	Selecione um perfil disponível com nome	选择一个有名称的可用配置	選擇一個已命名且可用的設定檔
 Unlock controls to enable startup for this profile	Desbloqueie os controles para aplicar este perfil ao iniciar	解锁控件后可启用此配置的启动时应用功能	解鎖控制項後即可設定在啟動時套用此設定檔
@@ -127,7 +117,7 @@ A / D: previous / next actual point; Shift: three points	A / D vai ao ponto ante
 Ctrl+Z: undo staged edit; Ctrl+Y or Ctrl+Shift+Z: redo staged edit. These never write to the GPU. Undo hardware write is a separate explicit action.	Ctrl+Z desfaz a edição no rascunho. Ctrl+Y ou Ctrl+Shift+Z a refaz. Esses atalhos não gravam na GPU. Para desfazer uma gravação no hardware, use o comando específico.	Ctrl+Z 撤销暂存的编辑，Ctrl+Y 或 Ctrl+Shift+Z 重做。这些快捷键都不会写入 GPU。撤销硬件写入需另行操作。	Ctrl+Z 復原暫存的編輯，Ctrl+Y 或 Ctrl+Shift+Z 重做。這些快速鍵都不會寫入 GPU。復原硬體寫入需另行操作。
 Ctrl+H: hold selected configured point or release this session's owned hold. Eligibility, unlock, ownership and readback checks still apply.	Ctrl+H fixa o ponto configurado selecionado ou libera o ponto fixado nesta sessão. O Druta ainda verifica a compatibilidade, o desbloqueio, a sessão responsável e a leitura de confirmação.	Ctrl+H 锁定选中的已配置点，或解除本次会话建立的锁定。仍会检查可用条件、解锁状态、锁定归属和回读结果。	Ctrl+H 鎖定所選的已設定點，或解除此工作階段建立的鎖定。仍會檢查使用條件、解鎖狀態、鎖定歸屬與回讀結果。
 Drag a large dot vertically to edit; drag empty plot space to pan; wheel to zoom; Fit view restores bounds. Classic tabs drag off the selector to float; Dock back or closing returns the page.	Arraste um ponto grande para cima ou para baixo para editá-lo. Arraste uma área vazia para mover o gráfico e use a roda do mouse para ampliar ou reduzir. Ajuste a visualização para restaurar os limites. No modo clássico, arraste uma aba para fora da barra para destacá-la. Encaixe ou feche a janela para devolver a aba ao lugar.	上下拖动大圆点可编辑，拖动图表空白处可平移，滚动鼠标滚轮可缩放。使用调整视图功能恢复显示范围。经典布局下，将选项卡拖出标签栏可使其浮动。重新停靠或关闭浮动窗口可将页面放回原位。	上下拖曳大圓點可編輯，拖曳圖表空白處可平移，轉動滑鼠滾輪可縮放。使用調整檢視功能還原顯示範圍。在經典版面中，將分頁拖出分頁列即可使其浮動。重新停駐或關閉浮動視窗即可將頁面放回原位。
-Ctrl+Shift+F11: restore the paused/minimized window	Ctrl+Shift+F11 restaura a janela pausada ou minimizada	Ctrl+Shift+F11 恢复已暂停或最小化的窗口	Ctrl+Shift+F11 還原已暫停或最小化的視窗
+Ctrl+Shift+F11: restore the minimized window	Ctrl+Shift+F11 restaura a janela minimizada	Ctrl+Shift+F11 恢复已最小化的窗口	Ctrl+Shift+F11 還原已最小化的視窗
 Restore shortcut unavailable; use the taskbar.	Atalho de restauração indisponível. Use a barra de tarefas.	恢复快捷键不可用。请使用任务栏。	還原快速鍵無法使用。請使用工作列。
 Licences and bundled sources	Licenças e arquivos incluídos	许可证和随附文件	授權條款與隨附檔案
 These texts are read from the files bundled beside this executable. Missing sources are reported explicitly.	O Druta lê estes textos dos arquivos que acompanham o executável e indica quais estão faltando.	这些文本来自可执行文件同目录下的随附文件。若有文件缺失，Druta 会标明。	這些文字來自執行檔所在資料夾內的隨附檔案。若有檔案遺失，Druta 會標明。

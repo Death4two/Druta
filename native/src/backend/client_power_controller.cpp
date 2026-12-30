@@ -727,13 +727,11 @@ CpRead<CpObservation> ClientPowerController::once() {
         out.error = std::move(native.error);
         return out;
     }
+    if (!short_rm26)  // not compared between reads: see kUsualControlHeader
+        std::memcpy(native.response->data(), kUsualControlHeader, sizeof(kUsualControlHeader));
     const std::vector<std::uint8_t>& n = *native.response;
-    const bool header_differs =
-        short_rm26 ? u32_at(n, 0) != native_mask
-                   : u32_at(n, 0) != 0 || u32_at(n, 4) != 0 || u32_at(n, 8) != 0 || u32_at(n, 12) != 255 ||
-                         u32_at(n, 16) != native_mask;
-    if (header_differs) {
-        out.error = failure(RmErrorKind::malformed, "Native CONTROL header or inventory differs from INFO");
+    if (u32_at(n, short_rm26 ? 0 : 16) != native_mask) {
+        out.error = failure(RmErrorKind::malformed, "Native CONTROL inventory differs from INFO");
         return out;
     }
     if (u32_at(n, np) != source[4]) {

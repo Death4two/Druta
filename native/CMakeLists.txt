@@ -154,11 +154,13 @@ add_library(drutacore_impl STATIC
   src/backend/clkdom_ratio.cpp
   src/backend/direct_clocks.cpp
   src/backend/driver_voltage.cpp
+  src/backend/power_target.cpp
   src/backend/clocks.cpp
   src/backend/current_limits.cpp
   src/backend/client_power.cpp
   src/backend/client_power_controller.cpp
   src/backend/perf_diagnostics.cpp
+  src/backend/rm_layouts.cpp
   src/backend/clock_bios.cpp
   src/backend/vbios_image.cpp
   src/backend/voltage_peers.cpp
@@ -271,7 +273,8 @@ endif()
 # A cross build cannot run them, and its audit covers every binary beside them.
 if(NOT CMAKE_CROSSCOMPILING)
   set(core_test_areas
-    client_power clkdom clocks current_limits fan hold_headroom identity power_limit rail_transport rails session transport vf)
+    client_power clkdom clocks current_limits fan hold_headroom identity power_limit rail_transport rails
+    rm_layouts session transport vf)
   add_executable(drutacore-tests tests/main.cpp tests/fake_driver.cpp)
   target_include_directories(drutacore-tests PRIVATE tests)
   target_link_libraries(drutacore-tests PRIVATE drutacore drutacore_impl druta_options)

@@ -36,7 +36,9 @@ void targets_and_reports() {
     auto disconnected=s;disconnected.data={};
     check(bool(restart_device_target(disconnected,why,true)),"explicit selected slot permits exact PnP recovery without live GPU identity");
     check(!restart_device_target(disconnected,why,false),"PnP recovery requires process elevation evidence");
-    disconnected.busy=true;check(!restart_device_target(disconnected,why,true),"PnP handoff waits for active hardware operation");
+    check(!restart_blocker(disconnected,false).empty() && restart_blocker(disconnected,true).empty(),"the restart note names what is missing");
+    disconnected.busy=true;check(restart_blocker(disconnected,true).empty() && !restart_blocker(disconnected,false).empty(),"a running operation does not change the restart note");
+    check(!restart_device_target(disconnected,why,true),"PnP handoff waits for active hardware operation");
     auto target=second_window_target(s,why);
     check(bool(target) && why.empty(),"alternate adapter identity is eligible without a developer-device allowlist");
     auto report=selected_device_report(s);
@@ -347,15 +349,16 @@ void classic_menus(){
         if(language){ImGui::ActivateItemByID(language->GetID(option.name));frame(v);}
         auto result=frame(v);
         check(v.appearance.language==option.id && has(result,tr("Expert profiles")) &&
-            has(result,tr("Save profile...")) && v.drafts[0].dirty && v.drafts[0].value==37.5
+            has(result,tr("Profile actions")) && v.drafts[0].dirty && v.drafts[0].value==37.5
             && v.commands.empty() && !v.select_slot,"language changes redraw actual controls and preserve pending edits");
     }
     v.appearance.language=Language::english;
     close_menus(v);v.presentation=Presentation::classic;
     ViewState focused;focused.preview=false;focused.live=live;focused.presentation=Presentation::focused;
     const auto focused_text=frame(focused);
-    check(has(focused_text,"Save profile...")&&has(focused_text,"Always refresh")&&has(focused_text,"Session-only tuning")&&!has(focused_text,"Profiles"),
-        "Focused keeps its header controls, footer and menu bar unchanged");
+    check(has(focused_text,"Select saved profile")&&has(focused_text,"Profile actions")&&has(focused_text,"Apply on startup")&&!has(focused_text,"Save profile...")
+        &&has(focused_text,"Always refresh")&&has(focused_text,"Session-only tuning")&&!has(focused_text,"Profiles"),
+        "Focused has the same profile bar and keeps its header, footer and menu bar");
     frame(v);
     auto* profiles=open_profile_popup(v);
     check(profiles!=nullptr,"Classic Profile actions opens from the selector bar");
@@ -379,8 +382,16 @@ void classic_menus(){
     auto* file=open_menu(v,"File");
     if(file){ImGui::ActivateItemByID(file->GetID("Always refresh"));frame(v);}
     close_menus(v);file=open_menu(v,"File");
-    if(file){ImGui::ActivateItemByID(file->GetID("Pause"));frame(v);}
-    check(v.always_refresh&&v.pause_requested&&v.presentation==Presentation::classic,"File keeps Always refresh and Pause reachable in Classic");
+    if(file){ImGui::ActivateItemByID(file->GetID("Monitoring"));frame(v);}
+    check(v.always_refresh&&!v.monitoring&&v.presentation==Presentation::classic,"File keeps Always refresh and Monitoring reachable in Classic");
+    close_menus(v);
+    check(has(frame(v),"PAUSED SESSION"),"Classic marks the session as paused while Monitoring is off");
+    v.monitoring=true;
+    check(!has(frame(v),"PAUSED SESSION"),"Classic removes the paused mark when Monitoring is on");
+    check(has(frame(focused),"LIVE SESSION")&&has(frame(focused),"Monitoring"),"Focused shows a live session and the Monitoring box");
+    focused.monitoring=false;
+    {const auto paused_text=frame(focused);
+    check(has(paused_text,"PAUSED SESSION")&&!has(paused_text,"LIVE SESSION"),"Focused shows a paused session while Monitoring is off");}
     close_menus(v);
     auto* clocks=open_menu(v,"Clocks");
     check(clocks!=nullptr,"Classic Clocks menu opens");
@@ -515,7 +526,7 @@ void classic_device_and_help_menus(){
     auto* device=open_menu(v,"Device");auto text=frame(v);
     check(device!=nullptr,"Classic Device menu opens");
     const char* order[]{"Open a second window on","Device report...","Copy device report","Save device report...","Refresh capabilities",
-        "Restart GPU device (PnP)...","Locate nvtune...","Forget nvtune location","Enable test signing...","Memory timings / helper setup",
+        "Restart GPU device (PnP)...","Enable test signing...","Memory timings",
         "Shunt mod (corrected power)..."};
     bool ordered=true;size_t last=0;
     for(const char* item:order){const auto found=at(text,item);ordered=ordered&&found!=std::string::npos&&found>=last;if(found!=std::string::npos)last=found;}
@@ -629,9 +640,9 @@ void history_menu() {
         v.profile_catalog_view.open=false;frame(v);
     }
 }
-void classic_profile_selector(){
+void classic_profile_selector(Presentation layout){
     auto live=std::make_shared<SessionSnapshot>(fixture());
-    ViewState v;v.preview=false;v.live=live;v.controls_unlocked=false;
+    ViewState v;v.presentation=layout;v.preview=false;v.live=live;v.controls_unlocked=false;
     frame(v);
     check(v.quick_library_requested&&v.profile_catalog_view.library_loading&&v.profile_catalog_intents.size()==1
         &&v.profile_catalog_intents.front().operation==ProfileCatalogIntent::Operation::refresh_library,
@@ -698,9 +709,9 @@ void classic_profile_selector(){
     live->busy=true;
     check(!open_profile_popup(v,"##classic-profile"),"the selector stays closed while the adapter is busy");
 }
-void classic_quick_profiles(){
+void classic_quick_profiles(Presentation layout){
     auto live=std::make_shared<SessionSnapshot>(fixture());
-    ViewState v;v.preview=false;v.live=live;
+    ViewState v;v.presentation=layout;v.preview=false;v.live=live;
     frame(v);v.profile_catalog_intents.clear();
     const auto profile=[&](const char* id,const char* name,int value) {
         ProfileLibraryEntry entry;
@@ -715,10 +726,12 @@ void classic_quick_profiles(){
     auto ordinary=profile("other.json","Ordinary profile",500);
     auto autosave=profile("autosave.json","Automatic snapshot",600);
     autosave.autosave=true;
+    auto foreign=profile("foreign.json","Other card profile",700);
+    (*foreign.document)["target"]["uuid"]="GPU-other";
     const auto load_library=[&] {
-        record_profile_library(v.profile_catalog_view,{ordinary,second,first,autosave});
+        record_profile_library(v.profile_catalog_view,{ordinary,second,first,autosave,foreign});
     };
-    v.quick_profiles.ids={first.id,second.id,"missing.json",{},{}};
+    v.quick_profiles.ids={first.id,second.id,"missing.json",foreign.id,{}};
     load_library();
     frame(v);
     auto* workspace=ImGui::FindWindowByName("Druta workspace");
@@ -735,9 +748,10 @@ void classic_quick_profiles(){
     load_library();
     const auto listed=frame(v);
     check(has(listed,"1  First quick profile")&&has(listed,"2  Second quick profile")
-        &&has(listed,"3  Profile unavailable")&&has(listed,"4  Unassigned")&&has(listed,"5  Unassigned")
-        &&at(listed,"2  Second quick profile")<at(listed,"Ordinary profile")&&!has(listed,"Automatic snapshot"),
-        "five quick rows precede the unassigned named library and exclude history");
+        &&has(listed,"3  Empty")&&has(listed,"4  Empty")&&has(listed,"5  Empty")
+        &&at(listed,"2  Second quick profile")<at(listed,"Ordinary profile")&&!has(listed,"Automatic snapshot")
+        &&!has(listed,"Other card profile"),
+        "five quick rows precede the named library and leave out history and other cards");
     if(selector){
         ImGui::ActivateItemByID(ImHashStr("Change",0,selector->GetID("1")));frame(v);
         const auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
@@ -756,29 +770,36 @@ void classic_quick_profiles(){
     close_menus(v);
 
     v.controls_unlocked=false;
+    v.classic_profile_bar={};
     click("1##classic-profile-quick");
-    check(v.profile_catalog_intents.empty(),"quick Apply is disabled while controls are locked");
+    check(v.classic_profile_bar.selected&&v.classic_profile_bar.selected->id==first.id&&v.profile_catalog_intents.empty(),
+        "a click on a slot selects its profile, also while controls are locked");
+    click("Apply##classic-profile-apply");
+    check(v.profile_catalog_intents.empty(),"Apply is disabled while controls are locked");
+    v.classic_profile_bar={};
     v.controls_unlocked=true;
     click("3##classic-profile-quick");click("4##classic-profile-quick");
-    check(v.profile_catalog_intents.empty()&&v.toolbar_save_draft.slot==3&&!v.toolbar_save_request,
-        "an empty slot opens Save on its own destination without applying a profile");
-    close_menus(v);
+    check(v.profile_catalog_intents.empty()&&ImGui::GetCurrentContext()->OpenPopupStack.empty()&&!v.toolbar_save_request,
+        "a slot with a missing or another card's profile does nothing");
     live->busy=true;
     click("1##classic-profile-quick");
-    check(v.profile_catalog_intents.empty(),"quick Apply is disabled while a GPU command is pending");
+    check(!v.classic_profile_bar.selected&&v.profile_catalog_intents.empty(),"a slot waits while a GPU command is pending");
     live->busy=false;
     (*first.document)["controls"]["memory"]["value"]=350;
     load_library();
     click("1##classic-profile-quick");
+    check(v.profile_catalog_intents.empty()&&v.classic_profile_bar.apply==ViewState::ClassicProfileBar::ApplyState::idle,
+        "a click on a slot applies nothing");
+    click("Apply##classic-profile-apply");
     check(v.profile_catalog_intents.size()==1
         &&v.profile_catalog_intents.front().operation==ProfileCatalogIntent::Operation::apply
         &&v.profile_catalog_intents.front().toolbar_generation==live->generation
         &&v.profile_catalog_intents.front().document==*first.document
         &&v.classic_profile_bar.selected&&v.classic_profile_bar.selected->id==first.id,
-        "quick Apply binds the latest saved document to the selected adapter through checked Apply");
+        "Apply binds the slot's latest saved document to the selected adapter through checked Apply");
     v.profile_catalog_intents.clear();
     click("2##classic-profile-quick");
-    check(v.profile_catalog_intents.empty(),"a running quick Apply blocks other quick Apply requests");
+    check(v.classic_profile_bar.selected->id==first.id&&v.profile_catalog_intents.empty(),"a running Apply keeps its selection");
 
     v.classic_profile_bar.apply=ViewState::ClassicProfileBar::ApplyState::applied;
     v.controls_unlocked=false;
@@ -810,9 +831,9 @@ void classic_quick_profiles(){
 }
 // During a V/F hold, the bar's Apply and quick slots refuse a profile with a target that
 // can move the held point (a core offset here); a memory-offset profile still applies.
-void classic_profile_bar_hold(){
+void classic_profile_bar_hold(Presentation layout){
     auto live=std::make_shared<SessionSnapshot>(fixture());
-    ViewState v;v.preview=false;v.live=live;v.controls_unlocked=true;
+    ViewState v;v.presentation=layout;v.preview=false;v.live=live;v.controls_unlocked=true;
     frame(v);v.profile_catalog_intents.clear();
     const auto profile=[&](const char* id,const char* name,const ProfileJson& controls) {
         ProfileLibraryEntry entry;entry.id=id;entry.name=name;
@@ -838,171 +859,158 @@ void classic_profile_bar_hold(){
         v.classic_profile_bar.selected=ViewState::ClassicProfileBar::Selection{live->generation,entry.id,entry.name,*entry.document,false};
     };
     live->data.tuning.owned=live->data.tuning.confirmed=true;
-    check(applies("1##classic-profile-quick")==0,"a V/F hold refuses a quick core-offset profile");
-    check(applies("2##classic-profile-quick")==1,"a quick memory-offset profile applies with the hold kept");
+    check(applies("1##classic-profile-quick")==0&&v.classic_profile_bar.selected&&v.classic_profile_bar.selected->id==core.id,
+        "a slot can be selected during a V/F hold");
+    check(applies("Apply##classic-profile-apply")==0,"a V/F hold refuses a core-offset profile from a slot");
+    check(applies("2##classic-profile-quick")==0&&applies("Apply##classic-profile-apply")==1,"a memory-offset profile from a slot applies with the hold kept");
     select(core);
     check(applies("Apply##classic-profile-apply")==0,"a V/F hold refuses the bar's Apply for a core-offset profile");
     select(memory);
     check(applies("Apply##classic-profile-apply")==1,"the bar's Apply sends a memory-offset profile during a hold");
     live->data.tuning={};
     select(core);
-    check(applies("Apply##classic-profile-apply")==1&&applies("1##classic-profile-quick")==1,
-        "with no hold, the core-offset profile applies from the bar and its quick slot");
+    check(applies("Apply##classic-profile-apply")==1,"with no hold, the core-offset profile applies");
     check(v.commands.empty(),"profile Apply goes through the catalog's checked Apply, not a direct command");
 }
 
-void classic_profile_save() {
+// A profile with other BIOS clocks asks before the driver restarts.
+void bios_clock_prompt() {
+    using Choice=ViewState::BiosClockPrompt::Choice;
     auto live=std::make_shared<SessionSnapshot>(fixture());
-    ViewState v;
+    ViewState v;v.preview=false;v.live=live;v.controls_unlocked=true;v.app_actions.administrator=true;
+    const auto ask=[&]{
+        ViewState::BiosClockPrompt prompt;
+        prompt.generation=live->generation;
+        prompt.table.ok=true;
+        prompt.table.fields={{PascalClockDomain::xbar,-1,95,30,200}};
+        prompt.edits={{PascalClockDomain::xbar,-1,95,105}};
+        v.bios_clock_prompt=prompt;
+        frame(v);
+        return frame(v);
+    };
+    const auto press=[&](const char* label){
+        const auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
+        if(stack.empty()||!stack.back().Window){check(false,"the BIOS clock prompt is open");return;}
+        ImGui::ActivateItemByID(stack.back().Window->GetID(label));frame(v);
+    };
+    const auto text=ask();
+    check(has(text,"This profile changes values in the BIOS")&&has(text,"95% to 105%"),"the prompt lists the changed BIOS clocks");
+    press("Load without these");
+    check(v.bios_clock_prompt&&v.bios_clock_prompt->choice==Choice::leave,"the rest can be loaded without a restart");
+    ask();press("Cancel");
+    check(v.bios_clock_prompt&&v.bios_clock_prompt->choice==Choice::cancel,"the load can be canceled");
+    v.controls_unlocked=false;
+    ask();press("Restart driver and apply");
+    check(v.bios_clock_prompt&&v.bios_clock_prompt->choice==Choice::none,"no restart while controls are locked");
+    v.controls_unlocked=true;
+    v.bios_clock_prompt->problem="Outside the range of the running BIOS.";
+    check(has(frame(v),"Outside the range of the running BIOS."),"values that cannot be set give the reason");
+    press("Load without these");
+    check(v.bios_clock_prompt&&v.bios_clock_prompt->choice==Choice::leave,"the rest can still be loaded then");
+    // The question about raised limits has to stay answerable beside this one.
+    ask();
+    live->data.tuning.marker.state=HeadroomMarkerStatus::State::raised;frame(v);frame(v);
+    v.commands.clear();press("Keep them for now");
+    check(v.commands.size()==1&&v.commands[0].operation==Command::Operation::keep_raised_limits&&v.bios_clock_prompt,"raised limits are answered first");
+    v.commands.clear();live->data.tuning.marker.state=HeadroomMarkerStatus::State::clear;frame(v);frame(v);press("Load without these");
+    check(v.bios_clock_prompt&&v.bios_clock_prompt->choice==Choice::leave,"then the BIOS clock prompt can be answered");
+    ask();
+    ++live->generation;frame(v);
+    check(!v.bios_clock_prompt&&v.commands.empty()&&v.power_weights_intents.empty(),"another card ends the question");
+    close_menus(v);
+}
+
+void classic_profile_save(Presentation layout) {
+    auto live=std::make_shared<SessionSnapshot>(fixture());
+    ViewState v;v.presentation=layout;
     v.live=live;v.preview=false;v.controls_unlocked=false;
     frame(v);v.profile_catalog_intents.clear();
+    auto* workspace=ImGui::FindWindowByName("Druta workspace");
+    if (!workspace) {check(false,"profile bar belongs to the workspace");return;}
     const char* save_button="Save...##classic-profile-save";
-    const auto press=[&](ImGuiWindow* popup,const char* label) {
-        ImGui::ActivateItemByID(popup->GetID(label));return frame(v);
+    const char* prompt="Click 1-5 to choose where to save the profile.";
+    const auto press=[&](ImGuiWindow* window,const char* label) {
+        ImGui::ActivateItemByID(window->GetID(label));frame(v);return frame(v);
     };
-    auto* popup=open_profile_popup(v,save_button);
-    check(popup&&!v.toolbar_save_request&&v.commands.empty()&&v.profile_catalog_intents.empty(),
-          "Save opens on a locked GPU while the empty library is loading");
-    if (!popup) return;
-    auto text=frame(v);
-    check(!v.toolbar_save_draft.slot&&!v.toolbar_save_draft.name[0]&&has(text,"Reading saved profiles"),
-          "a new library save starts with an empty name and shares the existing read");
+    const auto save=[&] {return press(workspace,save_button);};
+    const auto saved_profile=[&](const char* name,const char* id,ProfileScope scope) {
+        ProfileLibraryEntry entry;
+        entry.name=name;entry.id=id;entry.source="Native";
+        const auto& uuid=live->data.identity.uuid;
+        if (scope==ProfileScope::full_tune) entry.document=ProfileJson{{"schema",2},
+            {"device",{{"uuid",uuid},{"slot",live->selected_slot}}},{"volt_boost_pct",15}};
+        else entry.document=ProfileJson{{"format","druta-native-daily"},{"version",1},
+            {"target",{{"uuid",uuid},{"slot",live->selected_slot}}},
+            {"controls",{{"boost",{{"value",15},{"unit","%"}}}}}};
+        return entry;
+    };
+
+    check(has(save(),prompt)&&ImGui::GetCurrentContext()->OpenPopupStack.empty()&&!v.toolbar_save_request&&v.commands.empty(),
+          "Save asks for a slot at once, without a form, also on a locked GPU");
+    press(workspace,"4##classic-profile-quick");
+    check(!v.toolbar_save_request&&has(frame(v),prompt),"no slot is filled while the library is still loading");
     record_profile_library(v.profile_catalog_view,{});
-    press(popup,"Save profile");
-    check(!v.toolbar_save_request,"a blank profile name cannot be submitted");
-    press(popup,"##save-profile-name");ImGui::GetIO().AddInputCharactersUTF8("Quiet");frame(v);
-    press(popup,"Save profile");
-    check(v.toolbar_save_request&&v.toolbar_save_request->name=="Quiet"&&!v.toolbar_save_request->slot
-          &&v.toolbar_save_request->scope==ProfileScope::daily&&v.toolbar_save_request->replace_id.empty()
-          &&v.toolbar_save_request->generation==live->generation&&v.commands.empty()&&v.profile_catalog_intents.empty(),
-          "library Save captures current daily settings while locked and queues only its save request");
-    check(!open_profile_popup(v,save_button),"the pending request blocks duplicate saves");
+    press(workspace,"4##classic-profile-quick");
+    check(v.toolbar_save_request&&v.toolbar_save_request->name=="Profile 4"&&v.toolbar_save_request->slot==3
+          &&v.toolbar_save_request->expected_slot_id.empty()&&v.toolbar_save_request->replace_id.empty()
+          &&v.toolbar_save_request->scope==ProfileScope::full_tune&&v.toolbar_save_request->generation==live->generation
+          &&v.commands.empty()&&v.profile_catalog_intents.empty(),
+          "the clicked empty slot gets the whole tune under the slot's name");
+    check(!has(frame(v),prompt),"the slots return to normal after the choice");
+    check(!has(save(),prompt),"the pending request blocks another save");
     v.toolbar_save_request.reset();v.toolbar_save_pending=true;
-    check(!open_profile_popup(v,save_button),"capture in progress blocks another toolbar save");
+    check(!has(save(),prompt),"capture in progress blocks another save");
     v.toolbar_save_pending=false;
 
-    popup=open_profile_popup(v,"3##classic-profile-quick");
-    if (!popup) {check(false,"empty quick slot opens Save");return;}
-    check(v.toolbar_save_draft.slot==2&&std::string(v.toolbar_save_draft.name.data())=="Profile 3",
-          "empty slot Save suggests an editable name and picks the clicked slot");
-    v.quick_profiles.ids[2]="assigned-in-another-window";press(popup,"Save profile");
-    check(!v.toolbar_save_request,"a changed slot cannot silently receive a save");
-    press(popup,"Cancel");
-    v.quick_profiles.ids[2].clear();
-    popup=open_profile_popup(v,"3##classic-profile-quick");
-    if (!popup) {check(false,"empty quick slot reopens after cancel");return;}
-    press(popup,"##save-profile-scope");
-    const auto& scope_stack=ImGui::GetCurrentContext()->OpenPopupStack;
-    auto* scopes=scope_stack.empty()?nullptr:scope_stack.back().Window;
-    if (scopes&&scopes!=popup) press(scopes,profile_scope_name(ProfileScope::curve));
-    press(popup,"Save profile");
-    check(v.toolbar_save_request&&v.toolbar_save_request->slot==2&&v.toolbar_save_request->name=="Profile 3"
-          &&v.toolbar_save_request->expected_slot_id==std::string{}&&v.toolbar_save_request->scope==ProfileScope::curve,
-          "an empty slot saves the chosen capture scope with its original empty assignment");
+    save();
+    press(workspace,"Cancel##classic-profile-pick");
+    press(workspace,"3##classic-profile-quick");
+    check(!v.toolbar_save_request&&!has(frame(v),prompt),"Cancel ends the slot choice");
+    save();
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape,true);frame(v);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape,false);frame(v);
+    check(!has(frame(v),prompt),"Escape ends the slot choice");
+
+    const auto desk=saved_profile("Desk","native/desk.json",ProfileScope::full_tune);
+    const auto daily=saved_profile("Everyday","native/everyday.json",ProfileScope::daily);
+    record_profile_library(v.profile_catalog_view,{desk,daily});
+    v.quick_profiles.ids={desk.id,daily.id,"missing.json",{},{}};
+    v.controls_unlocked=true;
+    save();
+    press(workspace,"1##classic-profile-quick");
+    check(v.toolbar_save_request&&v.toolbar_save_request->name=="Desk"&&v.toolbar_save_request->expected_slot_id==desk.id
+          &&v.toolbar_save_request->replace_id==desk.id&&v.toolbar_save_request->replace_document==desk.document
+          &&v.profile_catalog_intents.empty(),
+          "saving over a used slot updates its own profile and does not apply it");
+    v.toolbar_save_request.reset();
+    save();
+    press(workspace,"2##classic-profile-quick");
+    check(v.toolbar_save_request&&v.toolbar_save_request->name=="Everyday-2"&&v.toolbar_save_request->replace_id.empty(),
+          "a whole tune does not overwrite a profile of a smaller kind");
+    v.toolbar_save_request.reset();
+    save();
+    press(workspace,"3##classic-profile-quick");
+    check(v.toolbar_save_request&&v.toolbar_save_request->name=="Profile 3"
+          &&v.toolbar_save_request->expected_slot_id=="missing.json","a slot whose file is gone can be filled again");
+    v.toolbar_save_request.reset();
+    // A file name keeps 100 characters, and the number has to fit into them.
+    const auto taken=saved_profile("Profile-5","native/profile-5.json",ProfileScope::full_tune);
+    const auto longest=saved_profile(std::string(100,'a').c_str(),"native/long.json",ProfileScope::daily);
+    record_profile_library(v.profile_catalog_view,{desk,daily,taken,longest});
+    v.quick_profiles.ids={desk.id,daily.id,longest.id,{},{}};
+    save();
+    press(workspace,"5##classic-profile-quick");
+    check(v.toolbar_save_request&&v.toolbar_save_request->name=="Profile-5-2"&&v.toolbar_save_request->replace_id.empty(),
+          "a profile outside the slots keeps its file");
+    v.toolbar_save_request.reset();
+    save();
+    press(workspace,"3##classic-profile-quick");
+    check(v.toolbar_save_request&&v.toolbar_save_request->name==std::string(88,'a')+"-2","a very long name in use gets a number");
     v.toolbar_save_request.reset();
 
-    ProfileLibraryEntry entry;
-    entry.name="Desk";entry.id="native/desk.json";entry.source="Native";
-    entry.document=ProfileJson{{"format","druta-native-daily"},{"version",1},
-        {"target",{{"uuid",live->data.identity.uuid},{"slot",live->selected_slot}}},
-        {"controls",{{"boost",{{"value",15},{"unit","%"}}}}}};
-    record_profile_library(v.profile_catalog_view,{entry});
-    v.quick_profiles.ids[0]=entry.id;
-    v.classic_profile_bar.selected=ViewState::ClassicProfileBar::Selection{
-        live->generation,entry.id,entry.name,*entry.document,false};
-    auto* workspace=ImGui::FindWindowByName("Druta workspace");
-    ImGui::FocusWindow(workspace);
-    ImGui::SetNavID(workspace->GetID("1##classic-profile-quick"),ImGuiNavLayer_Main,workspace->NavRootFocusScopeId,{});
-    frame(v);
-    const auto slot_center=ImGui::WindowRectRelToAbs(workspace,workspace->NavRectRel[ImGuiNavLayer_Main]).GetCenter();
-    const auto right_click_slot=[&]() -> ImGuiWindow* {
-        auto& io=ImGui::GetIO();
-        io.AddMousePosEvent(slot_center.x,slot_center.y);frame(v);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right,true);frame(v);
-        io.AddMouseButtonEvent(ImGuiMouseButton_Right,false);frame(v);
-        const auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
-        return stack.empty()?nullptr:stack.back().Window;
-    };
-    popup=right_click_slot();
-    check(popup&&v.toolbar_save_draft.slot==0&&std::string(v.toolbar_save_draft.name.data())=="Desk"
-          &&!v.toolbar_save_request&&v.commands.empty()&&v.profile_catalog_intents.empty(),
-          "right-clicking an occupied slot opens its Update form while controls are locked");
-    if (popup) press(popup,"Cancel");
-    v.quick_profiles.ids[0]="missing-profile.json";
-    popup=right_click_slot();
-    check(popup&&v.toolbar_save_draft.slot==0&&v.toolbar_save_draft.expected_slot_id=="missing-profile.json"
-          &&std::string(v.toolbar_save_draft.name.data())=="Profile 1"&&!v.toolbar_save_request
-          &&v.commands.empty()&&v.profile_catalog_intents.empty(),
-          "right-clicking an unavailable slot opens Save with a new name and the original assignment");
-    if (popup) press(popup,"Cancel");
-    v.quick_profiles.ids[0]=entry.id;
-    popup=open_profile_popup(v,save_button);
-    if (!popup) {check(false,"selected profile opens Save");return;}
-    text=frame(v);
-    check(std::string(v.toolbar_save_draft.name.data())=="Desk"&&has(text,"Update profile"),
-          "saving an existing named profile prefills the name and explicitly offers Update");
-    press(popup,"##save-profile-destination");
-    const auto& destination_stack=ImGui::GetCurrentContext()->OpenPopupStack;
-    auto* destinations=destination_stack.empty()?nullptr:destination_stack.back().Window;
-    if (destinations&&destinations!=popup) press(destinations,"Slot 1  Desk");
-    press(popup,"Update profile");
-    check(v.toolbar_save_request&&v.toolbar_save_request->slot==0&&v.toolbar_save_request->expected_slot_id==entry.id
-          &&v.toolbar_save_request->replace_id==entry.id&&v.toolbar_save_request->replace_document==entry.document,
-          "Update identifies the chosen slot and the exact native profile document approved for replacement");
-    v.toolbar_save_request.reset();
-    popup=open_profile_popup(v,save_button);
-    if (!popup) {check(false,"profile update popup reopens");return;}
-    auto foreign=entry;(*foreign.document)["target"]["uuid"]="GPU-other";
-    record_profile_library(v.profile_catalog_view,{foreign});
-    text=press(popup,"Update profile");
-    check(!v.toolbar_save_request&&has(text,"Choose another name"),"Save blocks an existing name bound to another GPU");
-    ++live->generation;frame(v);
-    check(ImGui::GetCurrentContext()->OpenPopupStack.empty()&&!v.toolbar_save_request&&v.commands.empty(),
-          "adapter changes discard the open Save popup without applying or saving");
-
-    v.toolbar_save_preference_change={};
-    v.quick_profiles.save_scope=ProfileScope::daily;
-    v.quick_profiles.save_slot=0;
-    v.profile_catalog_view.library.clear();
-    v.profile_catalog_view.library_loading=true;
-    popup=open_profile_popup(v,save_button);
-    if (!popup) {check(false,"toolbar Save opens with stored defaults while loading");return;}
-    const auto& draft=v.toolbar_save_draft;
-    const auto& change=v.toolbar_save_preference_change;
-    check(draft.slot==0&&draft.scope==ProfileScope::daily&&draft.expected_slot_id==entry.id
-          &&!change.scope&&!change.destination_changed,"opening Save reads both defaults without rewriting them");
-    record_profile_library(v.profile_catalog_view,{entry});frame(v);
-    check(std::string(draft.name.data())==entry.name&&draft.expected_slot_id==entry.id,
-          "the first library result fills the matching saved profile name for the remembered slot");
-    const auto choose=[&](const char* selector,const char* label) {
-        press(popup,selector);
-        const auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
-        if (!stack.empty()&&stack.back().Window&&stack.back().Window!=popup) press(stack.back().Window,label);
-        else check(false,"Save preference dropdown opens");
-    };
-    choose("##save-profile-scope",profile_scope_name(ProfileScope::full_tune));
-    check(change.scope==ProfileScope::full_tune&&!change.destination_changed&&draft.slot==0
-          &&std::string(draft.name.data())=="Profile 1",
-          "choosing another scope remembers only Capture and suggests a fresh name for the occupied slot");
-    choose("##save-profile-destination","Slot 4  Unassigned");
-    press(popup,"Cancel");
-    check(change.destination_changed&&change.slot==3&&change.scope==ProfileScope::full_tune
-          &&!v.toolbar_save_request&&v.commands.empty(),"both choices survive Cancel without capturing settings");
-    v.quick_profiles.save_scope=change.scope;
-    v.quick_profiles.save_slot=change.slot;
-    v.toolbar_save_preference_change={};
-    popup=open_profile_popup(v,"3##classic-profile-quick");
-    if (!popup) {check(false,"explicit slot opens with stored Capture");return;}
-    check(draft.slot==2&&draft.scope==ProfileScope::full_tune&&!change.destination_changed,
-          "a clicked slot overrides the stored destination only for that form");
-    press(popup,"Cancel");
-    popup=open_profile_popup(v,save_button);
-    if (!popup) {check(false,"toolbar Save reopens after a slot override");return;}
-    check(draft.slot==3&&draft.scope==ProfileScope::full_tune,"toolbar Save reuses both remembered choices");
-    choose("##save-profile-destination","Library");
-    check(change.destination_changed&&!change.slot&&!change.scope&&draft.scope==ProfileScope::full_tune,
-          "Library can replace a remembered slot without changing Capture");
-    press(popup,"Cancel");
+    save();
+    ++live->generation;
+    check(!has(frame(v),prompt)&&!v.toolbar_save_request&&v.commands.empty(),"another card ends the slot choice");
 }
 }
 int main(int argc,char** argv) {
@@ -1018,6 +1026,10 @@ int main(int argc,char** argv) {
     ImGui::CreateContext();ImPlot::CreateContext();auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DeltaTime=1.0f/60;
     ImFontConfig config;config.SizePixels=18;io.Fonts->AddFontDefault(&config);
     unsigned char* pixels;int width,height;io.Fonts->GetTexDataAsRGBA32(&pixels,&width,&height);apply_theme(1);
-    rendering();bug_report_menu();history_menu();clock_verification_menu();classic_menus();classic_device_and_help_menus();classic_header_and_profile_wording();classic_profile_selector();classic_quick_profiles();classic_profile_bar_hold();classic_profile_save();ImPlot::DestroyContext();ImGui::DestroyContext();
+    rendering();bug_report_menu();history_menu();clock_verification_menu();classic_menus();classic_device_and_help_menus();classic_header_and_profile_wording();bios_clock_prompt();
+    for(const auto layout:{Presentation::classic,Presentation::focused}) {
+        classic_profile_selector(layout);classic_quick_profiles(layout);classic_profile_bar_hold(layout);classic_profile_save(layout);
+    }
+    ImPlot::DestroyContext();ImGui::DestroyContext();
     std::printf("App actions: %d failures\n",failures);return failures?1:0;
 }

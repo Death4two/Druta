@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui_view.h"
 #include "translations.h"
+#include "theme.h"
 #include "app_version.h"
 #include "perf_diagnostics_view.h"
 #include "power_arbitration_view.h"
@@ -23,61 +24,22 @@
 #include <algorithm>
 #include <limits>
 #include <cstdio>
+#include <functional>
 #include <utility>
 
 namespace druta::ui {
 namespace {
 
-const ImVec4 accent{0.38f, 0.71f, 1.0f, 1.0f};
-const ImVec4 secondary{0.56f, 0.63f, 0.72f, 1.0f};
-const ImVec4 muted{0.43f, 0.50f, 0.60f, 1.0f};
-const ImVec4 teal{0.29f, 0.81f, 0.70f, 1.0f};
+const ImVec4& accent = tones.accent;
+const ImVec4& secondary = tones.secondary;
+const ImVec4& muted = tones.muted;
+const ImVec4& teal = tones.teal;
+const ImVec4 neon_plot{0, 0, 0.008f, 1}, neon_plot_frame{0, 0.027f, 0.047f, 1};
 const ImVec4 amber{0.96f, 0.72f, 0.37f, 1.0f};
-
-constexpr const char* timing_support_notice =
-    "PASCAL AND BELOW ONLY\n"
-    "NO SUPPORT FOR TURING AND NEWER\n"
-    "THIS IS NOT A BUG";
-
-// Draw after the page, including early-return and child-window paths. This is
-// decoration only: it neither consumes input nor changes timing capabilities.
-class TimingSupportWatermark {
-    ImVec2 low_, high_;
-    ImFont* font_;
-    float base_size_;
-public:
-    TimingSupportWatermark()
-        : low_(ImGui::GetWindowDrawList()->GetClipRectMin()),
-          high_(ImGui::GetWindowDrawList()->GetClipRectMax()),
-          font_(classic_fonts.heading ? classic_fonts.heading : ImGui::GetFont()),
-          base_size_(ImGui::GetFontSize()) {
-        low_.y = std::max(low_.y, ImGui::GetCursorScreenPos().y);
-    }
-    ~TimingSupportWatermark() {
-        const float width = high_.x-low_.x, height = high_.y-low_.y;
-        if (width <= 0 || height <= 0) return;
-        const char* lines[]{tr("PASCAL AND BELOW ONLY"), tr("NO SUPPORT FOR TURING AND NEWER"), tr("THIS IS NOT A BUG")};
-        float longest = 1;
-        for (const auto* line : lines)
-            longest = std::max(longest, font_->CalcTextSizeA(base_size_, FLT_MAX, 0, line).x);
-        const float size = std::min({base_size_*4.5f, width*0.92f*base_size_/longest, height/4.0f});
-        if (size < 1) return;
-        auto* draw = ImGui::GetForegroundDrawList();
-        draw->PushClipRect(low_, high_, true);
-        draw->AddRectFilled(low_, high_, IM_COL32(255, 35, 35, 10));
-        float y = low_.y+(height-size*3.6f)*0.5f;
-        for (const auto* line : lines) {
-            const float x = low_.x+(width-font_->CalcTextSizeA(size, FLT_MAX, 0, line).x)*0.5f;
-            draw->AddText(font_, size, ImVec2(x+1, y+1), IM_COL32(20, 0, 0, 175), line);
-            draw->AddText(font_, size, ImVec2(x, y), IM_COL32(255, 55, 55, 185), line);
-            y += size*1.2f;
-        }
-        draw->PopClipRect();
-    }
-};
+const ImVec4 yellow{1.0f, 0.84f, 0.2f, 1.0f};
 
 float u(float value) { return value * ImGui::GetFontSize() / 18.0f; }
-bool short_view() { return ImGui::GetIO().DisplaySize.y < u(840); }
+bool short_view() { return ImGui::GetIO().DisplaySize.y < u(890); }
 
 void hint(const char* text) {
     if (text && *text && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -99,28 +61,61 @@ void badge(const char* text, const ImVec4& color) {
     const ImVec2 text_size = ImGui::CalcTextSize(text);
     const ImVec2 size(text_size.x + padding.x * 2, text_size.y + padding.y * 2);
     ImDrawList* list = ImGui::GetWindowDrawList();
+    const float rounding = tones.neon ? size.y / 2 : u(4);
     list->AddRectFilled(position, ImVec2(position.x + size.x, position.y + size.y),
-                        ImGui::ColorConvertFloat4ToU32(ImVec4(color.x, color.y, color.z, 0.12f)), u(4));
+                        ImGui::ColorConvertFloat4ToU32(ImVec4(color.x, color.y, color.z, 0.12f)), rounding);
     list->AddText(ImVec2(position.x + padding.x, position.y + padding.y),
                   ImGui::ColorConvertFloat4ToU32(color), text);
+    ImGui::LogText("%s\n", text); // a drawn label is not in ImGui's text log by itself
     ImGui::Dummy(size);
 }
 
 void title(const char* text, const char* description) {
     const bool compact = short_view();
-    ImGui::SetWindowFontScale(compact ? 1.15f : 1.35f);
-    ImGui::TextUnformatted(text);
-    ImGui::SetWindowFontScale(1.0f);
+    if (tones.neon) {
+        ImGui::PushFont(classic_fonts.heading, ImGui::GetStyle().FontSizeBase * (compact ? 1.3f : 1.6f));
+        ImGui::TextUnformatted(text);
+        ImGui::PopFont();
+    } else {
+        ImGui::SetWindowFontScale(compact ? 1.15f : 1.25f);
+        ImGui::TextUnformatted(text);
+        ImGui::SetWindowFontScale(1.0f);
+    }
     ImGui::PushStyleColor(ImGuiCol_Text, secondary);
     ImGui::TextWrapped("%s", description);
     ImGui::PopStyleColor();
-    if (!compact) ImGui::Dummy(ImVec2(0, u(8)));
+    if (!compact) ImGui::Dummy(ImVec2(0, u(3)));
+}
+
+// A rounded entry with its icon; the selected one has a purple fill and an accent bar.
+bool neon_navigation_entry(const char* label, const char* name, bool selected, bool horizontal, ImVec2 size) {
+    const auto at = ImGui::GetCursorScreenPos();
+    const ImVec2 end(at.x + (size.x > 0 ? size.x : ImGui::GetContentRegionAvail().x), at.y + size.y);
+    const bool hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(at, end);
+    auto* list = ImGui::GetWindowDrawList();
+    const float rounding = ImGui::GetStyle().FrameRounding;
+    if (selected || hovered) list->AddRectFilled(at, end, ImGui::GetColorU32(selected ? ImGuiCol_TabSelected : ImGuiCol_Button), rounding);
+    if (selected) {
+        if (horizontal) list->AddRectFilled({at.x + u(10), end.y - u(3)}, {end.x - u(10), end.y}, ImGui::GetColorU32(accent), u(1.5f));
+        else list->AddRectFilled({at.x, at.y + size.y * 0.24f}, {at.x + u(3), end.y - size.y * 0.24f}, ImGui::GetColorU32(accent), u(1.5f));
+    }
+    const ImVec4 tint = selected || hovered ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : secondary;
+    for (const auto slot : {ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive}) ImGui::PushStyleColor(slot, IM_COL32_BLACK_TRANS);
+    ImGui::PushStyleColor(ImGuiCol_Text, tint);
+    const bool pressed = ImGui::Selectable(label, selected, 0, size);
+    ImGui::PopStyleColor(4);
+    if (!horizontal && icons_shown()) {
+        const float glyph_size = ImGui::GetFontSize() * 0.95f;
+        list->AddText(icon_font, glyph_size, {at.x + u(13), at.y + (size.y - glyph_size) / 2 + glyph_size * glyph::drop}, ImGui::GetColorU32(tint), glyph::text(name));
+    }
+    return pressed;
 }
 
 void navigation(ViewState& state, bool horizontal) {
-    struct Entry { Page page; const char* label; };
+    struct Entry { Page page; const char* label; const char* icon; };
     const Entry entries[] = {
-        {Page::daily, tr("Daily tuning")}, {Page::rails, tr("Voltage")}, {Page::advanced, tr("Advanced")}, {Page::monitor, tr("Monitor")}, {Page::timings, tr("Timings")}
+        {Page::daily, tr("Daily tuning"), glyph::sliders}, {Page::rails, tr("Voltage"), glyph::bolt}, {Page::bios, "BIOS", glyph::chip},
+        {Page::advanced, tr("Advanced"), glyph::tools}, {Page::monitor, tr("Monitor"), glyph::pulse}, {Page::timings, tr("Timings"), glyph::stopwatch}
     };
     const int count = static_cast<int>(std::size(entries)); // V/F opens in its own window from Daily.
     const float width = horizontal ? (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * (count - 1)) / count : 0.0f;
@@ -131,15 +126,20 @@ void navigation(ViewState& state, bool horizontal) {
     for (int i = 0; i < count; ++i) {
         // The vertical list starts every label at the same indent; the alignment is a share of the free width.
         const float free_width = std::max(1.0f, ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(entries[i].label).x);
-        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(horizontal ? 0.5f : std::min(1.0f, u(14) / free_width), 0.5f));
+        ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(horizontal ? 0.5f : std::min(1.0f, u(icons_shown() ? 38.0f : 14.0f) / free_width), 0.5f));
         if (horizontal && i != 0) ImGui::SameLine();
         const bool selected = state.page == entries[i].page;
+        const ImVec2 size(width, u(horizontal && short_view() ? 25.0f : tones.neon ? 34.0f : 29.0f));
+        if (tones.neon) {
+            if (neon_navigation_entry(entries[i].label, entries[i].icon, selected, horizontal, size)) state.page = entries[i].page;
+            ImGui::PopStyleVar();
+            continue;
+        }
         if (selected) {
             ImGui::PushStyleColor(ImGuiCol_Text, accent);
             ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.13f, 0.23f, 0.34f, 1.0f));
         }
-        if (ImGui::Selectable(entries[i].label, selected, 0,
-                              ImVec2(width, u(horizontal && short_view() ? 25.0f : 36.0f))))
+        if (ImGui::Selectable(entries[i].label, selected, 0, size))
             state.page = entries[i].page;
         ImGui::PopStyleVar();
         if (selected) {
@@ -162,16 +162,17 @@ void navigation(ViewState& state, bool horizontal) {
 }
 
 void select_adapter(ViewState& state, const SessionSnapshot& snapshot, const std::string& slot) {
-    if (slot == snapshot.selected_slot) return;
+    if (slot == snapshot.selected_slot) { state.switch_armed.clear(); return; }
     if (!snapshot.data.tuning.owned) {
         // druta.py on_gpu_pick: staged edits belong to this card; the same choice again discards them.
         std::string staged;
         if (const auto edits = curve_pending_edits(state.curve_draft.baseline(), state.curve_draft.draft()))
             staged = std::to_string(edits) + " staged V/F edit(s)";
-        if (const auto writes = snapshot.data.timings ? timing_pending_changes(state.timings_view, *snapshot.data.timings) : state.timings_view.staged.size())
+        if (const auto writes = state.timings_view.edits.size())
             staged += (staged.empty() ? "" : " and ") + std::to_string(writes) + " staged timing write(s)";
-        if (!staged.empty() && state.switch_armed != slot) {
+        if (!staged.empty() && (state.switch_armed != slot || state.switch_armed_edits != staged)) {
             state.switch_armed = slot;
+            state.switch_armed_edits = staged;
             state.app_actions.status = "Switching to " + slot + " discards " + staged + ". Choose it again to confirm.";
             return;
         }
@@ -185,139 +186,6 @@ void select_adapter(ViewState& state, const SessionSnapshot& snapshot, const std
         state.app_actions.second_window = std::move(target);
     else
         state.app_actions.status = std::move(why);
-}
-
-void top_bar(ViewState& state) {
-    draw_app_actions_menu(state);
-    const ImGuiStyle& style = ImGui::GetStyle();
-    const float gap = style.ItemSpacing.x;
-    const float width = ImGui::GetContentRegionAvail().x;
-    const float right = ImGui::GetCursorScreenPos().x + width;
-    const auto button_width = [&](const char* text) { return ImGui::CalcTextSize(text).x + 2 * style.FramePadding.x; };
-    // Keep related actions together when they fit on a fresh line. If a
-    // translated group is wider than the window, wrap individual actions.
-    const auto next = [&](float item_width, float group_width = 0.0f) {
-        const float needed = group_width <= width ? std::max(item_width, group_width) : item_width;
-        if (ImGui::GetItemRectMax().x + gap + needed <= right) ImGui::SameLine();
-    };
-    const float refresh_width = ImGui::CalcTextSize(tr("Always refresh")).x
-        + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x;
-    const float pause_width = std::max(u(60), button_width(tr("Pause")));
-    const float recovery_width = button_width(tr("Panic / restart GPU")) + refresh_width + pause_width + 2 * gap;
-
-    ImGui::SetWindowFontScale(1.2f);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(accent, "DRUTA");
-    ImGui::SetWindowFontScale(1.0f);
-    const char* session = state.preview ? tr("PREVIEW / SAMPLE DATA") : tr("LIVE SESSION");
-    next(button_width(session));
-    badge(session, state.preview ? amber : teal);
-
-    const auto* snapshot = state.preview ? nullptr : state.live.get();
-    if (snapshot) {
-        const auto& identity = snapshot->data.identity;
-        const std::string selected = std::string(identity.name[0] ? identity.name : tr("Select GPU"))
-            + (snapshot->selected_slot.empty() ? "" : " | " + snapshot->selected_slot);
-        const float adapter_width = std::min(width, std::clamp(button_width(selected.c_str()) + ImGui::GetFrameHeight(),
-                                                               u(260), u(520)));
-        next(adapter_width);
-        ImGui::SetNextItemWidth(adapter_width);
-        ImGui::BeginDisabled(snapshot->busy || snapshot->opening);
-        if (ImGui::BeginCombo("##adapter", selected.c_str())) {
-            for (const auto& device : snapshot->devices) {
-                const std::string item = device.name + " | " + device.slot;
-                if (ImGui::Selectable(item.c_str(), device.slot == snapshot->selected_slot))
-                    select_adapter(state, *snapshot, device.slot);
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::EndDisabled();
-        if (button_width(selected.c_str()) + ImGui::GetFrameHeight() > adapter_width) hint(selected.c_str());
-
-        const bool profile_ready = snapshot->data.connected && !snapshot->busy && !snapshot->opening;
-        const float save_width = button_width(tr("Save profile..."));
-        const float load_width = button_width(tr("Load profile..."));
-        const float catalog_width = button_width(tr("Profile catalog..."));
-        next(save_width, save_width + load_width + catalog_width + expert_button_width() + 3 * gap);
-        ImGui::BeginDisabled(!profile_ready);
-        if (ImGui::Button(tr("Save profile..."))) state.save_profile_requested = true;
-        ImGui::EndDisabled();
-        hint(tr("Capture current requests to a file you select. Saving does not apply tuning."));
-        next(load_width);
-        ImGui::BeginDisabled(!profile_ready || !state.controls_unlocked);
-        if (ImGui::Button(tr("Load profile..."))) state.load_profile_requested = true;
-        ImGui::EndDisabled();
-        hint(tr("Select a saved profile to apply explicitly in this session. Unlock tuning controls first."));
-        next(catalog_width);
-        if (ImGui::Button(tr("Profile catalog..."))) state.profile_catalog_view.open=true;
-    } else {
-        const char* adapter = state.preview ? tr("NVIDIA GeForce RTX 3070 Ti (sample)") : tr("Opening GPU session...");
-        next(ImGui::CalcTextSize(adapter).x);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(adapter);
-    }
-    next(expert_button_width());
-    draw_expert_button(state);
-
-    bool details = false;
-    if (snapshot) {
-        const auto& t = snapshot->data.telemetry;
-        const auto stale = [&](uint64_t field) {
-            return ((snapshot->telemetry_stale_mask & field) || snapshot->paused) ? tr(" (stale)") : "";
-        };
-        char hold[160]{}, lock[160]{};
-        if (t.present & DC_T_VF_LOCKED)
-            std::snprintf(hold, sizeof(hold), tr("V/F lock entries: %u%s"), t.vf_locked_count, stale(DC_T_VF_LOCKED));
-        if (t.present & DC_T_CLK_LOCK)
-            std::snprintf(lock, sizeof(lock), tr("Clock lock: %u-%u MHz%s"), t.clk_lock_min_mhz, t.clk_lock_max_mhz, stale(DC_T_CLK_LOCK));
-        const char* status = *hold ? hold : tr("Hold state: unverified");
-        const float status_width = ImGui::CalcTextSize(status).x;
-        const float lock_width = ImGui::CalcTextSize(lock).x;
-        const float details_width = button_width(tr("Session details")) + ImGui::GetFontSize() + style.FramePadding.x;
-        const float session_width = status_width + (*lock ? lock_width + gap : 0) + gap + details_width;
-        const float trailing = session_width + gap + recovery_width;
-        next(status_width, trailing <= width ? trailing : session_width);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(!*hold ? muted : (snapshot->telemetry_stale_mask & DC_T_VF_LOCKED) ? amber : secondary, "%s", status);
-        if (*lock) {
-            next(lock_width);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(secondary, "%s", lock);
-        }
-        next(details_width);
-        details = ImGui::TreeNodeEx(tr("Session details"), ImGuiTreeNodeFlags_SpanLabelWidth |
-            ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_FramePadding);
-    } else if (state.preview && width > u(860)) {
-        next(ImGui::CalcTextSize(tr("Sample: no active hold")).x);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(secondary, tr("Sample: no active hold"));
-    }
-
-    if (ImGui::GetItemRectMax().x + gap + recovery_width <= right)
-        ImGui::SameLine(ImGui::GetCursorPosX() + width - recovery_width);
-    draw_device_restart_button(state);
-    next(refresh_width, refresh_width + gap + pause_width);
-    ImGui::Checkbox(tr("Always refresh"), &state.always_refresh);
-    hint(tr("Off by default. Keep rendering and telemetry running when minimized. "
-         "Explicit Pause overrides this option."));
-    next(pause_width);
-    if (ImGui::Button(tr("Pause"), ImVec2(pause_width, 0))) state.pause_requested = true;
-    hint(state.hotkey_available
-             ? tr("Pause rendering and telemetry. Restore from the taskbar or Ctrl+Shift+F11.")
-             : tr("Pause rendering and telemetry. Restore from the taskbar; the shortcut is unavailable."));
-    if (snapshot) {
-        const auto& identity = snapshot->data.identity;
-        if (!snapshot->data.connected || snapshot->opening || snapshot->busy || details)
-            ImGui::TextWrapped("%s", snapshot->status.c_str());
-        if (identity.pairing_error[0])
-            ImGui::TextWrapped(tr("Target pairing: %s"), identity.pairing_error);
-        if (details) {
-            ImGui::TextWrapped(tr("Driver: %s | VBIOS: %s"), identity.driver[0] ? identity.driver : "--",
-                identity.vbios[0] ? identity.vbios : "--");
-            ImGui::TextWrapped("UUID: %s", identity.uuid[0] ? identity.uuid : "--");
-        }
-    }
-    ImGui::Separator();
 }
 
 void stat_cards() {
@@ -607,6 +475,7 @@ void sync_live_drafts(ViewState& state) {
         if (command_resyncs_drafts(state, snapshot)) {
             for (auto& draft : state.drafts) end_draft(draft);
             for (auto& entry : state.advanced_view.drafts) entry.second.dirty = entry.second.editing = false;
+            for (auto& entry : state.i2c_field_drafts) entry.second.dirty = entry.second.editing = false;
         }
         // A core offset between two clock bins was applied as the bin below it; the row shows that one.
         // The driver rounds a voltage offset or a directly set clock to its own step in the same way.
@@ -618,7 +487,7 @@ void sync_live_drafts(ViewState& state) {
         auto& core = state.drafts[static_cast<size_t>(ControlId::core)];
         if (rounded(core, snapshot.data.controls[static_cast<size_t>(ControlId::core)].current)) core.dirty = false;
         for (const auto& c : snapshot.data.advanced_controls) {
-            if (c.id.kind != AdvancedKind::driver_voltage && c.id.kind != AdvancedKind::direct_clock) continue;
+            if (c.id.kind != AdvancedKind::driver_voltage && c.id.kind != AdvancedKind::direct_clock && c.id.kind != AdvancedKind::power_target) continue;
             const auto draft = state.advanced_view.drafts.find(1000 + static_cast<uint64_t>(c.id.kind) * 100 + c.id.domain);
             if (draft != state.advanced_view.drafts.end() && rounded(draft->second, c.state.current)) draft->second.dirty = false;
         }
@@ -630,6 +499,12 @@ void sync_live_drafts(ViewState& state) {
             if (const auto* fans = differing_fans(snapshot)) current = fans->fans[0].level;
         if (!current || !std::isfinite(*current)) continue;
         draft.baseline = current;
+        // Reading the memory type later changes the unit of its offset: a typed number then means something else.
+        const auto& unit = snapshot.data.controls[i].unit;
+        if (!unit.empty()) {
+            if (!draft.unit.empty() && draft.unit != unit) end_draft(draft);
+            draft.unit = unit;
+        }
         if (!draft.initialized || (!draft.dirty && !draft.editing)) {
             draft.value = *current;
             draft.initialized = true;
@@ -671,7 +546,7 @@ void observe_classic_clock_patterns(ViewState& state) {
     if (!state.live || state.live->opening || !state.live->data.connected) return;
     for (const auto& control : state.live->data.advanced_controls) {
         if (control.id.kind != AdvancedKind::clock_domain || control.clock_check != ClockCheck::known_pattern ||
-            control.known_clocks.empty() || !control.observed_clocks.empty()) continue;
+            control.driver_named || control.known_clocks.empty() || !control.observed_clocks.empty()) continue;
         auto& previous = state.classic_clock_patterns[control.id.domain];
         if (previous == control.known_clocks) continue;
         previous = control.known_clocks;
@@ -745,6 +620,9 @@ void observe_curve(ViewState& state) {
         state.hard_floor_mv = curve_hard_floor_default_mv; state.classic_curve_presets_applied = true;
     }
     follow_voltage_ceiling(state);
+    // The confirmation to switch cards names the staged edits; it ends with them.
+    if (!state.switch_armed.empty() && state.timings_view.edits.empty()
+        && !curve_pending_edits(state.curve_draft.baseline(), state.curve_draft.draft())) state.switch_armed.clear();
     // 1.9.1 logs the backend status once the adapter is open, before its first curve read.
     const auto& identity = snapshot.data.identity;
     if (snapshot.generation && state.classic_backend_logged_generation != snapshot.generation && !snapshot.opening
@@ -907,6 +785,11 @@ const char* availability_text(Availability availability) {
     }
 }
 
+std::string plain_number(double value) {
+    char buffer[48]{};
+    std::snprintf(buffer, sizeof(buffer), "%.9g", value);
+    return buffer;
+}
 std::string number_text(const std::optional<double>& value, const char* unit) {
     if (!value || !std::isfinite(*value)) return "--";
     char buffer[96]{};
@@ -943,7 +826,7 @@ void focused_panel(const char* id, float width, Body body) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(
         (surface.x + background.x) * 0.5f, (surface.y + background.y) * 0.5f,
         (surface.z + background.z) * 0.5f, 1));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(u(14), u(short_view() ? 7.0f : 12.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(u(12), u(short_view() ? 5.0f : 6.0f)));
     if (ImGui::BeginChild(id, ImVec2(width, 0), ImGuiChildFlags_Borders |
         ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysAutoResize, ImGuiWindowFlags_NoScrollbar))
         body();
@@ -952,72 +835,334 @@ void focused_panel(const char* id, float width, Body body) {
     ImGui::PopStyleColor();
 }
 
-void focused_heading(const char* caption, const char* action = nullptr) {
+void focused_heading(const char* caption, const char* action = nullptr, const char* name = nullptr, const char* second = nullptr) {
     const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
-    ImGui::PushFont(nullptr, short_view() ? 19.0f : 22.0f);
+    ImGui::PushFont(tones.neon ? classic_fonts.heading : nullptr, ImGui::GetStyle().FontSizeBase * 1.1f);
+    icon(name, accent, 0.95f);
     ImGui::TextUnformatted(caption);
     ImGui::PopFont();
     if (action) {
-        const float x = right - ImGui::CalcTextSize(action).x - 2 * ImGui::GetStyle().FramePadding.x;
+        const auto& style = ImGui::GetStyle();
+        const float x = right - ImGui::CalcTextSize(action).x - 2 * style.FramePadding.x
+            - (second ? ImGui::CalcTextSize(second).x + 2 * style.FramePadding.x + style.ItemSpacing.x : 0);
         if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x <= ImGui::GetWindowPos().x + x)
             ImGui::SameLine(x);
     }
 }
 
-void focused_readings(ViewState& state, bool wide) {
+std::string telemetry_line(const std::string& error) {
+    char text[512]{};
+    std::snprintf(text, sizeof(text), tr("Telemetry: %s"), error.c_str());
+    return text;
+}
+
+// Panic, Always refresh and Monitoring, as one group.
+float recovery_controls_width() {
+    const auto& style = ImGui::GetStyle();
+    const float switches = 2 * (gate_switch_width() + style.ItemInnerSpacing.x);
+    return ImGui::CalcTextSize(tr("Panic / restart GPU")).x + 2 * style.FramePadding.x + ImGui::CalcTextSize(tr("Always refresh")).x
+        + ImGui::CalcTextSize(tr("Monitoring")).x + switches + 2 * style.ItemSpacing.x;
+}
+void recovery_controls(ViewState& state) {
+    const auto& style = ImGui::GetStyle();
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const auto next = [&](const char* text) {
+        const float width = ImGui::CalcTextSize(text).x + gate_switch_width() + style.ItemInnerSpacing.x;
+        // The group stands at the right edge without slack: leave room for rounding.
+        if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + width <= right + 0.5f) ImGui::SameLine();
+    };
+    draw_device_restart_button(state);
+    next(tr("Always refresh"));
+    gate_switch(tr("Always refresh"), &state.always_refresh);
+    hint(tr("Off by default. Keep rendering and telemetry running when minimized. Has no effect while Monitoring is off."));
+    next(tr("Monitoring"));
+    draw_monitoring_checkbox(state);
+}
+
+// The live readings of the header: a small name above its value.
+struct HeaderReading {
+    std::string name;
+    const char* symbol;
+    ImVec4 tint;
+    MonitorFreshness freshness;
+    std::optional<double> value;
+    const char* unit;
+    std::string detail;
+};
+std::vector<HeaderReading> header_readings(const ViewState& state) {
     const auto& s = *state.live;
     const auto& t = s.data.telemetry;
+    std::vector<HeaderReading> out;
+    const auto add = [&](std::string name, const char* symbol, const ImVec4& tint, MonitorFreshness freshness,
+                         std::optional<double> value, const char* unit, std::string detail = {}) {
+        if (!value || !std::isfinite(*value)) freshness = MonitorFreshness::unavailable;
+        out.push_back({std::move(name), symbol, tint, freshness, value, unit, std::move(detail)});
+    };
+    const auto seen = [&](uint64_t bit) { return monitor_freshness(s, bit); };
+    add(tr("Core"), glyph::gauge, accent, seen(DC_T_CORE), t.core, "MHz");
+    add(tr("Temperature"), glyph::thermometer, teal, seen(DC_T_TEMP_EDGE), t.temp_edge, "\xC2\xB0" "C");
+    const auto draw_power = board_power(s);
     const auto& correction = state.shunt.correction;
-    const bool compact = short_view() && !wide;
-    if (compact) ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(u(6), u(2)));
-    focused_heading(tr("Live readings"), tr("Refresh readings"));
-    ImGui::BeginDisabled(s.busy || s.opening);
-    if (ImGui::Button(tr("Refresh readings"))) state.refresh_requested = true;
-    ImGui::EndDisabled();
-    if (ImGui::BeginTable("live_summary", 3, ImGuiTableFlags_SizingStretchSame)) {
-        const auto metric = [&](const char* name, uint64_t bit, std::optional<double> value,
-                                const char* unit, const ImVec4& tint) {
-            ImGui::TableNextColumn();
-            ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, ImGui::GetColorU32(
-                ImVec4(tint.x, tint.y, tint.z, 0.045f)));
-            const auto freshness = value && std::isfinite(*value) ? monitor_freshness(s, bit) : MonitorFreshness::unavailable;
-            const bool stale = freshness == MonitorFreshness::stale;
-            ImGui::PushStyleColor(ImGuiCol_Text, stale ? amber : secondary);
-            ImGui::TextWrapped("%s%s", name, stale ? tr(" (stale)") : "");
-            ImGui::PopStyleColor();
-            if (!compact) ImGui::PushFont(nullptr, wide ? 26.0f : 22.0f);
-            ImGui::PushStyleColor(ImGuiCol_Text, stale ? amber : tint);
-            if (freshness == MonitorFreshness::unavailable) ImGui::TextDisabled("--");
-            else ImGui::TextWrapped("%s", number_text(std::round(*value * 10) / 10, unit).c_str());
-            ImGui::PopStyleColor();
-            if (!compact) ImGui::PopFont();
-        };
-        metric(tr("Core"), DC_T_CORE, t.core, "MHz", accent);
-        metric(tr("Temperature"), DC_T_TEMP_EDGE, t.temp_edge, "\xC2\xB0" "C", teal);
-        const auto raw = telemetry_value(s, DC_T_POWER_W, t.power_w);
-        const bool adjusted = correction.valid && correction.active;
-        const auto power = adjusted ? correction.apply(raw) : raw;
-        const std::string power_label = std::string(tr("Board power")) +
-            (adjusted ? (correction.exact ? tr(" corrected") : tr(" estimate")) : "");
-        metric(power_label.c_str(), DC_T_POWER_W, power, "W", amber);
-        if (wide) {
-            const auto divisor = s.data.memory_divisor.value_or(0);
-            metric(divisor ? tr("Memory (true)") : tr("Memory clock"), DC_T_MEM,
-                divisor ? double(t.mem) / divisor : double(t.mem), divisor ? "MHz" : tr("MHz driver"), accent);
-            metric(tr("GPU utilization"), DC_T_UTIL_GPU, t.util_gpu, "%", teal);
-            metric(tr("Voltage"), DC_T_VCORE_MV, t.vcore_mv, "mV", amber);
+    const bool adjusted = correction.valid && correction.active;
+    const auto power = adjusted ? correction.apply(draw_power.watts) : draw_power.watts;
+    std::string basis = draw_power.estimated ? draw_power.basis() : std::string();
+    if (adjusted && draw_power.watts && draw_power.freshness != MonitorFreshness::unavailable) {
+        const auto watts = [](double v) { return number_text(std::round(v * 10) / 10, "W"); };
+        basis += (basis.empty() ? "" : "\n") + (power ? watts(*power) : std::string("--")) +
+            (correction.exact ? tr(" corrected") : tr(" estimate")) + " (" + watts(*draw_power.watts) + tr(" raw)");
+    }
+    if (draw_power.watts || !draw_power.percent)
+        add(std::string(tr("Board power")) + (draw_power.estimated || (adjusted && !correction.exact) ? tr(" estimate") : adjusted ? tr(" corrected") : ""),
+            glyph::power, amber, draw_power.freshness, power, "W", basis);
+    else add(draw_power.gpu_only ? tr("GPU power") : tr("Board power"), glyph::power, amber, draw_power.freshness, draw_power.percent, "%", basis);
+    const auto divisor = s.data.memory_divisor.value_or(0);
+    add(divisor ? tr("Memory (true)") : tr("Memory clock"), glyph::memory, accent, seen(DC_T_MEM),
+        divisor ? double(t.mem) / divisor : double(t.mem), "MHz", divisor || !(t.present & DC_T_MEM) ? "" : number_text(double(t.mem), tr("MHz driver")));
+    add(tr("GPU utilization"), glyph::chart, teal, seen(DC_T_UTIL_GPU), t.util_gpu, "%");
+    add(tr("Voltage"), glyph::bolt, amber, seen(DC_T_VCORE_MV), t.vcore_mv, "mV");
+    // Which of these a card reports differs, so a missing one takes no room.
+    const auto clock = [&](const char* name, const RealClock& reading) {
+        if (reading.mhz) add(name, glyph::arrows, accent, reading.freshness, reading.mhz, "MHz");
+    };
+    clock("XBAR", real_clock(s, {"XBAR", "XBAR2CLK", "Crossbar"}));
+    clock("SYS", real_clock(s, {"SYSCLK", "SYS2CLK", "SYS"}));
+    clock("LTC (L2)", real_clock(s, {"L2C2CLK"}));
+    return out;
+}
+
+constexpr float header_name_size = 0.8f, header_value_size = 1.15f;
+struct HeaderTiles { float width = 0, height = 0, pad = 0, gap = 0; bool symbols = true; };
+// Wide enough for five digits and the longest name, so that a changing value moves nothing.
+HeaderTiles header_tiles(const std::vector<HeaderReading>& readings, bool symbols) {
+    HeaderTiles out;
+    out.symbols = symbols;
+    const float base = ImGui::GetStyle().FontSizeBase;
+    out.pad = u(7); out.gap = u(5);
+    ImGui::PushFont(tones.neon ? figure_font : nullptr, base * header_value_size);
+    const float digits = ImGui::CalcTextSize("00000").x, value_line = ImGui::GetTextLineHeight();
+    ImGui::PopFont();
+    ImGui::PushFont(nullptr, base * header_name_size);
+    const float symbol = symbols && icons_shown() ? ImGui::GetFontSize() * 1.45f : 0;
+    for (const auto& r : readings)
+        out.width = std::max({out.width, symbol + ImGui::CalcTextSize(r.name.c_str()).x, digits + u(4) + ImGui::CalcTextSize(r.unit).x});
+    out.width = std::ceil(out.width + 2 * out.pad);
+    out.height = std::ceil(value_line + ImGui::GetTextLineHeight() + 2 * u(3));
+    ImGui::PopFont();
+    return out;
+}
+void draw_header_readings(const std::vector<HeaderReading>& readings, const HeaderTiles& tiles, float width, int columns, const std::string& error) {
+    const auto start = ImGui::GetCursorScreenPos();
+    const float base = ImGui::GetStyle().FontSizeBase;
+    const float tile = std::floor((width + tiles.gap) / static_cast<float>(columns)) - tiles.gap;
+    auto* list = ImGui::GetWindowDrawList();
+    const auto plain = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+    for (size_t i = 0; i < readings.size(); ++i) {
+        const auto& r = readings[i];
+        const bool stale = r.freshness == MonitorFreshness::stale, missing = r.freshness == MonitorFreshness::unavailable;
+        const ImVec2 low(start.x + static_cast<float>(i % static_cast<size_t>(columns)) * (tile + tiles.gap),
+                         start.y + static_cast<float>(i / static_cast<size_t>(columns)) * (tiles.height + tiles.gap));
+        const ImVec2 high(low.x + tile, low.y + tiles.height);
+        const float rounding = ImGui::GetStyle().FrameRounding;
+        list->AddRectFilled(low, high, ImGui::GetColorU32(tones.neon ? ImGui::GetStyleColorVec4(ImGuiCol_WindowBg)
+            : ImVec4(r.tint.x, r.tint.y, r.tint.z, 0.06f)), rounding);
+        if (tones.neon) list->AddRect(low, high, ImGui::GetColorU32(ImGuiCol_Border), rounding);
+        ImGui::PushClipRect(low, {high.x - tiles.pad / 2, high.y}, true);
+        ImGui::SetCursorScreenPos({low.x + tiles.pad, low.y + u(3)});
+        ImGui::BeginGroup();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(u(4), 0));
+        ImGui::PushFont(nullptr, base * header_name_size);
+        if (tiles.symbols) icon(r.symbol, r.tint, 0.95f);
+        ImGui::TextColored(stale ? amber : secondary, "%s%s", r.name.c_str(), stale ? tr(" (stale)") : "");
+        const float unit_line = ImGui::GetTextLineHeight();
+        ImGui::PopFont();
+        ImGui::PushFont(tones.neon ? figure_font : nullptr, base * header_value_size);
+        const float value_line = ImGui::GetTextLineHeight();
+        if (missing) ImGui::TextDisabled("--");
+        else ImGui::TextColored(stale ? amber : tones.neon ? plain : r.tint, "%s", plain_number(std::round(*r.value * 10) / 10).c_str());
+        ImGui::PopFont();
+        if (!missing) {
+            ImGui::SameLine();
+            ImGui::PushFont(nullptr, base * header_name_size);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (value_line - unit_line) * 0.75f);
+            ImGui::TextColored(stale ? amber : secondary, "%s", r.unit);
+            ImGui::PopFont();
         }
-        ImGui::EndTable();
-        if (adjusted && raw && monitor_freshness(s, DC_T_POWER_W) != MonitorFreshness::unavailable) {
-            const auto watts = [](double v) { return number_text(std::round(v * 10) / 10, "W"); };
-            ImGui::TextColored(secondary, "%s%s (%s%s%s", power ? watts(*power).c_str() : "--",
-                correction.exact ? tr(" corrected") : tr(" estimate"), watts(*raw).c_str(), tr(" raw)"),
-                monitor_freshness(s, DC_T_POWER_W) == MonitorFreshness::stale ? tr(" (stale)") : "");
+        ImGui::PopStyleVar();
+        ImGui::EndGroup();
+        ImGui::PopClipRect();
+        ImGui::SetCursorScreenPos(low);
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::Dummy({tile, tiles.height});
+        ImGui::PopID();
+        std::string text = r.detail;
+        if (stale || missing) for (const auto& part : {stale ? r.name + tr(" (stale)") : std::string(),
+                                                       error.empty() ? std::string() : telemetry_line(error)})
+            if (!part.empty()) text += (text.empty() ? "" : "\n") + part;
+        hint(text.c_str());
+    }
+}
+
+// True when the readings took the end of the first line, and Panic and the two switches go to the line below.
+bool top_bar(ViewState& state) {
+    draw_app_actions_menu(state);
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float gap = style.ItemSpacing.x;
+    const float width = ImGui::GetContentRegionAvail().x;
+    const auto origin = ImGui::GetCursorScreenPos();
+    const float right = origin.x + width;
+    const auto button_width = [&](const char* text) { return ImGui::CalcTextSize(text).x + 2 * style.FramePadding.x; };
+    // Keep related actions together when they fit on a fresh line. If a
+    // translated group is wider than the window, wrap individual actions.
+    const auto next = [&](float item_width, float group_width = 0.0f) {
+        const float needed = group_width <= width ? std::max(item_width, group_width) : item_width;
+        if (ImGui::GetItemRectMax().x + gap + needed <= right) ImGui::SameLine();
+    };
+    const float recovery_width = recovery_controls_width();
+    const auto* snapshot = state.preview ? nullptr : state.live.get();
+
+    // Everything on the first line is as wide as it can get while this card is open, so that the readings keep their place.
+    const char* session = state.preview ? tr("PREVIEW / SAMPLE DATA")
+        : state.monitoring ? tr("LIVE SESSION") : tr("PAUSED SESSION");
+    std::string selected;
+    float adapter_width = 0;
+    char hold[160]{}, lock[160]{};
+    bool hold_stale = false;
+    if (snapshot) {
+        const auto& identity = snapshot->data.identity;
+        selected = std::string(identity.name[0] ? identity.name : tr("Select GPU"))
+            + (snapshot->selected_slot.empty() ? "" : " | " + snapshot->selected_slot);
+        adapter_width = std::min(width, std::clamp(button_width(selected.c_str()) + ImGui::GetFrameHeight(), u(260), u(520)));
+        const auto& t = snapshot->data.telemetry;
+        const auto stale = [&](uint64_t field) {
+            return ((snapshot->telemetry_stale_mask & field) || snapshot->paused) ? tr(" (stale)") : "";
+        };
+        hold_stale = snapshot->telemetry_stale_mask & DC_T_VF_LOCKED;
+        if (t.present & DC_T_VF_LOCKED)
+            std::snprintf(hold, sizeof(hold), tr("V/F lock entries: %u%s"), t.vf_locked_count, stale(DC_T_VF_LOCKED));
+        if (t.present & DC_T_CLK_LOCK)
+            std::snprintf(lock, sizeof(lock), tr("Clock lock: %u-%u MHz%s"), t.clk_lock_min_mhz, t.clk_lock_max_mhz, stale(DC_T_CLK_LOCK));
+    }
+    const char* status = *hold ? hold : tr("Hold state: unverified");
+    const auto status_color = !*hold ? muted : hold_stale ? amber : secondary;
+
+    const auto name_font = [&] {
+        if (tones.neon) ImGui::PushFont(classic_fonts.heading, style.FontSizeBase * 1.15f);
+        else ImGui::PushFont(nullptr, style.FontSizeBase * 1.15f);
+    };
+    std::vector<HeaderReading> readings;
+    HeaderTiles tiles;
+    float readings_width = 0, status_width = 0;
+    if (snapshot) {
+        readings = header_readings(state);
+        tiles = header_tiles(readings, true);
+        name_font();
+        float used = ImGui::CalcTextSize(DRUTA_APP_NAME).x;
+        ImGui::PopFont();
+        used += gap + std::max(button_width(tr("LIVE SESSION")), button_width(tr("PAUSED SESSION"))) + gap + adapter_width + gap;
+        ImGui::PushFont(nullptr, style.FontSizeBase * 0.85f);
+        char widest[2][160]{};
+        std::snprintf(widest[0], sizeof(widest[0]), tr("V/F lock entries: %u%s"), 100u, "");
+        std::snprintf(widest[1], sizeof(widest[1]), tr("Clock lock: %u-%u MHz%s"), 2000u, 2000u, "");
+        status_width = std::max({ImGui::CalcTextSize(widest[0]).x, ImGui::CalcTextSize(widest[1]).x, ImGui::CalcTextSize(tr("Hold state: unverified")).x});
+        ImGui::PopFont();
+        used += status_width + gap;
+        const float count = static_cast<float>(readings.size());
+        const auto needed = [&] { return count * (tiles.width + tiles.gap) - tiles.gap; };
+        if (width - used < needed()) {
+            const auto plain = header_tiles(readings, false); // the names alone still tell them apart
+            if (width - used >= count * (plain.width + plain.gap) - plain.gap) tiles = plain;
+        }
+        if (width - used >= needed()) readings_width = std::min(width - used, count * (std::max(tiles.width, u(170)) + tiles.gap) - tiles.gap);
+    }
+    const bool beside = readings_width > 0;
+    if (beside) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::floor(std::max(0.0f, tiles.height - ImGui::GetFrameHeight()) / 2));
+
+    name_font();
+    const float name_rise = (ImGui::GetFontSize() - ImGui::GetFontSize() / 1.15f) / 2; // its larger letters stand on the middle of the line
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - (tones.neon ? 0 : name_rise));
+    ImGui::AlignTextToFramePadding();
+    if (tones.neon) ImGui::TextUnformatted(DRUTA_APP_NAME); else ImGui::TextColored(accent, DRUTA_APP_NAME);
+    ImGui::PopFont();
+    next(button_width(session));
+    badge(session, state.preview ? amber : state.monitoring ? teal : yellow);
+
+    if (snapshot) {
+        next(adapter_width);
+        ImGui::SetNextItemWidth(adapter_width);
+        ImGui::BeginDisabled(snapshot->busy || snapshot->opening);
+        if (ImGui::BeginCombo("##adapter", selected.c_str())) {
+            for (const auto& device : snapshot->devices) {
+                const std::string item = device.name + " | " + device.slot;
+                if (ImGui::Selectable(item.c_str(), device.slot == snapshot->selected_slot))
+                    select_adapter(state, *snapshot, device.slot);
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (button_width(selected.c_str()) + ImGui::GetFrameHeight() > adapter_width) hint(selected.c_str());
+    } else {
+        const char* adapter = state.preview ? tr("NVIDIA GeForce RTX 3070 Ti (sample)") : tr("Opening GPU session...");
+        next(ImGui::CalcTextSize(adapter).x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(adapter);
+    }
+
+    if (beside) {
+        // The two locks above each other, in the height of the readings.
+        ImGui::SameLine();
+        const float x = ImGui::GetCursorScreenPos().x;
+        ImGui::PushFont(nullptr, style.FontSizeBase * 0.85f);
+        const float line = ImGui::GetTextLineHeight() + u(2);
+        ImGui::PushClipRect({x, origin.y}, {x + status_width + gap / 2, origin.y + tiles.height}, true);
+        ImGui::SetCursorScreenPos({x, origin.y + std::floor((tiles.height - (*lock ? 2 : 1) * line) / 2)
+            - ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset});
+        ImGui::BeginGroup();
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(gap, u(2)));
+        ImGui::TextColored(status_color, "%s", status);
+        if (*lock) ImGui::TextColored(secondary, "%s", lock);
+        ImGui::PopStyleVar();
+        ImGui::EndGroup();
+        ImGui::PopClipRect();
+        ImGui::PopFont();
+        hint((std::string(status) + (*lock ? "\n" : "") + lock).c_str());
+        ImGui::SetCursorScreenPos({right - readings_width, origin.y});
+        draw_header_readings(readings, tiles, readings_width, static_cast<int>(readings.size()), snapshot->data.telemetry_error);
+    } else {
+        if (snapshot) {
+            const float full = ImGui::CalcTextSize(status).x;
+            const float lock_width = ImGui::CalcTextSize(lock).x;
+            const float locks = full + (*lock ? gap + lock_width : 0);
+            next(full, locks + gap + recovery_width <= width ? locks + gap + recovery_width : locks);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(status_color, "%s", status);
+            if (*lock) {
+                next(lock_width);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(secondary, "%s", lock);
+            }
+        } else if (state.preview && width > u(860)) {
+            next(ImGui::CalcTextSize(tr("Sample: no active hold")).x);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(secondary, tr("Sample: no active hold"));
+        }
+        if (ImGui::GetItemRectMax().x + gap + recovery_width <= right)
+            ImGui::SameLine(ImGui::GetCursorPosX() + width - recovery_width);
+        recovery_controls(state);
+        if (snapshot) {
+            const int columns = monitor_tile_columns(static_cast<int>(readings.size()), (width + tiles.gap) / (tiles.width + tiles.gap));
+            draw_header_readings(readings, tiles, width, columns, snapshot->data.telemetry_error);
         }
     }
-    if (compact) ImGui::PopStyleVar();
-    if (s.paused) ImGui::TextColored(amber, "%s", tr("Telemetry paused; displayed readings are last known."));
-    if (!s.data.telemetry_error.empty()) ImGui::TextWrapped(tr("Telemetry: %s"), s.data.telemetry_error.c_str());
+    if (snapshot) {
+        const auto& identity = snapshot->data.identity;
+        // Not for a running operation: a line that comes and goes with every Apply makes the page below it jump.
+        if (!snapshot->data.connected || snapshot->opening)
+            ImGui::TextWrapped("%s", snapshot->status.c_str());
+        if (identity.pairing_error[0])
+            ImGui::TextWrapped(tr("Target pairing: %s"), identity.pairing_error);
+    }
+    ImGui::Separator();
+    return beside;
 }
 
 // Python refresh_control's live column: what the card reports now, never the
@@ -1050,27 +1195,6 @@ std::string classic_live_reading(const SessionSnapshot& snapshot, ControlId id) 
     }
 }
 
-// Draw in the existing table cell without submitting an input item.
-void tint_extended_power_track(const OriginalBoardPowerRange& original, double low, double high) {
-    const auto left = ImGui::GetItemRectMin();
-    const auto right = ImGui::GetItemRectMax();
-    const float inset = std::max(1.0f, (right.y - left.y) / 24);
-    if (right.y - left.y <= 2 * inset) return;
-    const auto position = [&](int64_t mw) {
-        const double fraction = std::clamp((mw / 1000.0 - low) / (high - low), 0.0, 1.0);
-        return left.x + static_cast<float>(fraction) * (right.x - left.x);
-    };
-    const ImU32 tint = ImGui::GetColorU32(ImVec4(1, 203.0f / 255, 71.0f / 255, 82.0f / 255));
-    const auto segment = [&](float from, float to) {
-        from = std::max(from, left.x + inset);
-        to = std::min(to, right.x - inset);
-        if (from < to)
-            ImGui::GetWindowDrawList()->AddRectFilled({from, left.y + inset}, {to, right.y - inset}, tint);
-    };
-    segment(left.x, position(original.minimum_mw));
-    segment(position(original.maximum_mw), right.x);
-}
-
 void live_control_row(ViewState& state, ControlId id, const char* name, bool classic) {
     const size_t index = static_cast<size_t>(id);
     const auto& snapshot = *state.live;
@@ -1095,6 +1219,7 @@ void live_control_row(ViewState& state, ControlId id, const char* name, bool cla
         control.availability == Availability::transient ? tr(" (last read)") : "");
     hint(detail.c_str());
     if(id==ControlId::power) {
+        if (!classic) same_line_if_fits(ImGui::CalcTextSize(tr("Shunt mod...")).x + 2 * ImGui::GetStyle().FramePadding.x);
         if(ImGui::Button(tr("Shunt mod...")))state.shunt.open=true;
         hint(tr("Correct displayed watts using your shunt resistances. The board-power slider stays in driver-reported watts."));
         const auto& correction=state.shunt.correction;
@@ -1134,14 +1259,12 @@ void live_control_row(ViewState& state, ControlId id, const char* name, bool cla
             edited = true;
         }
         editing = ImGui::IsItemActive();
-        if (known_original && std::ceil(*control.low) < std::floor(*control.high) && ImGui::IsItemVisible())
-            tint_extended_power_track(*original, std::ceil(*control.low), std::floor(*control.high));
         if (power && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (known_original)
-                ImGui::SetTooltip(tr("Original BIOS range: %g..%g W. Amber marks the added range and requests outside it.\n"
+                ImGui::SetTooltip(tr("Original BIOS range: %g..%g W. A request outside it is amber.\n"
                     "XOC enables live extended requests on supported GPUs. Other power and current limits can still apply."),
                     original->minimum_mw / 1000.0, original->maximum_mw / 1000.0);
-            else ImGui::SetTooltip(tr("Original BIOS power range unavailable; extension coloring could not be determined."));
+            else ImGui::SetTooltip(tr("Original BIOS power range unavailable."));
         }
         if (!classic) ImGui::SameLine();
     }
@@ -1207,7 +1330,7 @@ void live_control_row(ViewState& state, ControlId id, const char* name, bool cla
     // Core offset and boost move the held V/F point; power, memory and fan do not.
     const char* hold = id == ControlId::core || id == ControlId::boost ? hold_write_blocker(snapshot.data.tuning) : nullptr;
     ImGui::BeginDisabled(!editable || !state.controls_unlocked || (!in_range && !power_noop) || hold);
-    if (ImGui::Button(tr("Apply"), ImVec2(classic ? -1.0f : 0.0f, 0))) {
+    if (primary_button(tr("Apply"), ImVec2(-1.0f, 0), !classic && draft.dirty)) {
         state.commands.push_back({Command::Operation::apply, id, draft.value});
         power_request(draft.value);
     }
@@ -1216,7 +1339,7 @@ void live_control_row(ViewState& state, ControlId id, const char* name, bool cla
     else hint(detail.c_str());
     ImGui::TableNextColumn();
     ImGui::BeginDisabled(!control.stock_writable || !snapshot.data.connected || snapshot.opening || snapshot.busy || !state.controls_unlocked || hold);
-    if (ImGui::Button(id == ControlId::fan ? tr("Auto") : tr("Stock"), ImVec2(classic ? -1.0f : 0.0f, 0))) {
+    if (ImGui::Button(id == ControlId::fan ? tr("Auto") : tr("Stock"), ImVec2(-1.0f, 0))) {
         state.commands.push_back({Command::Operation::stock, id, control.stock.value_or(0)});
         end_draft(draft); // 1.9.1 stock_knob: the row follows the card again
         if (control.stock) power_request(*control.stock);
@@ -1240,7 +1363,8 @@ void select_curve_point(ViewState& state, uint32_t index) {
 
 bool hold_queued(const ViewState& state) {
     return std::any_of(state.commands.begin(), state.commands.end(), [](const Command& c) {
-        return c.operation == Command::Operation::hold_curve_point || c.operation == Command::Operation::release_hold;
+        return c.operation == Command::Operation::hold_curve_point || c.operation == Command::Operation::hold_max_point ||
+               c.operation == Command::Operation::release_hold;
     });
 }
 bool can_hold_selected(const ViewState& state) {
@@ -1249,7 +1373,7 @@ bool can_hold_selected(const ViewState& state) {
     const auto point = std::find_if(points.begin(), points.end(), [&](const auto& p) { return p.idx == state.selected_curve_point; });
     return state.controls_unlocked && s.data.connected && !s.busy && !s.opening && !s.curve_stale
         && s.curve_revision && s.data.curve_freq_div && s.data.hold_available && !s.data.tuning.maintenance_needed()
-        && !s.tuning_ownership_uncertain && !s.timing_exit_pending && !state.curve_draft.dirty() && !state.curve_entry_dirty
+        && !s.tuning_ownership_uncertain && !state.curve_draft.dirty() && !state.curve_entry_dirty
         && point != points.end() && std::isfinite(point->volt_mv) && point->volt_mv > 0 && !hold_queued(state);
 }
 void queue_selected_hold(ViewState& state) {
@@ -1265,14 +1389,23 @@ void queue_hold_release(ViewState& state) {
         Command c; c.operation = Command::Operation::release_hold; state.commands.push_back(std::move(c));
     }
 }
-void hold_status(const SessionSnapshot& snapshot) {
+// This session's own hold, and whether it needs attention. Empty without one.
+std::pair<std::string, bool> hold_text(const SessionSnapshot& snapshot) {
     const auto& t = snapshot.data.tuning;
-    if (t.maintenance_needed())
-        ImGui::TextColored(t.confirmed && !t.recovery ? secondary : amber, tr("Owned V/F hold %.3f mV%s%s%s"),
-            t.voltage_uv / 1000.0, t.confirmed ? "" : tr(" / unconfirmed"), t.recovery ? tr(" / recovery pending") : "", t.headroom ? tr(" + headroom") : "");
-    else if (snapshot.tuning_ownership_uncertain) ImGui::TextColored(amber, tr("V/F hold ownership uncertain"));
-    // The worker refuses every request until a timing helper or CUDA worker exit is confirmed.
-    if (snapshot.timing_exit_pending) ImGui::TextColored(amber, tr("Timing helper exit unconfirmed; a hold waits for it"));
+    if (!t.maintenance_needed())
+        return snapshot.tuning_ownership_uncertain ? std::pair<std::string, bool>{tr("V/F hold ownership uncertain"), true} : std::pair<std::string, bool>{};
+    char text[256];
+    std::snprintf(text, sizeof(text), tr("Owned V/F hold %.3f mV%s%s%s"),
+        t.voltage_uv / 1000.0, t.confirmed ? "" : tr(" / unconfirmed"), t.recovery ? tr(" / recovery pending") : "", t.headroom ? tr(" + headroom") : "");
+    return {text, !t.confirmed || t.recovery};
+}
+// beside: on the line of the item before, where it fits. A line of its own would move what is below
+// each time a hold comes or goes.
+void hold_status(const SessionSnapshot& snapshot, bool beside = false) {
+    const auto [text, warn] = hold_text(snapshot);
+    if (text.empty()) return;
+    if (beside && fits_same_line(ImGui::CalcTextSize(text.c_str()).x)) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); }
+    ImGui::TextColored(warn ? amber : secondary, "%s", text.c_str());
 }
 
 void nudge_selected_curve(ViewState& state, int bins) {
@@ -1360,10 +1493,10 @@ void interactive_curve_plot(ViewState& state, std::optional<float> fixed_height 
     if (classic) {
         // 1.9.1 binds no plot theme: neutral grey frame and plot area with the
         // stock thin border, not the Focused navy.
-        ImPlot::PushStyleColor(ImPlotCol_PlotBg, ImVec4(37 / 255.0f, 37 / 255.0f, 38 / 255.0f, 1));
-        ImPlot::PushStyleColor(ImPlotCol_FrameBg, ImVec4(51 / 255.0f, 51 / 255.0f, 55 / 255.0f, 1));
-        ImPlot::PushStyleColor(ImPlotCol_PlotBorder, ImVec4(0.43f, 0.43f, 0.50f, 0.50f));
-        ImPlot::PushStyleColor(ImPlotCol_LegendBg, ImVec4(37 / 255.0f, 37 / 255.0f, 38 / 255.0f, 1));
+        ImPlot::PushStyleColor(ImPlotCol_PlotBg, tones.neon ? neon_plot : ImVec4(37 / 255.0f, 37 / 255.0f, 38 / 255.0f, 1));
+        ImPlot::PushStyleColor(ImPlotCol_FrameBg, tones.neon ? neon_plot_frame : ImVec4(51 / 255.0f, 51 / 255.0f, 55 / 255.0f, 1));
+        ImPlot::PushStyleColor(ImPlotCol_PlotBorder, tones.neon ? ImGui::GetStyleColorVec4(ImGuiCol_Border) : ImVec4(0.43f, 0.43f, 0.50f, 0.50f));
+        ImPlot::PushStyleColor(ImPlotCol_LegendBg, tones.neon ? neon_plot_frame : ImVec4(37 / 255.0f, 37 / 255.0f, 38 / 255.0f, 1));
         ImPlot::PushStyleVar(ImPlotStyleVar_PlotBorderSize, 1.0f);
     }
     if (ImPlot::BeginPlot("##live_curve", ImVec2(-1, height), flags)) {
@@ -1491,34 +1624,41 @@ bool front_clock_fields(const SessionSnapshot& snapshot);
 void queue_front_pascal_clock_read(ViewState& state);
 void front_pascal_clock_panel(ViewState& state, bool open = false);
 void pascal_clock_panel(ViewState& state, bool front = false, std::optional<FirmwareGroup> group = {});
-void firmware_limits_panel(ViewState& state, FirmwareGroup group);
 bool show_pascal_clocks(const ViewState& state);
+const PascalClockTable* front_clock_table(const SessionSnapshot& snapshot);
 const char* advanced_clock_title(const SessionSnapshot& snapshot);
-void live_identity(const SessionSnapshot& snapshot);
+void live_identity(const SessionSnapshot& snapshot, bool lines = false);
 
 const char* control_name(ControlId id) {
     const char* names[] = {tr("Core offset"), tr("Memory offset"), tr("Board power"), tr("Fan target"), tr("Voltage boost")};
     return names[static_cast<size_t>(id)];
 }
 
+// False once the card is read and this control has no request, range or working button. A failed later
+// read keeps the last ones, so it hides nothing.
+bool control_reported(const SessionSnapshot& s, ControlId id) {
+    const auto& c = s.data.controls[static_cast<size_t>(id)];
+    return s.opening || !s.data.connected || c.current || (c.low && c.high) || c.writable || c.stock_writable
+        || (id == ControlId::fan && differing_fans(s));
+}
+// Focused leaves empty controls out; one line names them and how to look again.
+void focused_not_shown(const std::vector<std::string>& names) {
+    if (names.empty()) return;
+    std::string list;
+    for (const auto& name : names) list += (list.empty() ? "" : ", ") + name;
+    ImGui::PushStyleColor(ImGuiCol_Text, secondary);
+    ImGui::TextWrapped(tr("Not shown, because this card gives no values: %s. Device > Refresh capabilities looks again."), list.c_str());
+    ImGui::PopStyleColor();
+}
+
 void focused_control_table(ViewState& state, const char* id, std::initializer_list<ControlId> controls) {
-    const float available = ImGui::GetContentRegionAvail().x;
-    const float label_width = std::clamp(available * 0.20f, u(110), u(190));
-    const float configured_width = std::clamp(available * 0.15f, u(95), u(146));
+    if (std::none_of(controls.begin(), controls.end(), [&](ControlId c) { return control_reported(*state.live, c); })) return;
     ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(u(6), u(short_view() ? 3.0f : 6.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(u(6), u(2)));
     if (ImGui::BeginTable(id, 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn(tr("Control"), ImGuiTableColumnFlags_WidthFixed, label_width);
-        ImGui::TableSetupColumn(tr("Configured"), ImGuiTableColumnFlags_WidthFixed, std::max(configured_width, ImGui::CalcTextSize(tr("Configured")).x));
-        ImGui::TableSetupColumn(tr("Draft"), ImGuiTableColumnFlags_WidthStretch);
-        const float button_padding = ImGui::GetStyle().FramePadding.x * 2;
-        ImGui::TableSetupColumn(tr("Apply"), ImGuiTableColumnFlags_WidthFixed,
-            std::max(u(58), ImGui::CalcTextSize(tr("Apply")).x + button_padding));
-        ImGui::TableSetupColumn(tr("Reset"), ImGuiTableColumnFlags_WidthFixed,
-            std::max({u(58), ImGui::CalcTextSize(tr("Reset")).x,
-                ImGui::CalcTextSize(tr("Stock")).x + button_padding, ImGui::CalcTextSize(tr("Auto")).x + button_padding}));
+        focused_control_columns();
         ImGui::TableHeadersRow();
-        for (const auto control : controls) live_control_row(state, control, control_name(control), false);
+        for (const auto control : controls) if (control_reported(*state.live, control)) live_control_row(state, control, control_name(control), false);
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
@@ -1538,90 +1678,161 @@ void focused_draft_buttons(ViewState& state) {
     if (!snapshot.data.undo_label.empty()) hint(snapshot.data.undo_label.c_str());
 }
 
-// Every clock control of this card: the offsets, direct requests and ratios of the driver, the frequency
-// locks and the clock table of its BIOS.
+// The BIOS part of a page's subject is on the BIOS page. Says so where the card has such values.
+void bios_page_note(const char* what) {
+    ImGui::PushStyleColor(ImGuiCol_Text, secondary);
+    ImGui::TextWrapped(tr("%s: see the BIOS page."), what);
+    ImGui::PopStyleColor();
+}
+
+// No V/F curve exists before Pascal.
+bool has_vf_curve(const ViewState& state) {
+    const auto& data = state.live->data;
+    return !data.curve.empty() || !data.clock_architecture || !DC_ARCH_BEFORE_PASCAL(*data.clock_architecture);
+}
+void open_curve_button(ViewState& state) {
+    if (!primary_button(tr("Open V/F curve"))) return;
+    state.curve_window_open = true;
+    state.curve_window_focus_requested = true;
+}
+
+// The voltage limits and offsets of the rails, as far as this card has them.
+bool has_rail_limits(const SessionSnapshot& s) {
+    return s.opening || !s.data.connected || !s.data.rail_controls.empty() || !s.data.firmware_rail_clamps.empty();
+}
+bool has_rail_offsets(const SessionSnapshot& s) {
+    return std::any_of(s.data.advanced_controls.begin(), s.data.advanced_controls.end(), [](const auto& c) {
+        return c.id.kind == AdvancedKind::nvvdd || c.id.kind == AdvancedKind::msvdd || c.id.kind == AdvancedKind::driver_voltage; });
+}
+
+// The clock controls of this card: the offsets, direct requests and ratios of the driver, the frequency
+// locks and the short table of XBAR and SYS on GTX 10, which has no working offset for them.
 void focused_clocks(ViewState& state) {
     const auto& s = *state.live;
-    focused_heading(tr("Clocks"));
-    if (!short_view()) ImGui::TextWrapped("%s", tr("Stage a request, then Apply. Undo restores the recorded request."));
-    focused_control_table(state, "daily_controls", {ControlId::core, ControlId::memory});
-    draw_clock_voltage_offsets(s, state.controls_unlocked, false, state.advanced_view, state.commands,
-                               OffsetGroup::clocks, replaced_clock_offsets(s));
+    const bool curve = has_vf_curve(state);
+    focused_heading(tr("Clocks"), tr("Frequency locks..."), glyph::gauge, curve ? tr("Open V/F curve") : nullptr);
+    hint(tr("Stage a request, then Apply. Undo restores the recorded request."));
     ImGui::BeginDisabled(s.busy || s.opening);
     if (ImGui::Button(tr("Frequency locks..."))) state.frequency_view.open = true;
     ImGui::EndDisabled();
-    bool full = false;
-    if (show_pascal_clocks(state)) {
-        const bool requested = std::exchange(state.open_pascal_clocks_requested, false);
-        if (requested) ImGui::SetNextItemOpen(true);
-        full = ImGui::CollapsingHeader(advanced_clock_title(s));
-        if (requested) ImGui::SetScrollHereY(0.0f);
-        if (full) pascal_clock_panel(state, false, FirmwareGroup::clocks);
-    }
+    if (curve) { ImGui::SameLine(); open_curve_button(state); }
+    focused_control_table(state, "daily_controls", {ControlId::core, ControlId::memory});
+    draw_clock_voltage_offsets(s, state.controls_unlocked, false, state.advanced_view, state.commands,
+                               OffsetGroup::clocks, replaced_clock_offsets(s));
+    queue_frequency_lock_intents(state, draw_adaptive_clocking_gate(s.data.frequency, frequency_lock_context(state), false));
     state.open_pascal_clocks_requested = false;
-    // The full table lists the running state too, so only one of the two is drawn. BIOS clock targets
-    // have just the closed section above.
-    if (!full && !(show_pascal_clocks(state) && s.data.pascal_clocks && s.data.pascal_clocks->state_targets)) front_pascal_clock_panel(state);
+    const auto arch = s.data.clock_architecture;
+    if (!arch || !DC_ARCH_BEFORE_PASCAL(*arch)) front_pascal_clock_panel(state);
+    else if (has_firmware_group(front_clock_table(s), FirmwareGroup::clocks)) bios_page_note(advanced_clock_title(s));
     if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s", state.advanced_view.notice.c_str());
 }
 
 void focused_power(ViewState& state) {
     const auto& s = *state.live;
-    focused_heading(tr("Power and cooling"));
-    focused_control_table(state, "daily_power", {ControlId::power, ControlId::fan});
+    focused_heading(tr("Power and cooling"), nullptr, glyph::power);
+    const bool percent = draw_power_target(s, state.controls_unlocked, false, state.advanced_view, state.commands);
+    if (percent) focused_control_table(state, "daily_power", {ControlId::fan});
+    else focused_control_table(state, "daily_power", {ControlId::power, ControlId::fan});
     if (!s.data.xoc_power_range_note.empty()) ImGui::TextWrapped("%s", s.data.xoc_power_range_note.c_str());
-    draw_core_current_limit(s, state.controls_unlocked, false, state.advanced_view, state.commands);
+    const bool current_limit = s.opening || !s.data.connected ||
+        std::any_of(s.data.power_policies.begin(), s.data.power_policies.end(), [](const auto& p) { return p.core_current; });
+    if (current_limit) draw_core_current_limit(s, state.controls_unlocked, false, state.advanced_view, state.commands);
+    std::string enforced;
     if (s.data.enforced_power_w)
-        ImGui::TextWrapped(tr("NVML enforced power limit: %s. This is separate from the configured request and actual draw."),
-            number_text(s.data.enforced_power_w, "W").c_str());
-    firmware_limits_panel(state, FirmwareGroup::power);
-    ImGui::Separator();
+        enforced = tr("Enforced by NVML: ") + number_text(s.data.enforced_power_w, "W");
+    if (has_firmware_group(front_clock_table(s), FirmwareGroup::power)) bios_page_note(tr("BIOS power and current limits"));
     focused_draft_buttons(state);
+    if (!enforced.empty()) {
+        if (fits_same_line(ImGui::CalcTextSize(enforced.c_str()).x)) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); }
+        ImGui::TextColored(secondary, "%s", enforced.c_str());
+        hint(tr("The power limit that NVML enforces. This is separate from the configured request and actual draw."));
+    }
+    std::vector<std::string> empty;
+    if (!percent && !control_reported(s, ControlId::power)) empty.push_back(control_name(ControlId::power));
+    if (!control_reported(s, ControlId::fan)) empty.push_back(control_name(ControlId::fan));
+    if (!current_limit) empty.push_back(tr("NVVDD current limit"));
+    if (!has_rail_limits(s)) empty.push_back(tr("Rail limits"));
+    focused_not_shown(empty);
 }
 
-void focused_daily(ViewState& state) {
-    if (!state.preview) queue_front_pascal_clock_read(state);
-    // Leave space for both action buttons and the clock table's numeric steppers.
-    // Use one page scrollbar and keep the same panel IDs at either breakpoint.
-    const float gap = u(14);
-    const float available = ImGui::GetContentRegionAvail().x;
-    const bool wide = available >= u(1180) + gap;
+void focused_rails(ViewState& state) {
+    const auto& s = *state.live;
+    const bool limits = has_rail_limits(s);
+    const auto badge = rail_limit_badge(s);
+    const bool retry = limits && badge.state == RailLimitBadge::State::unavailable;
+    focused_heading(limits ? tr("Rails") : tr("Voltage offsets"), retry ? tr("Retry rail detection") : nullptr, glyph::bolt);
+    if (limits && !retry) hint(badge.detail.c_str());
+    if (retry) {
+        ImGui::BeginDisabled(s.opening || s.busy || state.select_slot.has_value());
+        if (ImGui::Button(tr("Retry rail detection"))) state.capability_refresh_requested = true;
+        ImGui::EndDisabled();
+        ImGui::TextWrapped("%s", badge.detail.c_str());
+    }
+    draw_daily_rail_controls(s, state.controls_unlocked, false, state.advanced_view, state.commands, true,
+        s.data.rail_readouts ? &*s.data.rail_readouts : nullptr);
+}
+
+bool show_bios_limits(const ViewState& state);
+void preview_daily(ViewState& state) {
+    const float available = ImGui::GetContentRegionAvail().x, gap = u(10);
+    const bool wide = available >= u(1190);
     const float left = wide ? std::floor(std::max(u(690), (available - gap) * 0.55f)) : available;
     const float right = wide ? available - left - gap : available;
-    const auto readings = [&] {
-        focused_panel("focused-telemetry", right, [&] {
-            if (state.preview) stat_cards();
-            else focused_readings(state, wide);
-        });
-    };
-    if (!wide) readings();
-    ImGui::BeginGroup();
     focused_panel("focused-clocks", left, [&] {
-        if (state.preview) {
-            focused_heading(tr("Daily tuning"));
-            tuning_controls(state, false);
-        } else focused_clocks(state);
+        focused_heading(tr("Daily tuning"));
+        tuning_controls(state, false);
     });
-    if (!state.preview) focused_panel("focused-controls", left, [&] { focused_power(state); });
-    ImGui::EndGroup();
     if (wide) ImGui::SameLine(0, gap);
     ImGui::BeginGroup();
-    if (wide) readings();
+    focused_panel("focused-telemetry", right, [&] { stat_cards(); });
     focused_panel("focused-curve", right, [&] {
-        focused_heading(tr("V/F curve"), tr("Open V/F curve"));
-        if (ImGui::Button(tr("Open V/F curve"))) {
-            state.curve_window_open = true;
-            state.curve_window_focus_requested = true;
-        }
-        const float height = std::clamp(right * 0.32f, u(155), u(235));
-        if (state.preview) vf_plot(state, height);
-        else focused_curve_preview(state, height);
-    });
-    if (!state.preview) focused_panel("focused-session", right, [&] {
-        focused_heading(tr("Session details"));
-        live_identity(*state.live);
+        focused_heading(tr("V/F curve"), tr("Open V/F curve"), glyph::chart);
+        open_curve_button(state);
+        vf_plot(state, std::clamp(right * 0.19f, u(105), u(170)));
     });
     ImGui::EndGroup();
+}
+void focused_daily(ViewState& state) {
+    if (state.preview) { preview_daily(state); return; }
+    queue_front_pascal_clock_read(state);
+    // Leave space for both action buttons and the clock table's numeric steppers.
+    // Use one page scrollbar and keep the same panel IDs at either breakpoint.
+    const auto& s = *state.live;
+    const float gap = u(10);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const bool wide = available >= u(1340) + gap;
+    const float left = wide ? std::floor((available - gap) * 0.5f) : available;
+    const float right = wide ? available - left - gap : available;
+    const bool rails = has_rail_limits(s) || has_rail_offsets(s);
+    ImGui::BeginGroup();
+    focused_panel("focused-clocks", left, [&] { focused_clocks(state); });
+    if (has_clock_ratios(s)) focused_panel("focused-ratios", left, [&] {
+        focused_heading(tr("Clock ratios"), nullptr, glyph::arrows);
+        draw_clock_ratios(s, state.controls_unlocked, false, state.advanced_view, state.commands);
+    });
+    // A card without rail limits has its power controls in their place.
+    const auto power = [&](float width) { focused_panel("focused-controls", width, [&] { focused_power(state); }); };
+    if (rails) power(left);
+    ImGui::EndGroup();
+    if (wide) ImGui::SameLine(0, gap);
+    if (rails) focused_panel("focused-rails", right, [&] { focused_rails(state); });
+    else power(right);
+    // The whole width: the rows of the table stand in blocks beside each other.
+    if (show_bios_limits(state)) focused_panel("focused-bios-limits", available, [&] {
+        focused_heading(tr("BIOS limits"), nullptr, glyph::chip);
+        hint(tr("The most used BIOS limits. Preview, then apply: the GPU restarts with the new values and keeps them until "
+                "you restore. The BIOS chip is not written."));
+        state.draw_bios_limits(true);
+    });
+    focused_panel("focused-i2c", available, [&] {
+        focused_heading(tr("Board voltage controller (I2C)"), nullptr, glyph::bolt);
+        draw_i2c_panel(state, true);
+    });
+    // The panels above still grow while their values arrive, so one scroll is not enough.
+    if (ImGui::GetTime() < state.board_voltage_until) {
+        if (ImGui::IsAnyMouseDown() || ImGui::GetIO().MouseWheel != 0) state.board_voltage_until = 0;
+        else ImGui::SetScrollHereY(1.0f);
+    }
 }
 
 bool curve_plan_possible(const ViewState& state) {
@@ -1684,11 +1895,11 @@ struct ClassicLogEntry { std::string text; std::optional<bool> ok; };
 // One session result as 1.9.1 logs the same action.
 void classic_session_lines(std::vector<ClassicLogEntry>& out, const LogEntry& entry) {
     const auto op = entry.operation;
-    // 1.9.1 _timings_worker logs a timing capture only when it fails, and finds
-    // the helper at launch without a log line (only Locate nvtune logs).
-    const bool timing = op == Command::Operation::timings_read || op == Command::Operation::timings_capture_p0;
-    if (entry.ok && (timing || (op == Command::Operation::timings_select_helper && entry.automatic))) return;
-    if (timing) { out.push_back({"timings capture failed: " + entry.message, entry.ok}); return; }
+    // A timing read is logged only when it fails.
+    if (op == Command::Operation::timings_read) {
+        if (!entry.ok) out.push_back({"timings read failed: " + entry.message, entry.ok});
+        return;
+    }
     // The session's generic fallback for a write the core left unnamed.
     const std::string applied = "V/F curve applied";
     if (op == Command::Operation::reset_curve && entry.message.compare(0, applied.size(), applied) == 0) {
@@ -1732,6 +1943,7 @@ void classic_session_lines(std::vector<ClassicLogEntry>& out, const LogEntry& en
     else if (reset) out.push_back({entry.ok ? "reset to stock complete" : "reset incomplete", entry.ok});
     else out.push_back({heading, entry.ok});
 }
+// Without the lines for the log only, the last one is that of the status lines.
 std::vector<ClassicLogEntry> classic_log_entries(const ViewState& state, bool include_log_only = true) {
     std::vector<ClassicLogEntry> out;
     if (!state.live) return out;
@@ -1741,6 +1953,7 @@ std::vector<ClassicLogEntry> classic_log_entries(const ViewState& state, bool in
     };
     size_t next = 0;
     for (const auto& entry : state.live->log) {
+        if (!include_log_only && entry.id > headline(state.live->log).id) break;
         for (; next < own.size() && own[next].after_log_id < entry.id; ++next) append(own[next]);
         classic_session_lines(out, entry);
     }
@@ -1749,6 +1962,34 @@ std::vector<ClassicLogEntry> classic_log_entries(const ViewState& state, bool in
 }
 std::string classic_log_text(const ClassicLogEntry& entry) {
     return (!entry.ok ? "" : *entry.ok ? "[ok] " : "[!!] ") + entry.text;
+}
+// The newest result on one line, whatever its length, so that what is below keeps its place: the last line
+// of a longer entry, cut at the width. The tooltip and the log have all of it.
+void classic_status_line(const ClassicLogEntry& entry, float width) {
+    const auto newline = entry.text.rfind('\n');
+    const auto whole = classic_log_text({newline == std::string::npos ? entry.text : entry.text.substr(newline + 1), entry.ok});
+    auto shown = whole;
+    if (ImGui::CalcTextSize(shown.c_str()).x > width) {
+        const auto cut = [&](size_t length) {
+            while (length && (static_cast<unsigned char>(whole[length]) & 0xC0) == 0x80) --length;  // not inside a character
+            return whole.substr(0, length) + "...";
+        };
+        size_t low = 0, high = whole.size() - 1;
+        while (low < high) {
+            const auto middle = (low + high + 1) / 2;
+            if (ImGui::CalcTextSize(cut(middle).c_str()).x <= width) low = middle; else high = middle - 1;
+        }
+        shown = cut(low);
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, !entry.ok ? py_dim : *entry.ok ? py_good : py_bad);
+    ImGui::TextUnformatted(shown.c_str());
+    ImGui::PopStyleColor();
+    if ((shown != whole || newline != std::string::npos) && ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip(); ImGui::PushTextWrapPos(classic_px(700));
+        ImGui::TextUnformatted(classic_log_text(entry).c_str());
+        ImGui::PopTextWrapPos(); ImGui::EndTooltip();
+    }
 }
 void classic_log(const ViewState& state);
 
@@ -1808,11 +2049,13 @@ void classic_tooltip(const char* text) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", text);
 }
 
-// The height 1.9.1 relayout shares out: one H for every page, so the Control
-// page uses the Timings page's rule (client height less menu_h(), the s(28)
+// The height 1.9.1 relayout shares out: one H for every page (client height less menu_h(), the s(28)
 // tab selector and the s(28) gate bar; 80 px at 1x).
 float classic_curve_share_height() {
-    return classic_timing_share_height();
+    // menu_h() is text_h('Ag') + s(8) (the 24 px menu_pad at 1x); the tab
+    // selector is s(28); pinned_chrome_h()'s gate_bar is one row of s(28)
+    // buttons, and hdr_row adds no measured height: 1261 - 80 = 1181 at 1x.
+    return std::max(0.0f, ImGui::GetIO().DisplaySize.y - (ImGui::GetTextLineHeight() + classic_px(8)) - classic_px(28) - classic_px(28));
 }
 
 // Released 1.9.1 build_vf order: cap row, ramp-floor row, hard de-flatten,
@@ -2086,16 +2329,8 @@ void classic_curve_workspace(ViewState& state, bool embedded) {
     // vf_status: 1.9.1 mirrors the newest log line here, green for [ok], red for
     // [!!], DIM untagged. Editor feedback reaches it through the log, so the rows
     // below never move; the hold state is the line under the read-out.
-    // A multi-line entry shows its last line only, so the rows below keep their place.
     const auto log = classic_log_entries(state, false);
-    if (!log.empty()) {
-        const auto& last = log.back();
-        const auto newline = last.text.rfind('\n');
-        const auto mirror = classic_log_text({newline == std::string::npos ? last.text : last.text.substr(newline + 1), last.ok});
-        ImGui::PushStyleColor(ImGuiCol_Text, !last.ok ? py_dim : *last.ok ? py_good : py_bad); ImGui::PushTextWrapPos(wrap);
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(mirror.c_str());
-        ImGui::PopTextWrapPos(); ImGui::PopStyleColor();
-    }
+    classic_status_line(log.empty() ? ClassicLogEntry{} : log.back(), wrap - ImGui::GetCursorPosX());
     classic_plan_banner(state);
     const float banner_height = ImGui::GetItemRectSize().y;
 
@@ -2350,7 +2585,7 @@ void live_curve_workspace(ViewState& state, bool verbose, bool embedded = false)
     ImGui::EndDisabled(); ImGui::SameLine(); ImGui::Checkbox(tr("Hold headroom"),&state.hold_headroom);
     ImGui::SameLine(); ImGui::SetNextItemWidth(u(85));
     if (ImGui::InputDouble(tr("Margin (mV)"),&state.headroom_margin_mv,0,0,"%.3f")) state.headroom_margin_mv = clamp_headroom_margin_mv(state.headroom_margin_mv);
-    hold_status(snapshot);
+    hold_status(snapshot, true);
     const char* status = snapshot.curve_stale ? tr("Curve stale; edits retained") : editor.status().c_str();
     ImGui::TextColored(editor.dirty() ? amber : secondary, "%s", status);
     ImGui::TextColored(muted, tr("Drag dots | A/D select | W/S +/- %.9g MHz | Shift x3 | Ctrl+Z / Y | Ctrl+H hold / release"),
@@ -2362,7 +2597,7 @@ void live_curve_workspace(ViewState& state, bool verbose, bool embedded = false)
         if (verbose) ImGui::TextWrapped("%s", snapshot.data.curve_error.c_str());
     }
     if (!snapshot.log.empty()) {
-        const auto& last = snapshot.log.back();
+        const auto& last = headline(snapshot.log);
         ImGui::TextColored(last.ok ? secondary : amber, "%s", last.message.c_str());
         hint(last.message.c_str());
     }
@@ -2388,15 +2623,24 @@ void draw_curve_window(ViewState& state) {
     if (!state.curve_window_open) end_curve_drag(state);
 }
 
-void live_identity(const SessionSnapshot& snapshot) {
+void live_identity(const SessionSnapshot& snapshot, bool lines) {
     const auto& identity = snapshot.data.identity;
-    ImGui::TextWrapped(tr("Name: %s"), identity.name[0] ? identity.name : "--");
-    ImGui::TextWrapped(tr("Slot: %s"), snapshot.selected_slot.empty() ? "--" : snapshot.selected_slot.c_str());
-    ImGui::TextWrapped("UUID: %s", identity.uuid[0] ? identity.uuid : "--");
-    ImGui::TextWrapped(tr("Driver: %s"), identity.driver[0] ? identity.driver : "--");
-    ImGui::TextWrapped("VBIOS: %s", identity.vbios[0] ? identity.vbios : "--");
-    ImGui::Text("NVAPI: %s | NVML: %s", identity.nvapi_ok ? tr("available") : tr("unavailable"),
-        identity.nvml_ok ? tr("available") : tr("unavailable"));
+    // As many beside each other as fit, or each on its own line.
+    bool first = true;
+    const auto item = [&](const char* format, const char* value) {
+        char text[256]{};
+        std::snprintf(text, sizeof(text), format, value && *value ? value : "--");
+        const float gap = u(20);
+        if (!std::exchange(first, false) && !lines && fits_same_line(ImGui::CalcTextSize(text).x + gap)) ImGui::SameLine(0, gap);
+        ImGui::TextWrapped("%s", text);
+    };
+    item(tr("Name: %s"), identity.name);
+    item(tr("Slot: %s"), snapshot.selected_slot.c_str());
+    item(tr("Driver: %s"), identity.driver);
+    item("VBIOS: %s", identity.vbios);
+    item("UUID: %s", identity.uuid);
+    item("NVAPI: %s", identity.nvapi_ok ? tr("available") : tr("unavailable"));
+    item("NVML: %s", identity.nvml_ok ? tr("available") : tr("unavailable"));
     if (identity.nvapi_error[0]) ImGui::TextWrapped("NVAPI: %s", identity.nvapi_error);
     if (identity.nvml_error[0]) ImGui::TextWrapped("NVML: %s", identity.nvml_error);
     if (identity.pairing_error[0]) ImGui::TextWrapped(tr("Pairing: %s"), identity.pairing_error);
@@ -2521,12 +2765,9 @@ std::optional<PascalClockReference> clock_preview_reference(const ViewState& sta
     return PascalClockReference{peak->peak_mhz, peak->park_mv, *cap, staged_curve || draft.dirty};
 }
 
-void firmware_timing_panel(ViewState& state) {
+// shared: the page around it has the title, and the state of the last read and change.
+void firmware_timing_panel(ViewState& state, bool shared = false) {
     const auto& s=*state.live;
-    ImGui::SeparatorText(tr("BIOS memory timing"));
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.22f, 0.22f, 1.0f));
-    ImGui::TextWrapped("%s", tr(timing_support_notice));
-    ImGui::PopStyleColor();
     if(s.data.clock_architecture!=4u) {
         ImGui::TextWrapped(tr("P0 BIOS timing control requires a Pascal GPU with a supported memory table."));
         return;
@@ -2554,14 +2795,15 @@ void firmware_timing_panel(ViewState& state) {
     if(ImGui::Button(tr("Read P0 BIOS timings")))state.power_weights_intents.push_back({PowerWeightsIntent::Operation::read_firmware_timings,{}});
     ImGui::EndDisabled();
     if(table&&!table->timing_message.empty())ImGui::TextWrapped("%s",table->timing_message.c_str());
-    if(!s.data.pascal_clock_fresh&&!s.data.pascal_clock_status.empty())ImGui::TextWrapped("%s",s.data.pascal_clock_status.c_str());
-    if(!state.power_weights_view.status.empty())ImGui::TextWrapped("%s",state.power_weights_view.status.c_str());
+    if(!shared&&!s.data.pascal_clock_fresh&&!s.data.pascal_clock_status.empty())ImGui::TextWrapped("%s",s.data.pascal_clock_status.c_str());
+    if(!shared&&!state.power_weights_view.status.empty())ImGui::TextWrapped("%s",state.power_weights_view.status.c_str());
     const auto* receipt=selected_override(state);
     const bool owned=receipt&&receipt->phase!="removed";
     const bool ready=!owned || (receipt->is_pascal_clocks() && receipt->phase=="active" && !receipt->uncertain
                               && !receipt->restoring && s.data.pascal_clock_active_receipt==receipt->id);
-    std::string why;
-    const bool restart=restart_device_target(s,why,state.app_actions.administrator).has_value();
+    // The notes below stay during an operation: taking them away would move the page with every Apply.
+    const std::string why=restart_blocker(s,state.app_actions.administrator);
+    const bool restart=!busy&&why.empty();
     if (sample && !table->timing_fields.empty()) {
         ImGui::Text(tr("P0 memory clock: %d MHz. Values use the controller's register encoding."),sample->memory_mhz);
         const bool scroll = table->timing_fields.size() > 8;
@@ -2639,12 +2881,13 @@ void firmware_timing_panel(ViewState& state) {
                 ImGui::Text(tr("%s: %d to %d"),pascal_timing_label(edit.domain),edit.expected,edit.value);
             ImGui::TextWrapped(tr("Apply changes the P0 memory-band row and restarts the selected GPU. "
                                "Verification needs the same P0 memory clock after restart."));
+            if (!state.pascal_clock_view.drafts.empty()) ImGui::TextColored(amber, "%s", tr("Timing or clock changes typed elsewhere on this page are not included. They are lost when Druta restarts."));
             if (ImGui::Button(tr("Apply timings and refresh selected GPU"))) {
                 state.power_weights_intents.push_back({PowerWeightsIntent::Operation::prepare_clocks,{},std::move(edits)});
                 draft.reviewing = false;
             }
         }
-        if (!restart) ImGui::TextWrapped("%s",why.c_str());
+        if (!why.empty()) ImGui::TextWrapped("%s",why.c_str());
         if (!state.controls_unlocked) ImGui::TextWrapped(tr("Unlock controls to apply BIOS timing edits."));
     }
     if(owned && receipt->is_pascal_clocks() && receipt_timing_sample(*receipt,PascalTimingPhase::applied)) {
@@ -2660,7 +2903,6 @@ void firmware_timing_panel(ViewState& state) {
     } else if(owned&&!ready) {
         ImGui::TextWrapped(tr("Verify or restore the existing override before editing BIOS timings."));
     }
-    ImGui::SeparatorText(tr("nvtune timings"));
 }
 
 void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGroup> group) {
@@ -2673,14 +2915,14 @@ void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGrou
     const bool active_clocks = owned && receipt->is_pascal_clocks() && live_record->receipt_from_active_pointer &&
         receipt->phase == "active" && !receipt->uncertain && !receipt->restoring &&
         !s.data.pascal_clock_active_receipt.empty() && receipt->id == s.data.pascal_clock_active_receipt;
-    std::string restart_reason;
-    const bool can_restart = restart_device_target(s, restart_reason, state.app_actions.administrator).has_value();
-    const bool limits = group && *group != FirmwareGroup::clocks;
-    ImGui::PushID(!limits ? "pascal-clock-panel" : *group == FirmwareGroup::power ? "bios-power-panel" :
-        *group == FirmwareGroup::voltage ? "bios-voltage-panel" : "bios-limits-panel");
+    // The notes below stay during an operation: taking them away would move the page with every Apply.
+    const std::string restart_reason = restart_blocker(s, state.app_actions.administrator);
+    const bool can_restart = !busy && restart_reason.empty();
+    const bool limits = group != FirmwareGroup::clocks;  // no group: the clocks, too
+    ImGui::PushID(group == FirmwareGroup::limits ? "bios-limits-panel" : group == FirmwareGroup::timings ? "bios-timings-panel" : "pascal-clock-panel");
     if (!front || !s.data.pascal_clock_fresh) {
         ImGui::BeginDisabled(busy || !s.data.connected);
-        if (ImGui::Button(limits ? tr("Read BIOS limits") : tr("Read clock table"))) state.power_weights_intents.push_back({PowerWeightsIntent::Operation::read_clocks, {}});
+        if (ImGui::Button(!group || group == FirmwareGroup::timings ? tr("Read BIOS values") : limits ? tr("Read BIOS limits") : tr("Read clock table"))) state.power_weights_intents.push_back({PowerWeightsIntent::Operation::read_clocks, {}});
         ImGui::EndDisabled();
     }
     if (!front) {
@@ -2693,7 +2935,8 @@ void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGrou
         ImGui::TextWrapped("%s", s.data.pascal_clock_status.c_str());
     if (!state.power_weights_view.status.empty()) ImGui::TextWrapped("%s",state.power_weights_view.status.c_str());
 
-    const bool editable = !busy && s.data.connected && s.data.pascal_clock_fresh && (!owned || active_clocks);
+    const bool settled = s.data.connected && s.data.pascal_clock_fresh && (!owned || active_clocks);
+    const bool editable = !busy && settled;
     const auto saved_change = [&] {
         if (receipt && receipt->is_pascal_clocks()) {
             if (receipt->id == s.data.pascal_clock_original_receipt) {
@@ -2731,9 +2974,11 @@ void pascal_clock_panel(ViewState& state, bool front, std::optional<FirmwareGrou
     auto apply = draw_pascal_clock_sliders(state.pascal_clock_view, table, s.generation,
                                            editable, editable && state.controls_unlocked && can_restart,
                                            clock_preview_reference(state), group);
-    if (editable && !state.controls_unlocked)
+    if (state.pascal_clock_view.reviewing && state.firmware_timings.generation == s.generation && !state.firmware_timings.changes.empty())
+        ImGui::TextColored(amber, "%s", tr("Timing or clock changes typed elsewhere on this page are not included. They are lost when Druta restarts."));
+    if (settled && !state.controls_unlocked)
         ImGui::TextWrapped("%s", limits ? tr("Unlock tuning controls to apply BIOS changes.") : tr("Unlock tuning controls to apply clock changes."));
-    if (!busy && !can_restart && (!front || front_clock_fields(s) || (receipt && receipt->is_pascal_clocks())))
+    if (!restart_reason.empty() && (!front || front_clock_fields(s) || (receipt && receipt->is_pascal_clocks())))
         ImGui::TextWrapped("%s", restart_reason.c_str());
     if (!apply.edits.empty())
         state.power_weights_intents.push_back({PowerWeightsIntent::Operation::prepare_clocks, {},
@@ -2751,15 +2996,15 @@ void front_pascal_clock_panel(ViewState& state, bool open) {
     if (s.data.pascal_clocks && s.data.pascal_clocks->state_targets) {
         if (open) ImGui::SetNextItemOpen(true);
         if (!ImGui::CollapsingHeader(tr_label("Clock targets"))) return;
-    } else ImGui::SeparatorText(tr("Clock ceilings and ratios"));
+    } else {
+        ImGui::SeparatorText(tr("Clock ceilings and ratios"));
+        const auto* table = front_clock_table(s);
+        if (s.data.clock_architecture == DC_ARCH_PASCAL &&
+            (has_writable_pascal_clock(table, PascalClockDomain::xbar) || has_writable_pascal_clock(table, PascalClockDomain::sys)))
+            ImGui::TextWrapped("%s", tr("These sliders set XBAR and SYS on GTX 10; the lowest of ratio, P0 maximum and maximum for all states counts. "
+                                        "There is no live offset slider: on the cards tested, the driver stored such an offset but the clocks did not move."));
+    }
     pascal_clock_panel(state, true, FirmwareGroup::clocks);
-}
-
-// The power or voltage part of the same BIOS edit, for the page that has the other controls of that kind.
-void firmware_limits_panel(ViewState& state, FirmwareGroup group) {
-    if (!has_firmware_group(front_clock_table(*state.live), group)) return;
-    ImGui::SeparatorText(group == FirmwareGroup::power ? tr("BIOS power and current limits") : tr("BIOS voltage limits"));
-    pascal_clock_panel(state, true, group);
 }
 
 const char* advanced_clock_title(const SessionSnapshot& snapshot) {
@@ -3037,9 +3282,7 @@ void live_semantic_controls(ViewState& state) {
     const bool integral_navigation=std::exchange(state.open_power_integral_requested,false);
     const bool saving_navigation=std::exchange(state.open_power_saving_requested,false);
     const bool gating_navigation=std::exchange(state.open_clock_gating_requested,false);
-    const bool weights_navigation=std::exchange(state.open_power_weights_requested,false);
-    const bool ceiling_navigation=std::exchange(state.open_board_maximum_requested,false);
-    const bool navigation=integral_navigation||saving_navigation||gating_navigation||weights_navigation||ceiling_navigation;
+    const bool navigation=integral_navigation||saving_navigation||gating_navigation;
     // Menu navigation opens the requested panel and closes the rest.
     const auto header=[&](const char* label,bool target){
         if(navigation)ImGui::SetNextItemOpen(target);
@@ -3049,13 +3292,6 @@ void live_semantic_controls(ViewState& state) {
     };
     ImGui::PushID("advanced-semantic-controls");
     if (ImGui::Button(tr("Policy workspace..."))) state.policy_workspace.open=true;
-    if(show_maxwell_power_panel(state)) {
-        if(header(tr("Experimental Maxwell power table"),weights_navigation||ceiling_navigation)) board_maximum_panel(state, false);
-    } else {
-        if(header(tr("Power relationship weights"),weights_navigation)) power_weights_panel(state, false);
-        if(state.live && header(tr("Board maximum"),ceiling_navigation)) board_maximum_panel(state, true);
-    }
-    if(state.draw_overrides && ImGui::CollapsingHeader(tr("BIOS fields and driver settings"))) state.draw_overrides();
     if(ImGui::CollapsingHeader(tr("Tuning support"))) tuning_support_panel(state);
     if(header(tr("Power saving"),saving_navigation)) power_saving_panel(state, false);
     if(header(tr("Clock gating and PCIe speed"),gating_navigation)) clock_gating_panel(state, false);
@@ -3063,29 +3299,75 @@ void live_semantic_controls(ViewState& state) {
     ImGui::PopID();
 }
 
-// Every voltage control of this card on one page.
+// The Timings page of both layouts.
+void live_timings(ViewState& state) {
+    const auto& s = *state.live;
+    auto out = draw_timings(state.timings_view, {s.data, frequency_lock_context(state), s.generation, s.paused, state.presentation == Presentation::classic});
+    queue_frequency_lock_intents(state, out.frequency);
+    state.commands.insert(state.commands.end(), out.commands.begin(), out.commands.end());
+    if (out.frequency_locks) state.frequency_view.open = true;
+    state.timing_driver_requested |= out.choose_driver;
+    state.test_signing_requested |= out.test_signing_setup;
+    state.timing_save_profile_requested |= out.save_profile;
+    state.timing_load_profile_requested |= out.load_profile;
+}
+
+// The short table knows the BIOS layout of the RTX 50 generation.
+bool show_bios_limits(const ViewState& state) {
+    return state.draw_bios_limits && state.live && state.live->data.clock_architecture == 10u;
+}
+
+// Everything that comes from the BIOS of this card: its limits, clocks and memory timings, and the
+// replacements of BIOS fields.
+void focused_bios(ViewState& state) {
+    const auto& s = *state.live;
+    title("BIOS", tr("The limits, clocks and timings from this card's BIOS. Druta does not write the BIOS chip; changes are loaded with a restart of the graphics driver."));
+    queue_front_pascal_clock_read(state);
+    state.open_pascal_clocks_requested = false;
+    const bool weights = std::exchange(state.open_power_weights_requested, false);
+    const bool ceiling = std::exchange(state.open_board_maximum_requested, false);
+    const bool timings = std::exchange(state.open_bios_timings_requested, false);
+    const auto header = [&](const char* label, bool target) {
+        if (weights || ceiling || timings) ImGui::SetNextItemOpen(target);
+        const bool open = ImGui::CollapsingHeader(label);
+        if (open && target) ImGui::SetScrollHereY(0.0f);
+        return open;
+    };
+    if (show_pascal_clocks(state)) {
+        pascal_clock_panel(state);
+        ImGui::Spacing();
+    }
+    if (s.data.clock_architecture == DC_ARCH_PASCAL && header(tr("BIOS memory timing"), timings)) firmware_timing_panel(state, true);
+    ImGui::PushID("bios-overrides");
+    if (show_maxwell_power_panel(state)) {
+        if (header(tr("Experimental Maxwell power table"), weights || ceiling)) board_maximum_panel(state, false);
+    } else {
+        if (header(tr("Power relationship weights"), weights)) power_weights_panel(state, false);
+        if (header(tr("Board maximum"), ceiling)) board_maximum_panel(state, true);
+    }
+    if (state.draw_overrides && ImGui::CollapsingHeader(tr("BIOS fields and driver settings"))) state.draw_overrides();
+    ImGui::PopID();
+}
+
+// The voltage boost and the voltage tables of this card. The rail limits and offsets are on Daily tuning, the
+// limits in its BIOS on the BIOS page.
 void focused_voltage(ViewState& state) {
     const auto& s = *state.live;
-    title(tr("Voltage"), tr("Every voltage control of this card."));
-    ImGui::SeparatorText(tr("Voltage boost"));
-    focused_control_table(state, "daily_controls", {ControlId::boost});
-    ImGui::SeparatorText(tr("Offsets and rail limits"));
-    ImGui::TextWrapped("%s", rail_limit_badge(s).detail.c_str());
-    ImGui::BeginDisabled(s.opening || s.busy || state.select_slot.has_value());
-    if (ImGui::Button(tr("Retry rail detection"))) state.capability_refresh_requested = true;
-    ImGui::EndDisabled();
-    draw_daily_rail_controls(s, state.controls_unlocked, false, state.advanced_view, state.commands);
+    title(tr("Voltage"), tr("The voltage controls of this card."));
+    std::vector<std::string> empty;
+    if (control_reported(s, ControlId::boost)) {
+        ImGui::SeparatorText(tr("Voltage boost"));
+        focused_control_table(state, "daily_controls", {ControlId::boost});
+    } else empty.push_back(control_name(ControlId::boost));
     if (!state.advanced_view.notice.empty()) ImGui::TextWrapped("%s", state.advanced_view.notice.c_str());
     focused_draft_buttons(state);
     queue_front_pascal_clock_read(state);
-    firmware_limits_panel(state, FirmwareGroup::voltage);
     ImGui::Separator();
 
     const bool tables=std::exchange(state.open_voltage_tables_requested,false);
     const bool limits=std::exchange(state.open_voltage_limits_requested,false);
     const bool policies=std::exchange(state.open_voltage_policy_requested,false);
-    const bool board=std::exchange(state.open_board_voltage_requested,false);
-    const bool navigation=tables||limits||policies||board;
+    const bool navigation=tables||limits||policies;
     const auto header=[&](const char* label,bool target){
         if(navigation)ImGui::SetNextItemOpen(target);
         const bool open=ImGui::CollapsingHeader(label);
@@ -3093,15 +3375,13 @@ void focused_voltage(ViewState& state) {
         return open;
     };
     ImGui::PushID("voltage-sections");
-    const auto discovered = ImGui::GetID(("i2c-discovered-" + std::to_string(s.generation)).c_str());
-    if (!s.data.i2c.candidates.empty() && !ImGui::GetStateStorage()->GetBool(discovered)) {
-        ImGui::SetNextItemOpen(true); ImGui::GetStateStorage()->SetBool(discovered, true);
-    }
-    if(header(tr("Board voltage controller (I2C)"),board)) draw_i2c_panel(state);
     if(header(tr("Voltage request and offset tables"),tables)) voltage_tables_panel(state, false);
     if(header(tr("Voltage definitions and device delays"),limits)) voltage_limits_panel(state, false);
     if(header(tr("Voltage admission and V/F policies"),policies)) voltage_policy_panel(state, false);
+    if(header((std::string(tr("Advanced routing")) + " (I2C)###i2c-routing").c_str(),false)) draw_i2c_routing(state);
     ImGui::PopID();
+    if (has_firmware_group(front_clock_table(s), FirmwareGroup::voltage)) bios_page_note(tr("BIOS voltage limits"));
+    focused_not_shown(empty);
 }
 
 // Released 1.9.1 scope notes (druta.py build_advanced, registry_panel.py).
@@ -3177,6 +3457,8 @@ void classic_advanced_sections(ViewState& state) {
         if (show_pascal_clocks(state)) {
             sub(advanced_clock_title(s), clocks, true, [&]{ pascal_clock_panel(state, false, FirmwareGroup::clocks); });
             if (board_limits) sub(tr("BIOS power and voltage limits"), false, false, [&]{ pascal_clock_panel(state, false, FirmwareGroup::limits); });
+            else if (has_firmware_group(front_clock_table(s), FirmwareGroup::voltage))
+                sub(tr("BIOS voltage limits"), false, false, [&]{ pascal_clock_panel(state, false, FirmwareGroup::voltage); });
         }
         if(show_maxwell_power_panel(state))
             sub(tr("Experimental Maxwell power table"), weights||ceiling, true, [&]{ board_maximum_panel(state, false); });
@@ -3263,18 +3545,14 @@ void live_advanced(ViewState& state) {
     }
 }
 
-// Focused keeps the clocks on Daily tuning and the voltages on Voltage. A menu or a finished restart asks for
+// Focused has the voltages on Voltage and what the BIOS sets on BIOS. A menu or a finished restart asks for
 // the Advanced page, where Classic has them.
 void route_focused_page(ViewState& state) {
-    if (state.page == Page::i2c) state.open_board_voltage_requested = true;
-    if (state.page == Page::i2c || state.open_voltage_policy_requested || state.open_voltage_tables_requested ||
+    if (state.page == Page::i2c) { state.board_voltage_until = ImGui::GetTime() + 5; state.page = Page::daily; }
+    if (state.open_voltage_policy_requested || state.open_voltage_tables_requested ||
         state.open_voltage_limits_requested) state.page = Page::rails;
-    else if (state.open_pascal_clocks_requested) {
-        // Asked for on Daily tuning, it means the short table that is always shown there; BIOS clock targets have none.
-        const bool targets = state.live && state.live->data.pascal_clocks && state.live->data.pascal_clocks->state_targets;
-        state.open_pascal_clocks_requested = state.page == Page::advanced || targets;
-        state.page = Page::daily;
-    }
+    else if (state.open_power_weights_requested || state.open_board_maximum_requested || state.open_bios_timings_requested ||
+             (state.open_pascal_clocks_requested && state.page != Page::daily)) state.page = Page::bios;
 }
 
 void live_history_plot(const SessionSnapshot& snapshot, const char* id, const char* unit, int channel,
@@ -3314,11 +3592,35 @@ void monitor_history(const SessionSnapshot& snapshot,const ShuntViewState& shunt
         draw_shunt_power_summary(shunt,telemetry_value(snapshot,DC_T_POWER_W,snapshot.data.telemetry.power_w),snapshot.data.controls[static_cast<size_t>(ControlId::power)].current,snapshot.data.enforced_power_w,snapshot.paused || (snapshot.telemetry_stale_mask&DC_T_POWER_W));
 }
 
-void live_monitor(const SessionSnapshot& snapshot, bool verbose,ShuntViewState& shunt) {
-    title(tr("Monitor"), tr("Observed telemetry; unavailable readings remain empty."));
-    draw_monitor_tiles(snapshot,shunt);
-    draw_monitor_details(snapshot,verbose);
-    if (ImGui::CollapsingHeader(tr("History"))) monitor_history(snapshot,shunt);
+void focused_monitor(ViewState& state) {
+    const auto& snapshot = *state.live;
+    const float gap = u(10), available = ImGui::GetContentRegionAvail().x;
+    const float button = ImGui::CalcTextSize(tr("Refresh readings")).x + 2 * ImGui::GetStyle().FramePadding.x;
+    const auto top = ImGui::GetCursorPos();
+    title(tr("Monitor"), tr("What this card reports now."));
+    const auto below = ImGui::GetCursorPos();
+    ImGui::SetCursorPos({top.x + available - button, top.y});
+    ImGui::BeginDisabled(snapshot.busy || snapshot.opening);
+    if (ImGui::Button(tr("Refresh readings"))) state.refresh_requested = true;
+    ImGui::EndDisabled();
+    ImGui::SetCursorPos(below);
+    draw_monitor_tiles(snapshot, state.shunt);
+    const bool curve = has_vf_curve(state);
+    const bool wide = curve && available >= u(1100);
+    const float left = wide ? std::floor((available - gap) * 0.55f) : available;
+    if (curve) focused_panel("focused-curve", left, [&] {
+        focused_heading(tr("V/F curve"), tr("Open V/F curve"), glyph::chart);
+        open_curve_button(state);
+        focused_curve_preview(state, std::clamp(left * 0.19f, u(105), u(170)));
+    });
+    if (wide) ImGui::SameLine(0, gap);
+    focused_panel("focused-session", wide ? available - left - gap : available, [&] {
+        focused_heading(tr("Session details"), nullptr, glyph::info);
+        if (!snapshot.status.empty()) ImGui::TextWrapped("%s", snapshot.status.c_str());
+        live_identity(snapshot, wide);
+    });
+    draw_monitor_details(snapshot, false);
+    if (ImGui::CollapsingHeader(tr("History"))) monitor_history(snapshot, state.shunt);
 }
 
 void live_operations(const SessionSnapshot& snapshot, bool& open) {
@@ -3330,14 +3632,16 @@ void live_operations(const SessionSnapshot& snapshot, bool& open) {
     open = ImGui::TreeNodeEx(tr_label("Operation log###focused-log"),
         ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanLabelWidth | ImGuiTreeNodeFlags_NoAutoOpenOnLog);
     if (!open) {
-        const auto& latest = snapshot.log.back();
+        const auto& latest = headline(snapshot.log);
         ImGui::SameLine();
         const auto end = latest.message.find('\n');
         ImGui::TextColored(latest.ok ? secondary : amber, "%s", latest.message.substr(0, end).c_str());
         hint(latest.message.c_str());
         return;
     }
-    ImGui::BeginChild("operations", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 2), false);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(u(12), 0));
+    ImGui::BeginChild("operations", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 2), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
     for (auto it = snapshot.log.rbegin(); it != snapshot.log.rend(); ++it) {
         ImGui::PushStyleColor(ImGuiCol_Text, it->ok ? secondary : amber);
         ImGui::TextWrapped("%s", it->message.c_str());
@@ -3420,7 +3724,7 @@ void classic_header(ViewState& state) {
     // table, card identity on the left and a fixed recovery column sized to
     // the panic label plus 28 px on the right. The identity row stacks when
     // the left column cannot hold title, "card" and a 460 px selector.
-    constexpr char title_text[] = "Thermetery Druta " DRUTA_APP_VERSION;
+    constexpr char title_text[] = DRUTA_APP_NAME;
     ImGui::PushFont(classic_fonts.heading, 26.0f);
     const float title_width = ImGui::CalcTextSize(title_text).x;
     ImGui::PopFont();
@@ -3444,7 +3748,7 @@ void classic_header(ViewState& state) {
     ImGui::PushFont(classic_fonts.heading, 26.0f);
     // 1.9.1 renders the title and "card" on the selector's frame baseline.
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(ImVec4(74.0f/255, 163.0f/255, 1, 1), "%s", title_text);
+    ImGui::TextColored(classic_accent_text, "%s", title_text);
     ImGui::PopFont(); if (inline_identity) ImGui::SameLine();
     ImGui::PushFont(classic_fonts.heading, 21.0f);
     if (!inline_identity) ImGui::AlignTextToFramePadding();
@@ -3484,16 +3788,21 @@ void classic_header(ViewState& state) {
         state.classic_read_error_logged = read_error;
         classic_log_line(state, "read error: " + read_error, false);
     }
-    const bool status_line = snapshot && (!read_error.empty() || !snapshot->data.connected || snapshot->opening || snapshot->busy);
+    // A running operation may use the line below, but not add one to it: the page would jump with every Apply.
     const bool pairing_line = id && id->pairing_error[0];
+    const bool status_line = snapshot && (!read_error.empty() || !snapshot->data.connected || snapshot->opening ||
+        (snapshot->busy && state.monitoring && !pairing_line));
     if (!read_error.empty()) { ImGui::AlignTextToFramePadding(); ImGui::TextColored(py_bad, "%s", classic_stale_text(*snapshot).c_str()); }
     else if (status_line) { ImGui::AlignTextToFramePadding(); ImGui::TextWrapped("%s", snapshot->status.c_str()); }
     if (pairing_line) { ImGui::AlignTextToFramePadding(); ImGui::TextColored(amber, "%s", id->pairing_error); }
     // 1.9.1 keeps its "stale" status line in the header even while it is empty.
-    if (!status_line && !pairing_line) { ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(""); }
+    // It holds the paused mark while Monitoring is off.
+    if (!state.preview && !state.monitoring) badge(tr("PAUSED SESSION"), yellow);
+    else if (!status_line && !pairing_line) { ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(""); }
     ImGui::PopTextWrapPos();
     ImGui::TableNextColumn();
     draw_device_restart_button(state);
+    draw_monitoring_checkbox(state);
     ImGui::EndTable();
 }
 
@@ -3511,7 +3820,7 @@ void float_classic_page(ViewState& state, int index) {
 void classic_tabs(ViewState& state) {
     const std::pair<Page, const char*> tabs[] = {
         {Page::daily,tr("  Control  ")}, {Page::advanced,tr("  Advanced  ")},
-        {Page::monitor,tr("  Monitor  ")}, {Page::timings,tr("  Timings  (needs nvtune)  ")}};
+        {Page::monitor,tr("  Monitor  ")}, {Page::timings,tr("  Timings  ")}};
     const auto selected_page = state.page;
     if (ImGui::BeginTabBar("legacy-tabs", ImGuiTabBarFlags_NoTooltip)) {
         for (int index = 0; index < 4; ++index) {
@@ -3601,8 +3910,6 @@ ClassicHoldInfo classic_hold_line(const SessionSnapshot& s) {
     }
     // Native: the session lost track of whether it still owns a hold.
     if (s.tuning_ownership_uncertain) return {tr("V/F hold ownership uncertain")};
-    // Hold stays greyed until the worker confirms a timing helper or CUDA worker exit.
-    if (s.timing_exit_pending) return {tr("Timing helper exit unconfirmed; a hold waits for it")};
     return {};
 }
 ClassicHoldInfo classic_hold_info(const SessionSnapshot& s) {
@@ -3698,10 +4005,20 @@ void classic_daily(ViewState& state) {
             front_pascal_clock_panel(state, open_clocks);
         }
         section_gap();
+        if (has_clock_ratios(s)) {
+            if (ImGui::CollapsingHeader(tr("Clock ratios"), ImGuiTreeNodeFlags_DefaultOpen))
+                draw_clock_ratios(s, state.controls_unlocked, true, state.advanced_view, state.commands);
+            section_gap();
+        }
         if (ImGui::CollapsingHeader(tr("Limits"))) {
             // Python's single Limits table: power, current limit, boost, fan.
+            bool percent = false;
             if (classic_knob_table("classic-limits")) {
-                live_control_row(state, ControlId::power, tr("Power limit (W)"), true);
+                percent = draw_power_target(s, state.controls_unlocked, true, state.advanced_view, state.commands, true);
+                if (!percent) live_control_row(state, ControlId::power, tr("Power limit (W)"), true);
+                // Python refresh_current_limits: this row's live current comes with the policy table.
+                state.core_current_shown = std::any_of(s.data.power_policies.begin(), s.data.power_policies.end(),
+                    [](const auto& p) { return p.core_current; });
                 draw_core_current_limit(s, state.controls_unlocked, true, state.advanced_view, state.commands, true);
                 live_control_row(state, ControlId::boost, tr("Core voltage boost (%)"), true);
                 live_control_row(state, ControlId::fan, tr("Fan duty (%)"), true);
@@ -3710,7 +4027,8 @@ void classic_daily(ViewState& state) {
             // Python power_request_status: DIM, or WARN on a mismatch, wrapped at
             // the knob column less 20 px. The native effective limit is read on
             // Classic polls; an unread or failed read prints "unavailable".
-            const auto status = power_request_status(s.data.controls[static_cast<size_t>(ControlId::power)].current,
+            const auto status = percent ? PowerRequestStatus{tr("This card's driver takes the power limit in percent only, so there is no limit in watts to show."), false} :
+                power_request_status(s.data.controls[static_cast<size_t>(ControlId::power)].current,
                 s.data.enforced_power_w, s.data.native_power_limit_w,
                 state.classic_power_feedback ? state.classic_power_feedback->text : std::string());
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + classic_px(classic_column_width - 20));
@@ -3733,6 +4051,10 @@ void classic_daily(ViewState& state) {
     ImGui::PopStyleVar();
     }
     ImGui::EndChild();
+    if (show_bios_limits(state)) {
+        if (ImGui::CollapsingHeader(tr("BIOS limits"))) state.draw_bios_limits(false);
+        ImGui::Dummy(ImVec2(0, classic_px(8)));
+    }
     // Python ui_sections.section: the I2C and V/F sections are level-0 sections
     // too, each followed by its 8 px spacer, open or not.
     if (ImGui::CollapsingHeader(tr("I2C regulator"))) draw_i2c_panel(state);
@@ -3781,8 +4103,7 @@ void classic_advanced(ViewState& state) {
     // The same Classic log the Control page shows (1.9.1 log() sets vf_status
     // and adv_status together): untagged lines DIM, timing captures filtered.
     const auto log = classic_log_entries(state, false);
-    if (log.empty()) ImGui::TextUnformatted("");
-    else ImGui::TextColored(!log.back().ok ? py_dim : *log.back().ok ? py_good : py_bad, "%s", classic_log_text(log.back()).c_str());
+    classic_status_line(log.empty() ? ClassicLogEntry{} : log.back(), classic_px(900));
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, classic_px(4)));
     classic_advanced_sections(state);
@@ -3837,25 +4158,18 @@ void classic_page_content(ViewState& state, Page page) {
     else if (page == Page::advanced) classic_advanced(state);
     else if (page == Page::monitor) classic_monitor(*state.live, state.shunt);
     else if (page == Page::timings) {
-        TimingSupportWatermark watermark;
-        const auto& s = *state.live;
-        // Released 1.9.1 tim_busy reads the live memory clock and p-state.
-        TimingLiveClock clock;
-        const auto fresh = [&](std::uint64_t bit) { return s.data.telemetry_valid && (s.data.telemetry.present & bit) && !(s.telemetry_stale_mask & bit); };
-        if (fresh(DC_T_MEM)) clock.memory_mhz = s.data.telemetry.mem;
-        if (fresh(DC_T_PSTATE)) clock.pstate = s.data.telemetry.pstate;
-        clock.top_memory_mhz = s.data.timing_top_memory_mhz; clock.divisor = s.data.memory_divisor;
-        firmware_timing_panel(state);
-        auto output = draw_timings(state.timings_view, s.data.timings.get(), s.generation,
-            s.busy, state.controls_unlocked, s.data.connected, true, &clock);
-        state.timing_capture_cancel_requested |= output.cancel_capture;
-        state.timing_helper_requested |= output.choose_helper;
-        state.timing_forget_requested |= output.forget_helper;
-        state.test_signing_requested |= output.test_signing_setup;
-        state.timing_save_profile_requested |= output.save_profile;
-        state.timing_load_profile_requested |= output.load_profile;
-        for (auto& line : output.classic_log) classic_log_line(state, std::move(line.first), line.second);
-        state.commands.insert(state.commands.end(), output.commands.begin(), output.commands.end());
+        live_timings(state);
+        // Focused has these on its BIOS page.
+        if (state.live->data.clock_architecture == DC_ARCH_PASCAL) {
+            ImGui::Spacing();
+            if (std::exchange(state.open_bios_timings_requested, false)) ImGui::SetNextItemOpen(true);
+            if (ImGui::CollapsingHeader(tr_label("BIOS memory timing"))) firmware_timing_panel(state);
+        } else if (state.live->data.clock_architecture == DC_ARCH_TESLA) {
+            queue_front_pascal_clock_read(state);
+            if (!has_firmware_group(front_clock_table(*state.live), FirmwareGroup::timings)) return;
+            ImGui::Spacing();
+            if (ImGui::CollapsingHeader(tr_label("BIOS memory timing"))) pascal_clock_panel(state, false, FirmwareGroup::timings);
+        }
     }
 }
 void classic_floating_pages(ViewState& state) {
@@ -3894,7 +4208,7 @@ void mark_catalog_profile_apply(ViewState& state, const ProfileJson& document) {
 }
 
 bool front_clock_capture_ready(const ViewState& state) {
-    if (!state.live || state.page != Page::daily) return true;
+    if (!state.live || (state.page != Page::daily && state.page != Page::bios)) return true;
     const auto& s = *state.live;
     if (!front_clock_candidate(s) || !s.data.connected || s.data.pascal_clock_fresh) return true;
     const auto attempts = state.pascal_clock_view.generation == s.generation ? state.pascal_clock_view.automatic_reads : 0;
@@ -3905,7 +4219,7 @@ bool ViewState::has_draft() const {
     if (!preview) {
         for (const auto& draft : drafts) if (draft.dirty) return true;
         for (const auto& entry : advanced_view.drafts) if (entry.second.dirty) return true;
-        return !pascal_clock_view.drafts.empty();
+        return !pascal_clock_view.drafts.empty() || !firmware_timings.changes.empty();
     }
     return core_offset_mhz != 0.0f || memory_offset_mhz != 0.0f
         || power_limit_w != 310.0f || fan_percent != 30.0f;
@@ -3918,6 +4232,8 @@ void ViewState::revert_draft() {
         }
         for (auto& entry : advanced_view.drafts) entry.second.dirty = entry.second.editing = false;
         pascal_clock_view.discard();
+        firmware_timings.changes.clear();
+        firmware_timings.reviewing = false;
         return;
     }
     core_offset_mhz = memory_offset_mhz = 0.0f;
@@ -3948,7 +4264,10 @@ void queue_frequency_lock_intents(ViewState& state, const std::vector<FrequencyL
         case FrequencyLockAction::refresh: command.operation=Command::Operation::frequency_lock_refresh; break;
         case FrequencyLockAction::apply: command.operation=Command::Operation::frequency_lock_apply; break;
         case FrequencyLockAction::lock_max: command.operation=Command::Operation::frequency_lock_max; break;
+        case FrequencyLockAction::legacy_p0: command.operation=Command::Operation::frequency_legacy_p0; break;
         case FrequencyLockAction::legacy_p0_max_fan: command.operation=Command::Operation::frequency_legacy_p0_max_fan; break;
+        case FrequencyLockAction::adaptive_on: case FrequencyLockAction::adaptive_off:
+            command.operation=Command::Operation::frequency_adaptive_clocking; command.enabled=intent.action==FrequencyLockAction::adaptive_on; break;
         case FrequencyLockAction::release: command.operation=Command::Operation::frequency_lock_release; break;
         }
         command.frequency_min_mhz=intent.minimum_mhz; command.frequency_max_mhz=intent.maximum_mhz;
@@ -3956,15 +4275,21 @@ void queue_frequency_lock_intents(ViewState& state, const std::vector<FrequencyL
     }
 }
 
+float focused_font_size(float width, float height, float display_scale) {
+    const float scale = display_scale > 0 ? display_scale : 1.0f;
+    const float of_1080p = std::min(width / 1920.0f, height / 1009.0f) / scale;
+    return std::clamp(std::round(16.0f + 8.0f * (of_1080p - 1.0f)), 16.0f, 20.0f);
+}
+
 void apply_theme(float scale) {
     ImGuiStyle& style = ImGui::GetStyle();
     style = ImGuiStyle{};
     ImGui::StyleColorsDark(&style);
-    style.WindowPadding = ImVec2(14, 10);
-    style.FramePadding = ImVec2(10, 7);
-    style.ItemSpacing = ImVec2(10, 9);
-    style.ItemInnerSpacing = ImVec2(8, 6);
-    style.CellPadding = ImVec2(8, 7);
+    style.WindowPadding = ImVec2(12, 8);
+    style.FramePadding = ImVec2(8, 4);
+    style.ItemSpacing = ImVec2(8, 5);
+    style.ItemInnerSpacing = ImVec2(6, 4);
+    style.CellPadding = ImVec2(6, 3);
     style.WindowRounding = 0;
     style.ChildRounding = 8;
     style.FrameRounding = 5;
@@ -3976,7 +4301,7 @@ void apply_theme(float scale) {
     style.Colors[ImGuiCol_WindowBg] = ImVec4(0.045f, 0.061f, 0.086f, 1);
     style.Colors[ImGuiCol_ChildBg] = ImVec4(0.045f, 0.061f, 0.086f, 1);
     style.Colors[ImGuiCol_Text] = ImVec4(0.90f, 0.93f, 0.97f, 1);
-    style.Colors[ImGuiCol_TextDisabled] = muted;
+    style.Colors[ImGuiCol_TextDisabled] = default_tones.muted;
     style.Colors[ImGuiCol_Border] = ImVec4(0.16f, 0.21f, 0.28f, 1);
     style.Colors[ImGuiCol_Separator] = ImVec4(0.16f, 0.21f, 0.28f, 1);
     style.Colors[ImGuiCol_FrameBg] = ImVec4(0.11f, 0.15f, 0.20f, 1);
@@ -3988,9 +4313,9 @@ void apply_theme(float scale) {
     style.Colors[ImGuiCol_Header] = ImVec4(0.11f, 0.17f, 0.24f, 1);
     style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.16f, 0.26f, 0.36f, 1);
     style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.34f, 0.47f, 1);
-    style.Colors[ImGuiCol_CheckMark] = accent;
-    style.Colors[ImGuiCol_SliderGrab] = accent;
-    style.Colors[ImGuiCol_SliderGrabActive] = teal;
+    style.Colors[ImGuiCol_CheckMark] = default_tones.accent;
+    style.Colors[ImGuiCol_SliderGrab] = default_tones.accent;
+    style.Colors[ImGuiCol_SliderGrabActive] = default_tones.teal;
     style.ScaleAllSizes(scale);
     ImPlot::StyleColorsDark();
     ImPlotStyle& plot = ImPlot::GetStyle();
@@ -4000,10 +4325,39 @@ void apply_theme(float scale) {
     plot.Colors[ImPlotCol_FrameBg] = ImVec4(0.055f, 0.078f, 0.11f, 1);
 }
 
+namespace {
+// Neon's rounding, frame borders and plot colours for the frame. Nothing here changes the size of an item.
+class NeonShape {
+public:
+    NeonShape() : pushed_(tones.neon) {
+        if (!pushed_) return;
+        const std::pair<ImGuiStyleVar, float> sizes[]{{ImGuiStyleVar_FrameRounding, 8.0f}, {ImGuiStyleVar_ChildRounding, 12.0f},
+            {ImGuiStyleVar_PopupRounding, 10.0f}, {ImGuiStyleVar_WindowRounding, 10.0f}, {ImGuiStyleVar_GrabRounding, 3.0f}, {ImGuiStyleVar_GrabMinSize, 6.0f},
+            {ImGuiStyleVar_ScrollbarRounding, 8.0f}};
+        for (const auto& [id, size] : sizes) ImGui::PushStyleVar(id, dpi_px(size));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+        ImPlot::PushStyleColor(ImPlotCol_PlotBg, neon_plot);
+        ImPlot::PushStyleColor(ImPlotCol_FrameBg, neon_plot_frame);
+    }
+    ~NeonShape() {
+        if (!pushed_) return;
+        ImPlot::PopStyleColor(2);
+        ImGui::PopStyleVar(8);
+    }
+    NeonShape(const NeonShape&) = delete;
+    NeonShape& operator=(const NeonShape&) = delete;
+
+private:
+    bool pushed_;
+};
+}
+
 void draw(ViewState& state) {
     set_ui_language(state.appearance.language);
+    tones = state.appearance.neon ? neon_tones : default_tones;
+    classic_accent_text = tones.classic_accent;
     state.curve_inline_active = false;
-    state.power_policies_open = false;
+    state.power_policies_open = state.core_current_shown = false;
     state.automatic_clock_read.reset();
     if (state.page == Page::curve) {
         state.page = Page::daily;
@@ -4019,6 +4373,7 @@ void draw(ViewState& state) {
     classic_fonts.classic = classic;
     if (!classic || !state.live) state.classic_reset_deadline = 0;
     if (classic && (state.page == Page::rails || state.page == Page::i2c)) state.page = Page::daily;
+    if (classic && state.page == Page::bios) state.page = Page::advanced;
     unsigned classic_colors = 0;
     if (classic) {
         classic_colors = push_classic_palette();
@@ -4040,21 +4395,9 @@ void draw(ViewState& state) {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
     }
     const auto skin_colors = push_custom_skin(state.appearance.skin);
-    unsigned risk_colors = 0;
-    if (!state.preview && state.live) {
-        const auto risk = session_risk(state.live->data);
-        if (risk.score || (state.controls_unlocked && risk.band == RiskBand::green)) {
-            auto tint = [](RiskColor c) { return ImVec4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1); };
-            ImGui::PushStyleColor(ImGuiCol_WindowBg, tint(risk.tint.background));
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, tint(risk.tint.background));
-            ImGui::PushStyleColor(ImGuiCol_Border, tint(risk.tint.border));
-            ImGui::PushStyleColor(ImGuiCol_TitleBgActive, tint(risk.tint.border));
-            risk_colors = 4;
-        }
-    }
+    const NeonShape shape;
     const auto display = ImGui::GetIO().DisplaySize;
-    const bool large = !classic && display.x >= u(1680) && display.y >= u(980);
-    if (large) ImGui::PushFont(nullptr, 20.0f);
+    if (!classic) ImGui::PushFont(nullptr, focused_font_size(display.x, display.y, ImGui::GetStyle().FontScaleDpi));
     const bool compact = short_view();
     if (compact && !classic) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(u(8), u(4)));
@@ -4066,9 +4409,14 @@ void draw(ViewState& state) {
     const auto flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize
         | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
         | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_MenuBar;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0); // the page fills the window
     ImGui::Begin("Druta workspace", nullptr, flags);
+    ImGui::PopStyleVar();
     state.limited_deflatten_ready = classic && !state.preview && state.live && curve_plan_possible(state);
-    if (classic) classic_header(state); else top_bar(state);
+    // Panic and the switches of the header: at the end of the profile line where the readings have the first line.
+    std::function<void()> recovery;
+    if (classic) classic_header(state);
+    else if (top_bar(state)) recovery = [&state] { recovery_controls(state); };
     auto& appearance = state.appearance;
     if (!appearance.error.empty()) {
         ImGui::TextWrapped("%s", tr(appearance.error.c_str()));
@@ -4128,13 +4476,13 @@ void draw(ViewState& state) {
                 banner += parts;
                 ImGui::AlignTextToFramePadding();
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + classic_px(720));
-                ImGui::TextColored(rgb(risk.tint.text.r, risk.tint.text.g, risk.tint.text.b), "%s", banner.c_str());
+                ImGui::TextColored(rgb(risk.color.r, risk.color.g, risk.color.b), "%s", banner.c_str());
                 ImGui::PopTextWrapPos();
                 hint(tr("XOC +1; Rail limits +2; I2C +3. Green 0, yellow 1, amber 2, red 3, crimson 4+. "
                     "The score describes enabled control modes, not measured hardware safety. Locking edits does not release an active controller request."));
             }
         }
-        if (classic) draw_classic_profile_bar(state);
+        draw_classic_profile_bar(state, recovery ? recovery_controls_width() : 0, recovery);
         draw_mode_bar(*state.live, state.controls_unlocked, state.app_actions.administrator, state.commands,
             classic, [&] { draw_i2c_gate(state); }, &state.advanced_view);
         {
@@ -4149,9 +4497,9 @@ void draw(ViewState& state) {
             else {
                 const auto& style = ImGui::GetStyle();
                 const float actions = ImGui::CalcTextSize(tr("Reset controls")).x + ImGui::CalcTextSize(max_label).x
-                    + 4 * style.FramePadding.x + style.ItemSpacing.x;
+                    + ImGui::CalcTextSize(tr("Release hold (Ctrl+H)")).x + 6 * style.FramePadding.x + 2 * style.ItemSpacing.x;
                 const float x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - actions;
-                if (!s.data.tuning.maintenance_needed() && ImGui::GetItemRectMax().x + style.ItemSpacing.x <= ImGui::GetWindowPos().x + x)
+                if (ImGui::GetItemRectMax().x + style.ItemSpacing.x <= ImGui::GetWindowPos().x + x)
                     ImGui::SameLine(x);
             }
             const bool reset_ready = s.data.connected && !s.busy && !s.opening && state.controls_unlocked && s.data.reset_controls_available;
@@ -4183,7 +4531,7 @@ void draw(ViewState& state) {
                 ImGui::EndPopup();
             }
             if (classic) hint(tr("First press arms; press again to reset offsets, voltage boost, power, fan and V/F curve, and release owned holds/I2C requests. "
-                "Registry overrides are unchanged. Unticking Unlock controls, changing card, or Cancel reset in this button's right-click menu cancels the arm."));
+                "BIOS and driver setting changes need a GPU restart, so Druta asks about them afterwards. Unticking Unlock controls, changing card, or Cancel reset in this button's right-click menu cancels the arm."));
             if (classic) spacer(12); else ImGui::SameLine();
             // 1.9.1: an adapter with legacy-P0 support gets Lock P0 and max fan
             // and Release P0 in Max it's place (the Frequency locks window keeps
@@ -4191,9 +4539,11 @@ void draw(ViewState& state) {
             if (classic && legacy_p0_gate_shown(s.data.frequency))
                 queue_frequency_lock_intents(state, draw_legacy_p0_gate(s.data.frequency, frequency_lock_context(state)));
             else {
-            ImGui::PushStyleColor(ImGuiCol_Button, {168.0f/255, 88.0f/255, 16.0f/255, 1});
+            const bool outlined = tones.neon;
+            if (outlined) push_outlined_button({1, 0.66f, 0.30f, 1});
+            else ImGui::PushStyleColor(ImGuiCol_Button, {168.0f/255, 88.0f/255, 16.0f/255, 1});
             // 1.9.1 ocmax_th: orange hover / active and dark label text.
-            if (classic) {
+            if (classic && !outlined) {
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, {206.0f/255, 112.0f/255, 24.0f/255, 1});
                 ImGui::PushStyleColor(ImGuiCol_ButtonActive, {238.0f/255, 138.0f/255, 34.0f/255, 1});
                 ImGui::PushStyleColor(ImGuiCol_Text, {24.0f/255, 16.0f/255, 6.0f/255, 1});
@@ -4206,7 +4556,7 @@ void draw(ViewState& state) {
                 c.hold_headroom=state.hold_headroom; c.headroom_margin_mv=state.headroom_margin_mv; state.commands.push_back(c);
             }
             ImGui::EndDisabled();
-            ImGui::PopStyleColor(classic ? 4 : 1);
+            if (outlined) pop_outlined_button(); else ImGui::PopStyleColor(classic ? 4 : 1);
             // 1.9.1's Max it tooltip, with the undo and hold lines stated as
             // this build does them: Undo releases the hold first.
             const std::string plan_note = s.data.max_it.ready() ? max_it_text(s.data.max_it) + (s.data.max_it.fan_range_note.empty() ? "" : "\n") + s.data.max_it.fan_range_note + "\n\n" :
@@ -4248,13 +4598,18 @@ void draw(ViewState& state) {
                 "an overclock, and it can destabilise the driver.")).c_str());
             else hint((plan_note + tr("The selected ramp floor and cap set the V/F hold. Apply or revert curve drafts first.")).c_str());
             }
+            if (classic) queue_frequency_lock_intents(state, draw_adaptive_clocking_gate(s.data.frequency, frequency_lock_context(state)));
             // 1.9.1's gate row has no hold button or line: Classic releases from
             // Ctrl+H, the Clocks menu or Reset, and states the hold under the read-out.
-            if (!classic && s.data.tuning.maintenance_needed()) {
-                ImGui::SameLine(); ImGui::BeginDisabled(s.busy || hold_queued(state));
+            // Focused always has the button, so that the page does not move when a hold comes or goes: the one of
+            // Boost Lock+ does so with every write that it makes way for.
+            if (!classic) {
+                const auto [held, warn] = hold_text(s);
+                ImGui::SameLine(); ImGui::BeginDisabled(!s.data.tuning.maintenance_needed() || s.busy || hold_queued(state));
                 if (ImGui::Button(tr("Release hold (Ctrl+H)"))) queue_hold_release(state);
                 ImGui::EndDisabled();
-                hold_status(s);
+                hint(held.c_str());
+                if (warn) hold_status(s);
             }
             if (classic) {
                 // 1.9.1 vlim_badge with the driver message in its tooltip, then
@@ -4305,7 +4660,7 @@ void draw(ViewState& state) {
             ImGui::TextColored(py_warn, tr("READ-ONLY - every write control below is disabled%s"),
                 state.live->data.curve.empty() ? "" : tr(" (curve edits are still staged, not written)"));
         if (!classic) ImGui::Separator();
-    } else if (classic) draw_classic_profile_bar(state);
+    } else draw_classic_profile_bar(state);
     if (classic) classic_tabs(state);
     const bool narrow = classic || ImGui::GetContentRegionAvail().x < u(900);
     if (!classic && !state.preview && state.live) route_focused_page(state);
@@ -4319,19 +4674,41 @@ void draw(ViewState& state) {
         : (state.hotkey_available ? tr("Session-only tuning.")
             : tr("Session-only tuning. Restore shortcut unavailable; use the taskbar."));
     // 1.9.1 has no footer; Classic keeps the hotkey state in Help > Keyboard
-    // shortcuts and the Pause tooltip, and session-only tuning in About.
+    // shortcuts, and session-only tuning in About.
     const float footer_height = classic ? 0.0f : ImGui::CalcTextSize(footer, nullptr, false,
         ImGui::GetContentRegionAvail().x).y + ImGui::GetStyle().ItemSpacing.y * 2 + u(3);
     const float log_height = !classic && !state.preview && state.live
         ? ImGui::GetTextLineHeightWithSpacing() * (state.live->log.empty() || !state.focused_log_open ? 1 : 3) + u(8) : 0;
     const float body_height = std::max(u(50), ImGui::GetContentRegionAvail().y - footer_height - log_height);
     if (!narrow) {
-        ImGui::BeginChild("navigation", ImVec2(u(162), body_height), false);
+        ImGui::BeginChild("navigation", ImVec2(u(icons_shown() ? 160.0f : 140.0f), body_height), false);
         navigation(state, false);
         ImGui::EndChild();
-        ImGui::SameLine(0, u(18));
+        if (tones.neon) {
+            const auto low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+            ImGui::GetWindowDrawList()->AddRectFilled({high.x + u(6), low.y}, {high.x + u(6) + 1, high.y}, ImGui::GetColorU32(ImGuiCol_Border));
+        }
+        ImGui::SameLine(0, u(8)); // the page brings its own padding
     }
-    ImGui::BeginChild("workspace", ImVec2(0, body_height), false);
+    // Rows of one control stop growing here; a wider window would only pull
+    // each name, slider and value apart.
+    if (!classic) {
+        const float widest = state.page == Page::rails || state.page == Page::advanced ? u(1180)
+            : state.page == Page::monitor ? u(2150) : state.page == Page::bios ? u(1720) : 0;
+        if (widest && ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ScrollbarSize > widest)
+            ImGui::SetNextWindowContentSize(ImVec2(widest, 0));
+    }
+    // Room between the page and its scroll bar, and the same on the other sides. Panels inside keep their own padding.
+    if (!classic) ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(u(12), u(short_view() ? 4.0f : 8.0f)));
+    ImGui::BeginChild("workspace", ImVec2(0, body_height), classic ? ImGuiChildFlags_None : ImGuiChildFlags_AlwaysUseWindowPadding);
+    if (!classic) {
+        ImGui::PopStyleVar();
+        // Rows close to each other, so that more of a page is in view.
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(u(8), u(3)));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(u(8), u(2.5f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(u(6), u(2)));
+        ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextPadding, ImVec2(u(15), u(1)));
+    }
     const bool verbose = state.presentation == Presentation::classic;
     if (classic) {
         const int index = classic_page_index(state.page);
@@ -4342,23 +4719,20 @@ void draw(ViewState& state) {
         else if (state.page == Page::daily) focused_daily(state);
         else if (state.page == Page::advanced) live_advanced(state);
         else if (state.page == Page::rails) focused_voltage(state);
+        else if (state.page == Page::bios) focused_bios(state);
         else if (state.page == Page::timings) {
-            TimingSupportWatermark watermark;
-            const auto& s=*state.live;
-            firmware_timing_panel(state);
-            auto output=draw_timings(state.timings_view,s.data.timings.get(),s.generation,s.busy,state.controls_unlocked,s.data.connected);
-            state.timing_capture_cancel_requested|=output.cancel_capture;
-            state.timing_helper_requested|=output.choose_helper;
-            state.timing_forget_requested|=output.forget_helper;
-            state.test_signing_requested|=output.test_signing_setup;
-            state.timing_save_profile_requested|=output.save_profile;
-            state.timing_load_profile_requested|=output.load_profile;
-            state.commands.insert(state.commands.end(),output.commands.begin(),output.commands.end());
+            if (state.live->data.clock_architecture == DC_ARCH_TESLA) queue_front_pascal_clock_read(state);
+            title(tr("Timings"), tr("The timings of the card's memory. Changes last until the driver changes the memory clock or the PC restarts."));
+            if (state.live->data.clock_architecture == DC_ARCH_PASCAL || has_firmware_group(front_clock_table(*state.live), FirmwareGroup::timings))
+                bios_page_note(tr("BIOS memory timing"));
+            live_timings(state);
         }
-        else { live_monitor(*state.live, false,state.shunt); }
+        else focused_monitor(state);
     } else if (state.page == Page::daily) focused_daily(state);
     else if (state.page == Page::advanced) advanced(verbose);
+    else if (state.page == Page::bios) title("BIOS", tr("GPU controls are not connected yet."));
     else monitor(verbose);
+    if (!classic) ImGui::PopStyleVar(4);
     ImGui::EndChild();
     if (!classic && !state.preview && state.live) live_operations(*state.live, state.focused_log_open);
     if (!classic) {
@@ -4368,8 +4742,10 @@ void draw(ViewState& state) {
         ImGui::PopTextWrapPos();
     }
     ImGui::End();
-    if (large) ImGui::PopFont();
+    if (!classic) ImGui::PopFont();
     draw_app_actions_windows(state);
+    if (state.draw_reset_question && !state.preview) state.draw_reset_question();
+    request_i2c_auto_connect(state);
     if (state.live)
         queue_frequency_lock_intents(state, draw_frequency_lock(state.frequency_view,state.live->data.frequency,frequency_lock_context(state)));
     if (state.live) {
@@ -4392,7 +4768,6 @@ void draw(ViewState& state) {
     draw_shunt_window(state.shunt);
     if (classic && !state.preview && state.live) curve_keyboard(state, true);
     if (compact && !classic) ImGui::PopStyleVar(3);
-    if (risk_colors) ImGui::PopStyleColor(static_cast<int>(risk_colors));
     if (skin_colors) ImGui::PopStyleColor(static_cast<int>(skin_colors));
     if (classic) { ImGui::PopStyleVar(11); ImGui::PopFont(); ImGui::PopStyleColor(static_cast<int>(classic_colors)); }
 }

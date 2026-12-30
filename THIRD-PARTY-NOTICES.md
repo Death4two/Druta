@@ -23,10 +23,15 @@ The BIOS table rules in `native/ui/overrides/bios_fields*.cpp`,
 [NVIDIA VBIOS Vix Editor](https://github.com/Panchovix/nvidia-vbios-vix-editor/tree/b0921c9d83046ee140a082e692be5ba3cc9da465),
 Copyright (C) 2026 panchovix, licensed GPL-3.0-or-later.
 
+The memory timing registers, fields and descriptions in `native/ui/timing_registers.h` and
+`native/ui/timing_registers.cpp`, and the driver interface in `native/ui/timing_driver.cpp`, are
+adapted from [nvtune](https://github.com/sebastianmarrufo/nvtune/tree/df5df6cfd0b99a5bd0440c768014f452c66cea1d),
+Copyright (C) 2026 Sebastian Marrufo, licensed GPL-3.0-or-later, and were changed for Druta in
+December 2026.
+
 **Not included.** NVIDIA's NVAPI, NVML and CUDA libraries are loaded from the installed
-driver. [nvtune](https://github.com/sebastianmarrufo/nvtune) by Sebastian Marrufo is a
-separate program under GPL-3.0-or-later. Druta starts it as a process and does not ship it;
-see [Memory timings](docs/guide/timings.md).
+driver. nvtune's kernel driver `nvtunedrv.sys` is a separate file that the user supplies; Druta
+does not ship it. See [Memory timings](docs/guide/timings.md).
 
 ## Licence texts
 

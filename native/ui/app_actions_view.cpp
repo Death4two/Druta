@@ -6,6 +6,7 @@
 #include "profile_startup.h"
 #include "ui_view.h"
 #include "translations.h"
+#include "theme.h"
 #include "session.h"
 #include "classic_section.h"
 #include "imgui.h"
@@ -60,10 +61,21 @@ void capture_report(ViewState& state) {
     if(state.live)state.app_actions.report=selected_device_report(*state.live);
 }
 }
+constexpr char monitoring_hint[]="On by default. Off stops the regular reading of clocks, voltages, temperatures and power in the whole app, for example during a benchmark. The window stays open and settings can still be changed.";
+void draw_monitoring_checkbox(ViewState& state){
+    gate_switch(tr("Monitoring"),&state.monitoring);
+    if(ImGui::IsItemHovered()){ImGui::BeginTooltip();ImGui::PushTextWrapPos(420);
+        ImGui::TextUnformatted(tr(monitoring_hint));ImGui::PopTextWrapPos();ImGui::EndTooltip();}
+}
 void draw_device_restart_button(ViewState& state){
     std::string why;const auto target=state.live?restart_device_target(*state.live,why,state.app_actions.administrator):std::optional<AppTarget>{};
     ImGui::BeginDisabled(!target||bool(state.select_slot)||state.app_actions.recovery_preparing);
-    if(state.presentation==Presentation::classic){
+    if(tones.neon){
+        const bool classic=state.presentation==Presentation::classic;
+        push_outlined_button({1,0.42f,0.45f,1});
+        if(ImGui::Button(tr(classic?classic_panic_label:"Panic / restart GPU"),classic?ImVec2(-1,classic_px(52)):ImVec2(0,0)))state.app_actions.restart_device=target;
+        pop_outlined_button();
+    }else if(state.presentation==Presentation::classic){
         // Released 1.9.1 panic_pnp_reset: fills the header's recovery column, 52 px tall, own theme.
         const auto rgb=[](int r,int g,int b){return ImVec4(r/255.0f,g/255.0f,b/255.0f,1);};
         ImGui::PushStyleColor(ImGuiCol_Button,rgb(150,28,32));
@@ -91,16 +103,14 @@ void classic_menu_hint(const char* text){
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){ImGui::BeginTooltip();ImGui::PushTextWrapPos(classic_px(420));
         ImGui::TextUnformatted(text);ImGui::PopTextWrapPos();ImGui::EndTooltip();}
 }
-// The native refresh and pause controls share the File menu with Exit.
+// The native refresh and monitoring controls share the File menu with Exit.
 void classic_file_menu(ViewState& state){
     auto& actions=state.app_actions;
     if(!ImGui::BeginMenu(tr("File")))return;
     ImGui::MenuItem(tr("Always refresh"),nullptr,&state.always_refresh);
-    classic_menu_hint(tr("Off by default. Keep rendering and telemetry running when minimized. Explicit Pause overrides this option."));
-    if(ImGui::MenuItem(tr("Pause")))state.pause_requested=true;
-    classic_menu_hint(state.hotkey_available
-        ? tr("Pause rendering and telemetry. Restore from the taskbar or Ctrl+Shift+F11.")
-        : tr("Pause rendering and telemetry. Restore from the taskbar; the shortcut is unavailable."));
+    classic_menu_hint(tr("Off by default. Keep rendering and telemetry running when minimized. Has no effect while Monitoring is off."));
+    ImGui::MenuItem(tr("Monitoring"),nullptr,&state.monitoring);
+    classic_menu_hint(tr(monitoring_hint));
     ImGui::Separator();
     if(!state.preview&&!actions.administrator && ImGui::MenuItem(tr("Restart as administrator")))actions.elevation_requested=true;
     if(!state.preview&&!actions.administrator)
@@ -182,12 +192,8 @@ void classic_device_menu(ViewState& state){
     if(ImGui::MenuItem(tr("Restart GPU device (PnP)...")))actions.restart_device=restart;
     ImGui::EndDisabled();
     ImGui::Separator();
-    ImGui::BeginDisabled(!snapshot||snapshot->busy||snapshot->opening);
-    if(ImGui::MenuItem(tr("Locate nvtune...")))state.timing_helper_requested=true;
-    if(ImGui::MenuItem(tr("Forget nvtune location")))state.timing_forget_requested=true;
-    ImGui::EndDisabled();
     if(ImGui::MenuItem(tr("Enable test signing...")))state.test_signing_requested=true;
-    if(ImGui::MenuItem(tr("Memory timings / helper setup"))){
+    if(ImGui::MenuItem(tr("Memory timings"))){
         state.page=Page::timings;
         if(state.classic_floating[3])state.classic_float_focus[3]=true;
     }
@@ -260,7 +266,7 @@ void classic_clocks_body(ViewState& state){
         const auto& live=*state.live;
         if(live.data.tuning.maintenance_needed()){
             const bool queued=std::any_of(state.commands.begin(),state.commands.end(),[](const Command& c){
-                return c.operation==Command::Operation::hold_curve_point||c.operation==Command::Operation::release_hold;});
+                return c.operation==Command::Operation::hold_curve_point||c.operation==Command::Operation::hold_max_point||c.operation==Command::Operation::release_hold;});
             ImGui::BeginDisabled(live.busy||queued);
             if(ImGui::Button(tr("Release hold (Ctrl+H)"),ImVec2(classic_px(230),0))){
                 Command c;c.operation=Command::Operation::release_hold;state.commands.push_back(std::move(c));
@@ -298,139 +304,31 @@ bool same_capture_gpu(const ProfileLibraryEntry& entry, const SessionSnapshot& l
         same_card(entry.description, live.data.identity.uuid, live.selected_slot);
 }
 
-void suggest_save_defaults(ViewState& state) {
+// A used slot keeps the name of its profile. Only that profile is replaced: another one with the same name keeps its file.
+void save_to_slot(ViewState& state, std::size_t slot) {
     auto& draft = state.toolbar_save_draft;
-    const auto& selected = state.classic_profile_bar.selected;
-    const auto* entry = draft.slot ? named_profile(state, *draft.expected_slot_id)
-                                   : selected ? named_profile(state, selected->id) : nullptr;
-    std::string name;
-    if (!draft.scope_chosen) draft.scope = ProfileScope::daily;
-    if (entry && same_capture_gpu(*entry, *state.live)) {
-        const auto scope = capture_scope(*entry);
-        if (scope == ProfileScope::daily || scope == ProfileScope::curve || scope == ProfileScope::full_tune) {
-            if (!draft.scope_chosen) draft.scope = scope;
-            if (draft.scope == scope) name = entry->name;
-        }
-    }
-    if (draft.slot && name.empty() && !draft.name_edited) {
-        const auto base = "Profile " + std::to_string(*draft.slot + 1);
-        name = base;
+    ViewState::ToolbarSaveRequest request;
+    request.generation = draft.generation;
+    request.slot = slot;
+    request.expected_slot_id = state.quick_profiles.ids[slot];
+    const auto* held = named_profile(state, request.expected_slot_id);
+    if (held && (held->source != "Native" || !same_capture_gpu(*held, *state.live))) held = nullptr;
+    std::string name = held ? held->name : "Profile " + std::to_string(slot + 1);
+    if (held && capture_scope(*held) == request.scope) {
+        request.replace_id = held->id;
+        request.replace_document = held->document;
+    } else {
+        // A file name keeps 100 characters; the number has to fit into them.
+        const auto base = profile_library_named_stem(name).substr(0, 88);
         for (unsigned suffix = 2; native_profile_with_stem(state, profile_library_named_stem(name)); ++suffix)
             name = base + "-" + std::to_string(suffix);
     }
-    if (!draft.name_edited) ImStrncpy(draft.name.data(), name.c_str(), draft.name.size());
-}
-
-void select_save_destination(ViewState& state, std::optional<std::size_t> slot) {
-    auto& draft = state.toolbar_save_draft;
-    draft.slot = slot;
-    draft.expected_slot_id = slot ? std::optional<std::string>(state.quick_profiles.ids[*slot]) : std::nullopt;
-    suggest_save_defaults(state);
-}
-
-void open_profile_save(ViewState& state, std::optional<std::size_t> slot) {
-    auto& draft = state.toolbar_save_draft;
+    request.name = std::move(name);
+    state.toolbar_save_request = std::move(request);
     draft = {};
-    draft.generation = state.live->generation;
-    draft.awaiting_library = state.profile_catalog_view.library_loading;
-    if (state.quick_profiles.save_scope) {
-        draft.scope = *state.quick_profiles.save_scope;
-        draft.scope_chosen = true;
-    }
-    select_save_destination(state, slot ? slot : state.quick_profiles.save_slot);
-    state.toolbar_save_status.clear();
-    ImGui::OpenPopup("##classic-profile-save-dialog");
-}
-
-void draw_profile_save_popup(ViewState& state, bool ready) {
-    if (!ImGui::IsPopupOpen("##classic-profile-save-dialog")) return;
-    const float width = std::min(classic_px(320), ImGui::GetMainViewport()->WorkSize.x);
-    ImGui::SetNextWindowSize({width, 0});
-    if (!ImGui::BeginPopup("##classic-profile-save-dialog")) return;
-    auto& draft = state.toolbar_save_draft;
-    if (!state.live || state.live->generation != draft.generation || state.select_slot) {
-        ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-        return;
-    }
-    if (draft.awaiting_library && !state.profile_catalog_view.library_loading) {
-        draft.awaiting_library = false;
-        suggest_save_defaults(state);
-    }
-    const auto slot_label = [&](std::size_t slot) {
-        const auto& id = state.quick_profiles.ids[slot];
-        const auto* entry = named_profile(state, id);
-        return tr("Slot ") + std::to_string(slot + 1) + "  " +
-            (entry ? entry->name : id.empty() ? tr("Unassigned") : tr("Profile unavailable"));
-    };
-    ImGui::TextUnformatted(tr("Profile name"));
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::IsWindowAppearing() && !draft.slot && !draft.name[0]) ImGui::SetKeyboardFocusHere();
-    if (ImGui::InputText("##save-profile-name", draft.name.data(), draft.name.size()))
-        draft.name_edited = true;
-    ImGui::TextUnformatted(tr("Capture"));
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##save-profile-scope", profile_scope_name(draft.scope))) {
-        for (auto scope : {ProfileScope::daily, ProfileScope::curve, ProfileScope::full_tune}) {
-            if (ImGui::Selectable(profile_scope_name(scope), draft.scope == scope)) {
-                draft.scope = scope;
-                draft.scope_chosen = true;
-                state.toolbar_save_preference_change.scope = scope;
-                suggest_save_defaults(state);
-            }
-        }
-        ImGui::EndCombo();
-    }
-    ImGui::TextUnformatted(tr("Save to"));
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    const auto destination = draft.slot ? slot_label(*draft.slot) : std::string(tr("Library"));
-    if (ImGui::BeginCombo("##save-profile-destination", destination.c_str())) {
-        const auto choose = [&](std::optional<std::size_t> slot) {
-            select_save_destination(state, slot);
-            state.toolbar_save_preference_change.destination_changed = true;
-            state.toolbar_save_preference_change.slot = slot;
-        };
-        if (ImGui::Selectable(tr("Library"), !draft.slot)) choose(std::nullopt);
-        for (std::size_t i = 0; i < state.quick_profiles.ids.size(); ++i) {
-            if (ImGui::Selectable(slot_label(i).c_str(), draft.slot == i)) choose(i);
-        }
-        ImGui::EndCombo();
-    }
-
-    const std::string name = draft.name.data();
-    std::string stem, problem;
-    const ProfileLibraryEntry* existing = nullptr;
-    const bool has_name = name.find_first_not_of(" \t\r\n") != std::string::npos;
-    if (has_name) {
-        try { stem = profile_library_named_stem(name); }
-        catch (const std::exception& e) { problem = e.what(); }
-        if (!stem.empty()) existing = native_profile_with_stem(state, stem);
-        if (existing && (existing->autosave || !same_capture_gpu(*existing, *state.live) || capture_scope(*existing) != draft.scope))
-            problem = tr("This name is in use by a different profile. Choose another name.");
-    }
-    if (state.profile_catalog_view.library_loading) problem = tr("Reading saved profiles...");
-    else if (draft.slot && draft.expected_slot_id != state.quick_profiles.ids[*draft.slot])
-        problem = tr("The slot assignment changed. Choose the destination again.");
-    if (!problem.empty()) ImGui::TextWrapped("%s", problem.c_str());
-    else if (has_name && name != stem) ImGui::TextDisabled("%s.json", stem.c_str());
-
-    ImGui::BeginDisabled(!ready || !has_name || !problem.empty());
-    if (ImGui::Button(existing ? tr("Update profile") : tr("Save profile"))) {
-        ViewState::ToolbarSaveRequest request{draft.generation, name, draft.slot, {}, draft.scope, {}, draft.expected_slot_id};
-        if (existing) {
-            request.replace_id = existing->id;
-            request.replace_document = existing->document;
-        }
-        state.toolbar_save_request = std::move(request);
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
 }
 }
-void draw_classic_profile_bar(ViewState& state) {
+void draw_classic_profile_bar(ViewState& state, float end_width, const std::function<void()>& draw_end) {
     auto& catalog = state.profile_catalog_view;
     auto& bar = state.classic_profile_bar;
     using ApplyState = ViewState::ClassicProfileBar::ApplyState;
@@ -441,6 +339,12 @@ void draw_classic_profile_bar(ViewState& state) {
         && bar.apply != ApplyState::running;
     const bool can_save = ready && !state.toolbar_save_pending && !state.toolbar_save_request &&
         !state.quick_profile_assignment;
+    // After Save the next click on 1-5 chooses where it goes.
+    auto& save_draft = state.toolbar_save_draft;
+    if (save_draft.picking && (!connected || save_draft.generation != live->generation || state.select_slot ||
+        (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))))
+        save_draft = {};
+    const bool picking = save_draft.picking;
     const auto refresh_library = [&] {
         if (catalog.library_loading) return;
         catalog.library_loading = true;
@@ -457,6 +361,14 @@ void draw_classic_profile_bar(ViewState& state) {
     };
     const auto selectable = [](const ProfileLibraryEntry* entry) {
         return entry && entry->document && entry->error.empty() && entry->description.valid;
+    };
+    // A slot counts as empty while its file is missing or holds another card's profile.
+    const auto slot_profile = [&](std::size_t slot) -> const ProfileLibraryEntry* {
+        const auto* entry = find_profile(slots[slot]);
+        return entry && live && same_capture_gpu(*entry, *live) ? entry : nullptr;
+    };
+    const auto other_card = [&](const ProfileLibraryEntry& entry) {
+        return selectable(&entry) && live && !same_card(entry.description, live->data.identity.uuid, live->selected_slot);
     };
     const auto metadata_only = [](const ProfileLibraryEntry& entry) {
         return entry.description.targets.size() == 1 && entry.description.targets.front() == "annotation:power";
@@ -481,6 +393,7 @@ void draw_classic_profile_bar(ViewState& state) {
         return !entry->description.error.empty() ? entry->description.error.c_str() : tr("Unreadable profile");
     };
 
+    const float line_start = ImGui::GetCursorPosX(), available_line = ImGui::GetContentRegionAvail().x;
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(classic_accent, tr("Profile"));
     ImGui::SameLine();
@@ -493,16 +406,21 @@ void draw_classic_profile_bar(ViewState& state) {
     const float save_width = ImGui::CalcTextSize(save).x + 2 * style.FramePadding.x;
     const float actions_width = ImGui::CalcTextSize(actions).x + 2 * style.FramePadding.x;
     const float expert_width = expert_button_width();
-    const float startup_width = ImGui::CalcTextSize(startup).x + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x;
+    const float startup_width = ImGui::CalcTextSize(startup).x + gate_switch_width() + style.ItemInnerSpacing.x;
     const float slot_width = std::max(classic_px(28), ImGui::CalcTextSize("5").x + 2 * style.FramePadding.x);
     const float quick_space = static_cast<float>(slots.size()) * (slot_width + spacing);
     const float actions_space = apply_width + save_width + actions_width + 3 * spacing;
     const float available = ImGui::GetContentRegionAvail().x;
     const float minimum_combo = classic_px(160);
+    // The controls at the end of the line leave room for the result of Apply, so that they never move.
+    float result_width = classic_px(84);
+    for (const char* text : {tr("Applying..."), tr("Applied"), tr("Apply failed")}) result_width = std::max(result_width, ImGui::CalcTextSize(text).x);
+    const float end_space = draw_end ? spacing + result_width + spacing + end_width : 0;
+    bool end_fits = false;
     float reserved = 0;
-    for (float group : {quick_space, actions_space, expert_width + spacing, startup_width + spacing}) {
-        if (available - reserved < minimum_combo + group) break;
-        reserved += group;
+    for (float group : {quick_space, actions_space, expert_width + spacing, startup_width + spacing, end_space}) {
+        if (available - reserved < minimum_combo + group) { end_fits = false; break; }
+        reserved += group; end_fits = true;
     }
     const auto same_line_if_fits = [&](float width) {
         const float line_end = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
@@ -518,11 +436,11 @@ void draw_classic_profile_bar(ViewState& state) {
         else {
             ImGui::TextColored(classic_accent, tr("Quick slots"));
             for (std::size_t i = 0; i < slots.size(); ++i) {
-                const auto* entry = find_profile(slots[i]);
+                const auto* entry = slot_profile(i);
                 const auto number = std::to_string(i + 1);
                 ImGui::PushID(number.c_str());
-                const auto label = number + "  " + (entry ? entry->name : slots[i].empty() ? tr("Unassigned") : tr("Profile unavailable"));
-                const char* assignment = slots[i].empty() ? tr("Assign") : tr("Change");
+                const auto label = number + "  " + (entry ? entry->name : tr("Empty"));
+                const char* assignment = !entry ? tr("Assign") : tr("Change");
                 const float assignment_width = ImGui::CalcTextSize(assignment).x + 2 * style.FramePadding.x;
                 const float row_width = std::max(1.0f, ImGui::GetContentRegionAvail().x - assignment_width - spacing);
                 ImGui::AlignTextToFramePadding();
@@ -530,15 +448,14 @@ void draw_classic_profile_bar(ViewState& state) {
                 if (ImGui::Selectable(label.c_str(), entry && bar.selected && bar.selected->id == entry->id, 0, {row_width, 0}))
                     select(*entry);
                 ImGui::EndDisabled();
-                classic_menu_hint(entry ? profile_hint(entry) : slots[i].empty()
-                    ? tr("Assign a saved profile to this quick slot") : tr("The saved profile is unavailable"));
+                classic_menu_hint(entry ? profile_hint(entry) : tr("Assign a saved profile to this quick slot"));
                 ImGui::SameLine();
                 ImGui::BeginDisabled(state.quick_profile_assignment.has_value());
                 if (ImGui::Button(assignment)) ImGui::OpenPopup("##assign-quick-slot");
                 if (ImGui::BeginPopup("##assign-quick-slot")) {
                     bool found = false;
                     for (const auto& choice : catalog.library) {
-                        if (choice.autosave || !selectable(&choice)) continue;
+                        if (choice.autosave || !selectable(&choice) || other_card(choice)) continue;
                         found = true;
                         const auto existing = std::find(slots.begin(), slots.end(), choice.id);
                         const bool swap = existing != slots.end() && existing != slots.begin() + i;
@@ -562,7 +479,7 @@ void draw_classic_profile_bar(ViewState& state) {
             ImGui::Separator();
             bool has_profiles = false;
             for (const auto& entry : catalog.library) {
-                if (entry.autosave) continue;
+                if (entry.autosave || other_card(entry)) continue;
                 has_profiles = true;
                 if (std::find(slots.begin(), slots.end(), entry.id) != slots.end()) continue;
                 ImGui::PushID(entry.id.c_str());
@@ -581,28 +498,38 @@ void draw_classic_profile_bar(ViewState& state) {
     const char* hold = live ? hold_write_blocker(live->data.tuning) : nullptr;
     for (std::size_t i = 0; i < slots.size(); ++i) {
         if (i || inline_quick) same_line_if_fits(slot_width);
-        const auto* entry = find_profile(slots[i]);
-        const bool usable = selectable(entry) && !catalog.library_loading;
-        const bool unlocked = usable && (state.controls_unlocked || metadata_only(*entry));
-        const bool held = hold && usable && !metadata_only(*entry) && !hold_compatible_targets(entry->description.targets);
-        const bool empty_slot = slots[i].empty();
+        const auto* entry = slot_profile(i);
+        const bool usable = entry && !catalog.library_loading;
+        const bool chosen = entry && bar.selected && bar.selected->id == entry->id;
         const auto label = std::to_string(i + 1) + "##classic-profile-quick";
-        ImGui::BeginDisabled(empty_slot ? (!can_save || catalog.library_loading) : (!ready || !unlocked || held));
-        if (ImGui::Button(label.c_str(), {slot_width, 0})) {
-            if (empty_slot) open_profile_save(state, i);
-            else { select(*entry); apply(); }
+        if (picking) {
+            const auto& accent = classic_accent;
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(accent.x, accent.y, accent.z, 0.45f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(accent.x, accent.y, accent.z, 0.75f));
+            ImGui::PushStyleColor(ImGuiCol_Border, accent);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, std::max(1.0f, classic_px(1.5f)));
+            ImGui::BeginDisabled(!can_save || catalog.library_loading);
+            if (ImGui::Button(label.c_str(), {slot_width, 0})) save_to_slot(state, i);
+            ImGui::EndDisabled();
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(3);
+            classic_menu_hint(entry ? (tr("Replace ") + entry->name).c_str() : tr("Save here"));
+            continue;
         }
+        // A click only selects; Apply loads the profile. Only an empty slot is grey.
+        if (entry) ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+        if (chosen) {
+            ImGui::PushStyleColor(ImGuiCol_Border, classic_accent);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, std::max(1.0f, classic_px(1.5f)));
+        }
+        ImGui::BeginDisabled(!usable || !ready);
+        if (ImGui::Button(label.c_str(), {slot_width, 0})) select(*entry);
         ImGui::EndDisabled();
-        if (empty_slot) {
-            classic_menu_hint(tr("Save current GPU settings to this slot"));
-        } else {
-            if (can_save && !catalog.library_loading && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)
-                && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) open_profile_save(state, i);
-            std::string detail = !usable ? profile_hint(entry) : !unlocked ? tr("Unlock controls to apply ") + entry->name
-                : held ? std::string(hold) : tr("Apply ") + entry->name;
-            detail += tr("\nRight-click to save current settings to this slot");
-            classic_menu_hint(detail.c_str());
-        }
+        if (chosen) { ImGui::PopStyleVar(); ImGui::PopStyleColor(); }
+        if (entry) ImGui::PopStyleVar();
+        const std::string detail = !entry ? tr("Empty. Use Save... to fill it") : !usable ? tr("Reading saved profiles...")
+            : entry->name + ". " + tr("Click Apply to load it.");
+        classic_menu_hint(detail.c_str());
     }
 
     same_line_if_fits(apply_width + save_width + spacing);
@@ -610,16 +537,18 @@ void draw_classic_profile_bar(ViewState& state) {
     const bool apply_held = hold && bar.selected && !bar.selected->metadata_only
         && !hold_compatible_targets(inspect_profile(bar.selected->document).targets);
     ImGui::BeginDisabled(!ready || !apply_allowed || apply_held || bar.apply == ApplyState::running);
-    if (ImGui::Button(tr_label("Apply##classic-profile-apply"))) apply();
+    if (primary_button(tr_label("Apply##classic-profile-apply"), {0, 0}, bar.selected.has_value())) apply();
     ImGui::EndDisabled();
     classic_menu_hint(!bar.selected ? tr("Select a saved profile") : !apply_allowed ? tr("Unlock controls to apply this profile")
         : apply_held ? hold : tr("Check and apply the selected profile to this GPU"));
     same_line_if_fits(save_width);
     ImGui::BeginDisabled(!can_save);
-    if (ImGui::Button(tr_label("Save...##classic-profile-save"))) open_profile_save(state, std::nullopt);
+    if (ImGui::Button(tr_label("Save...##classic-profile-save"))) {
+        save_draft = {live->generation, true};
+        state.toolbar_save_status.clear();
+    }
     ImGui::EndDisabled();
-    classic_menu_hint(tr("Save current GPU settings to the library or a quick slot"));
-    draw_profile_save_popup(state, can_save);
+    classic_menu_hint(tr("Save the current GPU settings to one of the slots 1-5"));
     same_line_if_fits(actions_width);
     if (ImGui::Button(actions)) ImGui::OpenPopup("##classic-profile-actions");
     if (ImGui::BeginPopup("##classic-profile-actions")) {
@@ -644,7 +573,7 @@ void draw_classic_profile_bar(ViewState& state) {
     bool startup_enabled = state.startup_profile_request.value_or(startup_selected);
     ImGui::BeginDisabled(!ready || bar.apply == ApplyState::running || !startup_reason.empty()
         || state.startup_profile_request.has_value());
-    if (ImGui::Checkbox(startup, &startup_enabled)) {
+    if (gate_switch(startup, &startup_enabled)) {
         state.startup_profile_request = startup_enabled;
         state.startup_profile_status.clear();
     }
@@ -653,13 +582,24 @@ void draw_classic_profile_bar(ViewState& state) {
         ? tr("Apply this saved profile automatically at sign-in on the selected GPU") : startup_reason.c_str());
 
     if (bar.apply != ApplyState::idle) {
-        same_line_if_fits(classic_px(84));
+        same_line_if_fits(result_width);
         ImGui::AlignTextToFramePadding();
         if (bar.apply == ApplyState::running) ImGui::TextDisabled(tr("Applying..."));
         else if (bar.apply == ApplyState::applied) ImGui::TextColored(classic_accent, tr("Applied"));
         else ImGui::TextColored(classic_warn, tr("Apply failed"));
         classic_menu_hint(bar.status.c_str());
     }
+    if (draw_end) {
+        if (end_fits) ImGui::SameLine(line_start + available_line - end_width);
+        draw_end();
+    }
+    if (picking && save_draft.picking) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(classic_accent, "%s", tr("Click 1-5 to choose where to save the profile."));
+        ImGui::SameLine();
+        if (ImGui::Button(tr_label("Cancel##classic-profile-pick"))) save_draft = {};
+    }
+    if (bar.apply == ApplyState::failed && !bar.status.empty()) ImGui::TextWrapped("%s", bar.status.c_str());
     if (!state.quick_profile_status.empty()) ImGui::TextWrapped("%s", state.quick_profile_status.c_str());
     if (!state.toolbar_save_status.empty()) ImGui::TextWrapped("%s", state.toolbar_save_status.c_str());
     if (!state.startup_profile_status.empty()) ImGui::TextWrapped("%s", state.startup_profile_status.c_str());
@@ -706,14 +646,10 @@ void draw_app_actions_menu(ViewState& state) {
         ImGui::EndDisabled();
         if(!target && !why.empty())ImGui::TextDisabled("%s",why.c_str());
         ImGui::Separator();
-        if(ImGui::MenuItem(tr("Memory timings / helper setup"))) {
+        if(ImGui::MenuItem(tr("Memory timings"))) {
             state.page=Page::timings;
             if(state.classic_floating[3])state.classic_float_focus[3]=true;
         }
-        ImGui::BeginDisabled(!state.live || state.live->busy || state.live->opening);
-        if(ImGui::MenuItem(tr("Locate nvtune...")))state.timing_helper_requested=true;
-        if(ImGui::MenuItem(tr("Forget nvtune location")))state.timing_forget_requested=true;
-        ImGui::EndDisabled();
         if(ImGui::MenuItem(tr("Test-signing setup...")))state.test_signing_requested=true;
         if(ImGui::MenuItem(tr("Shunt mod (corrected power)...")))state.shunt.open=true;
         const auto restart=state.live?restart_device_target(*state.live,why,state.app_actions.administrator):std::optional<AppTarget>{};
@@ -736,6 +672,7 @@ void draw_app_actions_menu(ViewState& state) {
                 Command command; command.operation = Command::Operation::verify_all_clock_offsets;
                 state.commands.push_back(std::move(command));
             }
+            if (live && live->paused) classic_menu_hint(tr("Turn Monitoring on first."));
             const bool has_known = live && std::any_of(live->data.advanced_controls.begin(),
                 live->data.advanced_controls.end(), [](const AdvancedControl& row) {
                     return row.clock_check == ClockCheck::known_pattern;
@@ -743,7 +680,7 @@ void draw_app_actions_menu(ViewState& state) {
             if (has_known && ImGui::BeginMenu(tr("Recheck a known offset at P0"), ready)) {
                 for (const auto& row : live->data.advanced_controls) {
                     if (row.clock_check != ClockCheck::known_pattern) continue;
-                    const auto label = row.label + " [" + std::to_string(row.id.domain) + "]";
+                    const auto label = row.label + " [" + std::to_string(row.id.domain) + "]"; // two controls can share a name
                     if (ImGui::MenuItem(label.c_str(), nullptr, false, row.can_verify && !row.binding.empty())) {
                         Command command; command.operation = Command::Operation::verify_clock_offset;
                         command.advanced = row.id;
@@ -782,6 +719,51 @@ void draw_app_actions_menu(ViewState& state) {
         window->DrawList->AddRectFilled({bar.Min.x,bar.Max.y-1},bar.Max,ImGui::GetColorU32(ImGuiCol_Border));
         window->DrawList->PopClipRect();
     }
+}
+static void draw_bios_clock_prompt(ViewState& state) {
+    auto& prompt = state.bios_clock_prompt;
+    if (!prompt || prompt->choice != ViewState::BiosClockPrompt::Choice::none) return;
+    const auto live = state.live;
+    if (!live || live->generation != prompt->generation) { prompt.reset(); return; }
+    // The question about raised limits comes first: two modals here would close each other every frame.
+    if (!state.preview && live->data.tuning.marker.state == HeadroomMarkerStatus::State::raised) return;
+    using Choice = ViewState::BiosClockPrompt::Choice;
+    const char* title = tr_label("BIOS clocks in this profile###druta_bios_clocks");
+    if (!ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
+    const float width = std::min(40 * ImGui::GetFontSize(), ImGui::GetMainViewport()->WorkSize.x);
+    ImGui::SetNextWindowSize({width, 0});
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+    if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize)) return;
+    if (!prompt->problem.empty()) {
+        ImGui::TextWrapped("%s", tr("This profile holds values for the BIOS that cannot be set now:"));
+        ImGui::TextWrapped("%s", prompt->problem.c_str());
+        ImGui::Spacing();
+    } else {
+        ImGui::TextWrapped("%s", prompt->restore ? tr("This profile was saved with the card's original BIOS values. Going back to them needs a restart of the graphics driver:")
+                                                : tr("This profile changes values in the BIOS. That needs a restart of the graphics driver:"));
+        ImGui::Spacing();
+        ImGui::BeginChild("##changes", {0, std::min(14.0f, prompt->edits.size() * 1.0f + 1) * ImGui::GetTextLineHeightWithSpacing()});
+        draw_pascal_clock_changes(prompt->table, prompt->edits);
+        ImGui::EndChild();
+        ImGui::Spacing();
+        ImGui::TextWrapped("%s", tr("Druta closes, the screen goes black for a few seconds, and Druta opens again and loads the rest of the profile. "
+                                    "An unstable clock can leave the display black."));
+        ImGui::TextWrapped("%s", tr("If Windows cannot start normally, open an administrator command prompt in Safe Mode "
+                                    "and run druta-ui.exe --recover-clock-overrides from the Druta folder."));
+        std::string why;
+        const bool can_restart = restart_device_target(*live, why, state.app_actions.administrator).has_value() && state.controls_unlocked;
+        if (!can_restart) ImGui::TextWrapped("%s", state.controls_unlocked ? why.c_str() : tr("Unlock controls to apply this profile"));
+        ImGui::Spacing();
+        ImGui::BeginDisabled(!can_restart || live->busy || live->opening);
+        if (ImGui::Button(tr("Restart driver and apply"))) prompt->choice = Choice::restart;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+    }
+    if (ImGui::Button(tr("Load without these"))) prompt->choice = Choice::leave;
+    ImGui::SameLine();
+    if (ImGui::Button(tr("Cancel"))) prompt->choice = Choice::cancel;
+    if (prompt->choice != Choice::none) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 // No close button: an unanswered raise also withholds new raises and a sign-in profile. It goes
 // away by itself when the values are no longer on the card.
@@ -840,6 +822,7 @@ static void draw_raised_limits_dialog(ViewState& state) {
 void draw_app_actions_windows(ViewState& state) {
     auto& a=state.app_actions;
     draw_raised_limits_dialog(state);
+    draw_bios_clock_prompt(state);
     if(a.report_open) {
         first_window_size(780,560);
         if(ImGui::Begin(tr_label("Selected-device report###druta_device_report"),&a.report_open,ImGuiWindowFlags_NoSavedSettings)) {
@@ -871,7 +854,7 @@ void draw_app_actions_windows(ViewState& state) {
             ImGui::TextWrapped(tr("Ctrl+Z: undo staged edit; Ctrl+Y or Ctrl+Shift+Z: redo staged edit. These never write to the GPU. Undo hardware write is a separate explicit action."));
             ImGui::TextWrapped(tr("Ctrl+H: hold selected configured point or release this session's owned hold. Eligibility, unlock, ownership and readback checks still apply."));
             ImGui::TextWrapped(tr("Drag a large dot vertically to edit; drag empty plot space to pan; wheel to zoom; Fit view restores bounds. Classic tabs drag off the selector to float; Dock back or closing returns the page."));
-            if(state.hotkey_available)ImGui::TextUnformatted(tr("Ctrl+Shift+F11: restore the paused/minimized window"));
+            if(state.hotkey_available)ImGui::TextUnformatted(tr("Ctrl+Shift+F11: restore the minimized window"));
             else ImGui::TextDisabled(tr("Restore shortcut unavailable; use the taskbar."));
         }ImGui::End();
     }
@@ -893,7 +876,7 @@ void draw_app_actions_windows(ViewState& state) {
     if(a.about_open) {
         first_window_size(650,360);
         if(ImGui::Begin(tr_label("About Druta###druta_about"),&a.about_open,ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::Text("Thermetery Druta " DRUTA_APP_VERSION "%s", tr(" — native frontend"));
+            ImGui::Text(DRUTA_APP_NAME " " DRUTA_APP_VERSION "%s", tr(" — native frontend"));
             ImGui::TextUnformatted("Copyright (C) 2026 Thermetery Technology Co Limited");
             ImGui::TextWrapped(tr("GNU General Public License, version 3 or later. See Licences for the complete bundled COPYING text and third-party notices."));
             ImGui::Text("Dear ImGui %s / ImPlot %s / nlohmann JSON",IMGUI_VERSION,IMPLOT_VERSION);

@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pure snapshot behavior: no DLL, GPU, window or polling.
 #include "monitor_model.h"
+#include "clock_monitor_model.h"
+#include "pascal_clock_table.h"
+#include <cstring>
+#include <memory>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +19,46 @@ static const MonitorReading& row(const MonitorModel& m,const char* label){
     std::abort();
 }
 static bool has(const std::string& text,const char* part){return text.find(part)!=std::string::npos;}
+// A card without a reading in watts shows its percentage, and watts only from a rating in its BIOS.
+static void power_without_watts(){
+    SessionSnapshot s;s.data.telemetry_valid=true;auto& t=s.data.telemetry;
+    CHECK(board_power(s).freshness==MonitorFreshness::unavailable && !board_power(s).percent);
+    t.present=DC_T_PWR_GPU_PCT;t.pwr_gpu_pct=20;
+    auto power=board_power(s);CHECK(power.gpu_only && power.percent==20.0 && !power.watts);
+    t.present|=DC_T_PWR_BOARD_PCT;t.pwr_board_pct=35.2;
+    power=board_power(s);CHECK(!power.gpu_only && power.percent==35.2 && !power.watts && power.basis().empty());
+    CHECK(row(build_monitor_model(s),"BOARD POWER").text=="35.2" && row(build_monitor_model(s),"BOARD POWER").unit=="%");
+    auto table=std::make_shared<PascalClockTable>();table->ok=true;
+    PascalClockField other{PascalClockDomain::power_limit,0,75000,0,1999000};
+    PascalClockField board{PascalClockDomain::power_limit,5,250000,0,1999000};board.board=true;
+    auto top=board;top.kind=PascalClockKind::maximum;top.current=300000;
+    table->fields={other,top,board};s.data.pascal_clocks=table;
+    power=board_power(s);CHECK(power.estimated && power.watts && std::abs(*power.watts-88)<1e-9 && power.basis()=="35.2 % of the 250 W in this BIOS");
+    ShuntCorrection none,mod;mod.valid=mod.active=true;mod.factor=2;
+    for(bool classic:{true,false}){
+        const auto m=build_monitor_model(s,classic);const auto& tile=row(m,classic?"POWER":"BOARD POWER");
+        CHECK(tile.text==(classic?"88":"88.0") && tile.unit=="W estimate" && tile.detail==power.basis());
+    }
+    const auto m=build_monitor_model(s,true);
+    CHECK(classic_power_tile(s,row(m,"POWER"),none).subtitle==power.basis() && classic_power_tile(s,row(m,"POWER"),mod).value=="176");
+    s.telemetry_stale_mask=DC_T_PWR_BOARD_PCT;CHECK(board_power(s).freshness==MonitorFreshness::stale);
+    s.telemetry_stale_mask=0;t.present|=DC_T_POWER_W;t.power_w=91.5;
+    power=board_power(s);CHECK(power.watts==91.5 && !power.estimated && !power.percent); // a measurement goes first
+}
+// Rows that count at twice the clock are halved; the others stay as they are.
+static void real_clocks(){
+    SessionSnapshot s;s.data.telemetry_valid=true;
+    const auto put=[](ClockMonitorData& d,const char* name,double mhz,uint32_t scale){
+        ClockDomainViewRow r;std::strcpy(r.raw.name,name);r.raw.has_prog_mhz=mhz>0;r.raw.prog_mhz=mhz;r.raw.scale=scale;d.rows.push_back(r);};
+    CHECK(!real_clock(s,{"SYS"}).mhz);
+    auto pascal=std::make_shared<ClockMonitorData>();pascal->available=true;
+    put(*pascal,"XBAR2CLK",3695,2);put(*pascal,"SYS2CLK",3400,2);put(*pascal,"L2C2CLK",0,2);s.data.clock_monitor=pascal;
+    CHECK(real_clock(s,{"XBAR","XBAR2CLK"}).mhz==1847.5 && real_clock(s,{"SYS2CLK"}).mhz==1700.0 && !real_clock(s,{"L2C2CLK"}).mhz);
+    CHECK(real_clock(s,{"SYS2CLK"}).freshness==MonitorFreshness::current);
+    s.telemetry_stale_mask=DC_T_PRIV_CLOCKS;CHECK(real_clock(s,{"SYS2CLK"}).freshness==MonitorFreshness::stale);
+    auto turing=std::make_shared<ClockMonitorData>();turing->available=true;put(*turing,"XBAR",1740,1);s.data.clock_monitor=turing;
+    CHECK(real_clock(s,{"XBAR","XBAR2CLK"}).mhz==1740.0);
+}
 // Classic / Verbose follows Python 1.9.1 refresh_monitor wording and number formats.
 static void classic_formats(){
     SessionSnapshot s;s.data.telemetry_valid=true;auto& t=s.data.telemetry;
@@ -214,6 +258,6 @@ int main(){
     CHECK(classic_tile_tone(s,row(m,"XBAR CLOCK"))==MonitorTone::violet && classic_tile_tone(s,row(m,"EDGE TEMP"))==MonitorTone::good);
     CHECK(classic_tile_tone(s,row(m,"POWER"))==MonitorTone::accent && classic_tile_tone(s,row(m,"POWER"),true)==MonitorTone::warn
         && classic_tile_tone(s,row(m,"POWER"),false)==MonitorTone::bad && classic_tile_tone(s,row(m,"VCORE"))==MonitorTone::accent);
-    classic_formats();
+    power_without_watts();real_clocks();classic_formats();
     std::printf("monitor_model_test: %u checks passed\n",checks);
 }

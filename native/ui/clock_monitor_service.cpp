@@ -120,14 +120,19 @@ const ClockMonitorData& ClockMonitorService::update(ClockClassifier classify,con
     for(uint32_t i=0;i<rows.count;++i)p.data.rows.push_back(normalize_clock_domain(rows.rows[i],bin));
     const uint64_t bits[]={DC_T_CORE,DC_T_XBAR,DC_T_MEM};const uint32_t tile[]={t->core,t->xbar,t->mem};
     const std::optional<double> util=(t->present&DC_T_UTIL_GPU)?std::optional<double>(t->util_gpu):std::nullopt;
+    // Where domain 1 is empty (GTX 10 and older) the XBAR tile holds half of XBAR2CLK.
+    uint32_t xbar=1;bool direct=false;
+    for(uint32_t i=0;i<rows.count;++i){const auto& r=rows.rows[i];
+        if(r.domain==1&&r.prog_khz)direct=true;else if(std::string(r.name)=="XBAR2CLK")xbar=r.domain;}
+    if(direct)xbar=1;
     for(size_t index=0;index<3;++index){const dc_clock_domain_row* selected=nullptr;
         for(uint32_t i=0;i<rows.count;++i){const auto& r=rows.rows[i];
             if(std::string(r.kind)!="freq"||std::string(r.grade)=="unpopulated"||!r.prog_khz||!r.meas_khz)continue;
             const bool match=index==0?std::string(r.grade)=="confirmed"&&(std::string(r.name)=="GPC"||std::string(r.name)=="GPC2CLK"):
-                index==1?r.domain==1:std::string(r.grade)=="confirmed"&&std::string(r.name)=="MEM";
+                index==1?r.domain==xbar:std::string(r.grade)=="confirmed"&&std::string(r.name)=="MEM";
             if(match){if(selected){selected=nullptr;break;}selected=&r;}
         }
-        // XBAR tile is domain 1 array A in the established telemetry ABI,
+        // XBAR tile is array A of that domain in the established telemetry ABI,
         // irrespective of whether that adapter earned an XBAR name there.
         if(selected&&(t->present&bits[index]))p.data.readings[index]=p.feed(index,*selected,tile[index],util,in.now_seconds,bin);
         else p.miss(index);

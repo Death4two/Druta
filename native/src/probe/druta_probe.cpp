@@ -67,6 +67,14 @@ public:
             std::fflush(file_);
         }
     }
+    // For this window only: the report file is made to be posted.
+    static void show(const char* format, ...) {
+        va_list args;
+        va_start(args, format);
+        std::vprintf(format, args);
+        va_end(args);
+        std::printf("\n");
+    }
     void section(const char* title) {
         line("");
         line("== %s", title);
@@ -674,11 +682,17 @@ struct GpuArchInfo {
     std::uint32_t revision;
 };
 
+std::wstring system_directory() {
+    wchar_t buffer[1024] = {};
+    UINT length = ::GetSystemDirectoryW(buffer, 1024);
+    return (length && length < 1024) ? std::wstring(buffer, length) : L"";
+}
+
 void report_nvapi(Report& out) {
     out.section("NVAPI");
     const wchar_t* name = sizeof(void*) == 8 ? L"nvapi64.dll" : L"nvapi.dll";
-    DynLib nvapi(name);
-    if (!nvapi.ok()) {
+    DynLib nvapi;
+    if (!nvapi.open_path((system_directory() + L"\\" + name).c_str())) {
         out.line("%s: not loadable (error %lu); no NVIDIA driver for this architecture, or none installed",
                  narrow(name).c_str(), nvapi.error());
         return;
@@ -911,12 +925,6 @@ struct NvmlPciInfo {
     unsigned reserved[8];
 };
 
-std::wstring system_directory() {
-    wchar_t buffer[1024] = {};
-    UINT length = ::GetSystemDirectoryW(buffer, 1024);
-    return (length && length < 1024) ? std::wstring(buffer, length) : L"";
-}
-
 std::wstring program_files_directory() {
     DynLib shell(L"shell32.dll");
     using FolderFn = HRESULT(WINAPI*)(HWND, int, HANDLE, DWORD, LPWSTR);
@@ -1039,7 +1047,7 @@ void report_nvml(Report& out) {
         else
             out.line("device %u: %s slot=? (pci status %d %s, reader %s)", i, name, pci_status, describe(pci_status),
                      reader);
-        if (uuid[0]) out.line("  uuid=%s", uuid);
+        if (uuid[0]) out.show("  uuid=%s", uuid);
         using namespace druta::backend;
         using OffsetFn = int (*)(void*, ClockOffset*);
         if (auto get_offset = nvml.get<OffsetFn>("nvmlDeviceGetClockOffsets")) {
@@ -1097,7 +1105,7 @@ int main() {
     report_exports(out, "Windows exports Druta binds", kWindowsExports, sizeof kWindowsExports / sizeof kWindowsExports[0]);
     report_nvapi(out);
     report_nvml(out);
-    out.line("");
-    out.line("report written to %s", out.is_open() ? narrow(path).c_str() : "(no writable location)");
+    out.show("");
+    out.show("report written to %s", out.is_open() ? narrow(path).c_str() : "(no writable location)");
     return 0;
 }

@@ -14,11 +14,13 @@ struct Fake {
     dc_gpu_identity id{};
     uint32_t arch=7;bool exports=true,legacy_supported=false,legacy_owned=false;
     bool set_ok=true,reset_ok=true,legacy_hold_ok=true,legacy_refused=false,legacy_release_ok=true,throw_after_set=false;
-    bool bad_geometry=false,last_missing=false,mutate_identity_in_caps=false;
-    int arch_failures=0,caps_failures=0,table_failures=0,status_failures=0,last_failures=0,legacy_read_failures=0;
+    bool bad_geometry=false,last_missing=false,mutate_identity_in_table=false;
+    uint32_t offset=0;
+    int arch_failures=0,table_failures=0,status_failures=0,last_failures=0,legacy_read_failures=0;
     int status_failures_after_set=0,status_failures_after_reset=0;
     int sets=0,resets=0,holds=0,releases=0,depth=0,status_reads=0;
     std::optional<FrequencyRange> range,last;
+    int adaptive=-1,adaptive_failures=0,adaptive_sets=0;bool adaptive_kept=true;  // -1: not offered
     std::optional<FrequencyRange> accepted_override;
     Fake(){id.size=sizeof(id);id.nvapi_ok=id.nvml_ok=id.nvapi_selected=id.nvml_selected=1;
         std::snprintf(id.slot,sizeof(id.slot),"0000:0a:01.0");std::snprintf(id.uuid,sizeof(id.uuid),"GPU-alternate");
@@ -32,14 +34,12 @@ dc_status DC_CALL unlock(dc_gpu* g){--f(g).depth;return DC_OK;}
 dc_status DC_CALL identity(const dc_gpu* g,dc_gpu_identity* out){*out=reinterpret_cast<const Fake*>(g)->id;return DC_OK;}
 dc_status DC_CALL architecture(dc_gpu* g,uint32_t* out){auto& x=f(g);if(x.arch_failures-->0)return DC_E_UNAVAILABLE;*out=x.arch;return DC_OK;}
 dc_status DC_CALL exports(const char*,const char*,void** out){static int entry;*out=exports_fake->exports?&entry:nullptr;return DC_OK;}
-dc_status DC_CALL caps(dc_gpu* g,dc_capabilities* out){auto& x=f(g);if(x.caps_failures-->0)return DC_E_UNAVAILABLE;
-    out->present=DC_C_GFX_MIN|DC_C_GFX_MAX;out->gfx_min=300;out->gfx_max=1500;
-    if(x.mutate_identity_in_caps)std::snprintf(x.id.uuid,sizeof(x.id.uuid),"GPU-replacement");return DC_OK;}
 dc_status DC_CALL tables(dc_gpu* g,dc_clock_row* out,size_t capacity,size_t* count){auto& x=f(g);
     if(x.table_failures-->0)return DC_E_UNAVAILABLE;*count=2;if(!out)return DC_OK;if(capacity<2)return DC_E_BUFFER;
     out[0]={};out[0].mem_mhz=500;out[0].count=3;out[0].graphics[0]=300;out[0].graphics[1]=600;out[0].graphics[2]=900;
     out[1]={};out[1].mem_mhz=1000;out[1].count=x.bad_geometry?513:5;
-    for(uint32_t i=0;i<5;++i)out[1].graphics[i]=(i+1)*300;return DC_OK;}
+    for(uint32_t i=0;i<5;++i)out[1].graphics[i]=(i+1)*300+x.offset;
+    if(x.mutate_identity_in_table)std::snprintf(x.id.uuid,sizeof(x.id.uuid),"GPU-replacement");return DC_OK;}
 dc_status DC_CALL current(dc_gpu* g,dc_clk_lock_status* out){auto& x=f(g);++x.status_reads;if(x.status_failures-->0)return DC_E_UNAVAILABLE;
     *out={};if(x.range){out->locked=1;out->min_mhz=x.range->minimum;out->max_mhz=x.range->maximum;}return DC_OK;}
 dc_status DC_CALL set(dc_gpu* g,int64_t minimum,int64_t maximum,dc_outcome* out){auto& x=f(g);++x.sets;
@@ -56,12 +56,17 @@ dc_status DC_CALL legacy_supported(dc_gpu* g,int32_t* out){*out=f(g).legacy_supp
 dc_status DC_CALL legacy_owned(dc_gpu* g,int32_t* out){auto& x=f(g);if(x.legacy_read_failures-->0)return DC_E_UNAVAILABLE;*out=x.legacy_owned;return DC_OK;}
 dc_status DC_CALL legacy_hold(dc_gpu* g,dc_outcome* out){auto& x=f(g);++x.holds;x.legacy_owned=!x.legacy_refused;out->ok=x.legacy_hold_ok;if(x.legacy_refused)std::strcpy(out->message,"P0 request refused (NVAPI status -104)");return DC_OK;}
 dc_status DC_CALL legacy_release(dc_gpu* g,dc_outcome* out){auto& x=f(g);++x.releases;out->ok=x.legacy_release_ok;if(x.legacy_release_ok)x.legacy_owned=false;return DC_OK;}
+dc_status DC_CALL adaptive_get(dc_gpu* g,int32_t* out){auto& x=f(g);if(x.adaptive_failures-->0)return DC_E_FAILED;
+    if(x.adaptive<0)return DC_E_UNAVAILABLE;*out=x.adaptive;return DC_OK;}
+dc_status DC_CALL adaptive_set(dc_gpu* g,int32_t on,dc_outcome* out){auto& x=f(g);++x.adaptive_sets;if(x.adaptive_kept)x.adaptive=on;
+    out->ok=x.adaptive_kept;if(!out->ok)std::strcpy(out->message,"not kept");return DC_OK;}
 FrequencyLockApi api(Fake& x){exports_fake=&x;FrequencyLockApi a;
-    a.lock=lock;a.unlock=unlock;a.identity=identity;a.architecture=architecture;a.export_address=exports;a.capabilities=caps;
+    a.lock=lock;a.unlock=unlock;a.identity=identity;a.architecture=architecture;a.export_address=exports;
     a.lockable_clocks=tables;a.clock_status=current;a.clocks_lock=set;a.last_lock=accepted;a.clocks_reset=reset;
-    a.legacy_supported=legacy_supported;a.legacy_owned=legacy_owned;a.legacy_hold=legacy_hold;a.legacy_release=legacy_release;return a;}
+    a.legacy_supported=legacy_supported;a.legacy_owned=legacy_owned;a.legacy_hold=legacy_hold;a.legacy_release=legacy_release;
+    a.adaptive_get=adaptive_get;a.adaptive_set=adaptive_set;return a;}
 void normal() {
-    Fake x;FrequencyLock service(api(x),x.gpu(),x.id);x.arch_failures=x.caps_failures=x.table_failures=x.status_failures=1;
+    Fake x;FrequencyLock service(api(x),x.gpu(),x.id);x.arch_failures=x.table_failures=x.status_failures=1;
     auto data=service.read();check(data.tables_current && data.nvml_capable && data.current_known && !data.current,"bounded read-only retries recover independent capability/status probes");
     check(data.rows.size()==2 && data.rows[0].graphics_mhz.back()==900 && data.rows[1].graphics_mhz.back()==1500,"per-memory lockable lists retain their distinct current-adapter ceilings");
     auto result=service.apply(355,1499);check(result.ok && x.sets==1 && x.range==std::optional<FrequencyRange>{{300,1200}},"range snaps down on the top-memory table and reads back exactly");
@@ -69,6 +74,8 @@ void normal() {
     x.last_missing=true;service.read();check(!service.data().ownership.confirmed && service.data().ownership.recovery,"missing accepted metadata cannot preserve an earlier confirmed badge");
     x.last_missing=false;service.read();check(service.data().ownership.confirmed && !service.data().ownership.recovery,"read-only exact metadata recovery reconfirms without another SET");
     check(service.lock_max().ok && x.range==std::optional<FrequencyRange>{{1500,1500}},"lock-max uses the selected adapter's reported ceiling");
+    x.offset=105;data=service.read();check(data.tables_current && data.maximum_mhz==1605u && service.data().ownership.confirmed,"a core offset moves the reported ceiling and keeps the lock");
+    check(service.lock_max().ok && x.range==std::optional<FrequencyRange>{{1605,1605}},"lock-max follows the moved ceiling");
     result=service.release();check(result.ok && x.resets==1 && !service.needs_cleanup() && !x.range,"owned release confirms unlocked before dropping lifecycle state");
     check(service.release().ok && service.release(true).ok && x.resets==1,"release without a request does not reset a device");check(x.depth==0,"GPU lock scope balances");
 }
@@ -94,16 +101,35 @@ void identity_and_capabilities() {
     Fake geometry;FrequencyLock g(api(geometry),geometry.gpu(),geometry.id);check(g.read().tables_current,"geometry fixture captures valid table");
     geometry.bad_geometry=true;auto bad=g.read();check(!bad.tables_current && !bad.rows.empty() && !g.apply(300,600).ok && geometry.sets==0,"oversized packet count refuses writes while retaining captured controls");
     geometry.bad_geometry=false;geometry.exports=false;check(!g.read().nvml_capable && geometry.sets==0,"export capability is tested independently of driver version");
-    Fake changed;FrequencyLock c(api(changed),changed.gpu(),changed.id);changed.mutate_identity_in_caps=true;
+    Fake changed;FrequencyLock c(api(changed),changed.gpu(),changed.id);changed.mutate_identity_in_table=true;
     check(!c.apply(300,600).ok && changed.sets==0,"identity is revalidated after capability probes and before SET");
     for(const uint32_t before:{3u,DC_ARCH_TESLA}){Fake legacy;legacy.arch=before;legacy.legacy_supported=true;FrequencyLock l(api(legacy),legacy.gpu(),legacy.id);
     auto data=l.read();check(!data.nvml_capable && data.legacy_available,"Maxwell legacy support does not depend on NVML frequency-table capability");
     check(!l.apply(300,600).ok && legacy.sets==0,"architecturally unsupported NVML lock is not offered merely because exports exist");}
 }
+void adaptive_clocking() {
+    Fake x;x.arch=2;x.adaptive=1;FrequencyLock service(api(x),x.gpu(),x.id);
+    x.adaptive_failures=1;auto data=service.read();
+    check(data.adaptive_known && data.adaptive_available && data.adaptive_on,"one failed adaptive clocking read is retried");
+    auto r=service.set_adaptive(false);
+    check(r.ok && x.adaptive==0 && !service.data().adaptive_on && !service.needs_cleanup(),"turning adaptive clocking off is confirmed and takes no clock lock");
+    x.adaptive_failures=3;data=service.read();
+    check(!data.adaptive_known && data.adaptive_available,"a failed read keeps the control and marks its state unread");
+    x.adaptive_failures=3;const int sets=x.adaptive_sets;r=service.set_adaptive(true);
+    check(!r.ok && !r.may_have_changed && x.adaptive_sets==sets,"an unread state is not written over");
+    x.adaptive_failures=0;x.adaptive_kept=false;r=service.set_adaptive(true);
+    check(!r.ok && r.message.find("not kept")!=std::string::npos && !service.data().adaptive_on,"a request the driver does not keep is reported with the state it reads back");
+    x.adaptive=-1;data=service.read();
+    check(data.adaptive_known && !data.adaptive_available && !service.set_adaptive(false).ok && x.adaptive_sets==sets+1,"a driver without the setting offers no control");
+}
 void legacy_cleanup() {
     Fake x;x.arch=2;x.legacy_supported=true;FrequencyLock service(api(x),x.gpu(),x.id);
     check(service.hold_legacy_p0().ok && service.data().ownership.mode==FrequencyLockMode::legacy_p0 && service.needs_cleanup(),"legacy ABI verifies and records P0 ownership independently");
     x.legacy_read_failures=1;check(service.release().ok && x.releases==1 && !service.needs_cleanup(),"legacy owned-status transient read recovers before release");
+    {Fake y;y.arch=2;y.legacy_supported=true;FrequencyLock held(api(y),y.gpu(),y.id);
+    check(held.hold_legacy_p0().ok,"P0 held");y.legacy_read_failures=3;check(!held.read().ownership.confirmed,"an unreadable hold is not reported as confirmed");
+    const auto again=held.read();check(again.ownership.mode==FrequencyLockMode::legacy_p0 && again.ownership.confirmed && !again.ownership.recovery,"a confirmed hold is confirmed again after a failed read");
+    check(held.release().ok,"released");y.legacy_hold_ok=false;held.hold_legacy_p0();check(!held.read().ownership.confirmed,"a later read does not confirm a hold that never verified");}
     x.legacy_hold_ok=false;check(!service.hold_legacy_p0().ok && service.needs_cleanup() && !service.data().ownership.confirmed,"failed legacy verification retains an unreleased session request");
     x.legacy_release_ok=false;check(!service.release().ok && service.needs_cleanup(),"failed legacy release cannot lose ownership record");
     {Fake y;y.arch=2;y.legacy_supported=true;y.legacy_refused=true;y.legacy_hold_ok=false;FrequencyLock refused(api(y),y.gpu(),y.id);
@@ -134,4 +160,4 @@ void changed_setter_table() {
     check(pending.release().ok && unknown.resets==1 && !pending.needs_cleanup(),"later accepted metadata recovers precise ownership and permits one explicit release");
 }
 }
-int main(){normal();foreign_and_uncertain();identity_and_capabilities();legacy_cleanup();changed_setter_table();std::printf("Frequency lock: %d failures\n",failures);return failures?1:0;}
+int main(){normal();foreign_and_uncertain();identity_and_capabilities();legacy_cleanup();adaptive_clocking();changed_setter_table();std::printf("Frequency lock: %d failures\n",failures);return failures?1:0;}

@@ -7,7 +7,7 @@ four ways to change them. Which one you see depends on the card.
 | Method | Cards | Restart | Lasts |
 | --- | --- | --- | --- |
 | [Live offsets](#live-offsets) | Where the driver has a per-domain control table | No | Until the driver restarts |
-| [XBAR ratio](#xbar-ratio) | RTX 50, where the driver lists the ratio | No | Until the driver restarts |
+| [XBAR/SYS ratio](#xbarsys-ratio) | RTX 50, where the driver lists the ratio | No | Until the driver restarts |
 | [Setting a clock directly](#set-a-clock-directly) | Maxwell and older, where the driver has the call | No | Until the driver changes that clock |
 | [Firmware clock controls](#firmware-clock-controls) | Pascal; Maxwell and older with a supported performance table | GPU only | Until the driver restarts |
 | [BIOS power, current and voltage limits](#bios-power-current-and-voltage-limits) | Kepler and Maxwell | GPU only | Until the driver restarts |
@@ -19,14 +19,17 @@ a row moves, and drivers and generations differ, so Druta checks:
 
 - **Known pattern**: the row and the card's counters match a behaviour that was
   measured before. The slider is ready to use.
+- **Named by the driver** (RTX 50): the card's own driver table says which control is XBAR,
+  SYS or VIDEO and gives it a range. The slider is ready to use. On an RTX 5090, lowering XBAR
+  left XBAR as it was and raised SYS and VIDEO, as the tooltip of its row says.
 - **Verify at P0**: the row is unknown. The check lowers it by 45 MHz for a
   moment, watches every clock and restores it. If a clock follows, the slider
   appears and is marked **Observed**. **Rising when this is lowered** means the clocks named
   there went up while the request was lowered.
 
 A check needs **Unlock controls** and a steady P0. If the card is not in P0,
-Druta takes a temporary hold at 950 mV or less. The extra memory offset also
-needs **XOC**. In the **Clocks** menu:
+Druta takes a temporary hold at 950 mV or less. The additional memory offset has its slider
+without a check, but needs **XOC**. In the **Clocks** menu:
 
 - **Verify all clock offsets at P0** checks one row after another,
 - **Stop after current clock offset** ends that run cleanly,
@@ -36,23 +39,36 @@ If a check could not clean up after itself, **Restore test** does it. Results ar
 kept until you change the GPU or refresh capabilities. A driver can also store an
 offset without moving any clock; such a row stays unverified.
 
+The **additional memory offset** is a second way to the memory clock, next to the normal
+memory offset. The driver checks the normal one against the range in the card's BIOS. It does
+not check this one, so Druta asks for **XOC**. What it does depends on the card:
+
+| Card tested | Result |
+| --- | --- |
+| RTX 5080 | Same effect as the normal offset, and it stops at the same maximum (+3000 MHz) |
+| RTX 5090 | +100 MHz has the same effect as +100 on the normal offset. Both at +100 give +200. Not tested past the normal maximum |
+| TITAN RTX | Moves the memory clock, but not by the number you type |
+| TITAN Xp | Goes past the maximum of the normal offset |
+
+On RTX 50 it only adds to the normal offset, so Druta shows it there only while a value is stored in it.
+
 On Turing, offset row 0 moves the core and everything that follows it, so an
 XBAR offset is a shift against the core clock. Pascal has no live XBAR or SYS
-offset.
+offset; use the [firmware clock controls](#firmware-clock-controls) there.
 
-## XBAR ratio
+## XBAR/SYS ratio
 
-On RTX 50 the driver ties XBAR to the core clock, at about 90 %. **XBAR ratio
-(% of core)** changes that link. It is not an exact formula: voltage and other limits can
+On RTX 50 the driver ties XBAR to the core clock, at about 0.9 of it. **XBAR/SYS
+ratio** changes that link: 0.9000 gives about 2700 MHz at 3000 MHz core, and SYS, video and L2 follow XBAR. It is not an exact formula: voltage and other limits can
 hold XBAR lower. In [another owner's test](https://github.com/ilya-zlobintsev/LACT/issues/1147)
-on an RTX 5090 with the core locked at 2500 MHz, 120 % raised XBAR from 2237 to 2411 MHz,
-not to 3000, and SYS rose with it. The control needs **Unlock controls** and **XOC**, and sits with
-the clock offsets. **Initial** returns the value the driver listed when Druta first read
+on an RTX 5090 with the core locked at 2500 MHz, a ratio of 1.2 raised XBAR from 2237 to 2411 MHz,
+not to 3000, and SYS rose with it. The control needs **Unlock controls** and **XOC**, and has its
+own group, **Clock ratios**. **Initial** returns the value the driver listed when Druta first read
 the card; it and **Undo** work without XOC.
 
 Change it in small steps. SYS, video and other clocks can move with XBAR, and a ratio the
 chip cannot hold can crash the driver or blank the screen. Restarting the PC should clear
-it. Profiles leave it out, so it is never applied at startup. The slider's 80 to 120 % is an
+it. Profiles leave it out, so it is never applied at startup. The slider's 0.8 to 1.2 is an
 editing range, not a limit the card reported. Druta checks that the driver stored the
 request; whether XBAR follows is for you to see on the XBAR tile.
 
@@ -99,14 +115,20 @@ reading. That is Druta's range, not a safe limit: go up in small steps. A bad va
 These change the clock tables of the running firmware image through a driver
 option. The BIOS chip on the card is not written.
 
-Open them under **Control > Clock offsets** or **Advanced** (Classic), or in the
-**Clocks** section of **Daily tuning** (Focused). For Maxwell and older they are in a section that
-starts closed: **Clock targets**, or **Firmware clock targets** in Focused.
+Open them under **Control > Clock offsets** or **Advanced** (Classic), or on the **BIOS** page
+(Focused). On Pascal the short list is on **Daily tuning** too. For Maxwell and older Classic has them in
+a section that starts closed, **Clock targets**.
 
 **Pascal** has, for each performance state, ceilings for GPC, XBAR and SYS /
 Video, up to 200 % of the original. Two further sliders set XBAR and SYS as 1 to
 200 % of the core clock in all states. **Est. target** shows what a ratio gives at
 the highest curve point under the present voltage limit.
+
+XBAR and SYS have one more maximum, for all states. The lowest of ratio, P0 maximum and this one
+should count, so to go higher raise all three; the panel names the one that still holds a clock.
+Below that limit a higher ratio raises the clock at every voltage, so it can crash at light load
+although the reading at full clock has not moved. Raising the maximum for all states is new and
+has not been tested on a card.
 
 **Kepler and Maxwell** have, for each performance state:
 
@@ -138,8 +160,8 @@ UTILS can only be read.
 ### BIOS power, current and voltage limits
 
 On **Kepler and Maxwell** the same edit can also change the limits in the BIOS. In Classic they have
-their own section, **Advanced > Registry / BIOS overrides > BIOS power and voltage limits**. In Focused the power
-limits are under **Power and cooling** and the voltage limits on the voltage page.
+their own section, **Advanced > Registry / BIOS overrides > BIOS power and voltage limits**. In Focused
+they are on the **BIOS** page.
 
 - **Power:** minimum, rated and maximum of each limit in the power table. **Board power** is the
   limit for the whole card. The BIOS does not say what the others cover, so they have a number
@@ -151,15 +173,48 @@ limits are under **Power and cooling** and the voltage limits on the voltage pag
   sliders cover the range that the BIOS gives for the voltage regulator. A limit that is zero in
   the BIOS is not shown.
 - **Clock step:** the minimum and maximum voltage of one core clock, chosen from a list. These are the
-  CLK rows of BIOS editors. The driver picks a value between the two, so raising the maximum alone may
-  change nothing; raise the minimum to ask for more. A step should still not pass REL or ALT. To find the
-  step in use, compare the voltage that a monitoring tool shows under load with the ranges in the list.
-  With a core offset the card may stay on the step of its original clock.
+  CLK rows of BIOS editors. The driver picks a value between the two and can add a small correction, so raising the maximum alone may
+  change nothing; raise the minimum to ask for more. A step should still not pass REL or ALT. Choose the
+  step by its clock: the one the card runs at without a core offset. With an offset the card may stay on
+  that step. The voltage does not identify the step, because the ranges overlap.
+- **Performance state:** the minimum and maximum voltage of P0, P8 and so on. The BIOS can add a small
+  correction, so the panel also shows the total, and the sliders stop where the total reaches the top of the
+  regulator's range. Raise both values to ask for more. The driver should use the higher of this voltage and the
+  one of the clock step. Not tested on a card yet. A state that shares its voltage with a clock step is not
+  listed again.
+
+**The highest voltage** the driver can ask for is fixed by the BIOS. The driver has a list of voltages for the
+regulator, and anything above the last one gets the last one. Druta shows that value above these limits and under the
+core voltage offsets. It is 1212.5 mV in the BIOS files checked of the GTX 780 Ti, and of the GTX 980 and 980 Ti HOF; it is
+1275 mV in the one of NVIDIA's own GTX 980 Ti. Clock steps can name a higher voltage, but the card does not get it from the
+driver. For more, use the [I2C regulator](i2c.md) section, if Druta knows the chip on your board.
+
+The clock and voltage values were compared with Maxwell II BIOS Tweaker 1.36 on a GTX 980 Ti file and agree. The
+tweaker shows GPC, XBAR, L2, SYS and HUB as twice the frequency.
 
 Higher limits add heat and can damage the card. After raising a maximum, set the power slider too.
 Checked on BIOS files of the GTX 750 Ti, 780 Ti, 980 and 980 Ti, **not on a card**. The panel
 **Experimental Maxwell power table** is separate: it raises the board maximum and stays until you
 remove it.
+
+### Tesla BIOS voltages and memory timings
+
+On **GeForce 8 to GTX 200** cards the same edit can change the voltage of each performance state and the memory
+timings. In Focused both are on the **BIOS** page. In Classic the voltages are under **Advanced > Registry /
+BIOS overrides > BIOS voltage limits** and the timings under **Timings > BIOS memory timing**.
+
+- **Voltage:** one value for each state, chosen from the voltages in the BIOS table. The driver raises any other value
+  to the next one in that table and never asks for more than the highest, so the BIOS alone cannot go above it. For
+  example, the BIOS of an ASUS MATRIX GTX 285 lists 1.05 and 1.15 V. For more, use the [I2C regulator](i2c.md) section if
+  Druta knows the chip on your board.
+- **Memory timings:** CL, tRCDRD, tRCDWR, tRP, tRAS, tRC, tRFC, tRRD, tWR and tWTR, in memory clocks. A state can have
+  several rows, one for each kind of memory chip. The card uses the one that matches the live values on the
+  **Timings** page. CL and tWR also go into the memory chips, which know only some values, so only values that this
+  BIOS already uses are offered. The other fields go up to what the memory controller can hold.
+
+Not in the panel: drive strength and termination, the codes for the voltage regulator, boot clocks, fan and temperature
+limits. The last Tesla chips (GT215 to GT218) have clocks only. Checked on the BIOS files of a GTX 280 and a GTX 285,
+**not on a card**.
 
 ### Apply a change
 

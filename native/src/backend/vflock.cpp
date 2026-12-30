@@ -281,6 +281,7 @@ Outcome VfLock::set_vf_lock(std::int64_t volt_uv, std::optional<std::int64_t> do
     Nvapi& a = gpu_.nvapi;
     std::string reason;
     int st = a.get<HandlePtrFn>(VfLockSet)(a.gpu, &*cl);
+    ++gpu_.lock_writes;
     if (st != 0) {
         reason = "V/F lock write failed (status " + std::to_string(st) + ") - needs admin";
     } else {
@@ -317,6 +318,7 @@ Outcome VfLock::recover_vf_lock() {
     Nvapi& a = gpu_.nvapi;
     cl->version = nvapi_ver<ClockLock>(kVfLockVersion);
     int st = a.get<HandlePtrFn>(VfLockSet)(a.gpu, &*cl);
+    ++gpu_.lock_writes;
     if (st != 0) return {false, "V/F lock recovery write failed (status " + std::to_string(st) + ")"};
     auto back = read_raw();
     const LockEntry* got = back ? find_domain(*back, recovery_->domain) : nullptr;
@@ -352,6 +354,7 @@ Outcome VfLock::clear_vf_lock(std::optional<std::int64_t> domain, std::optional<
     Nvapi& a = gpu_.nvapi;
     cl->version = nvapi_ver<ClockLock>(kVfLockVersion);
     int st = a.get<HandlePtrFn>(VfLockSet)(a.gpu, &*cl);
+    ++gpu_.lock_writes;
     if (st != 0) return {false, "V/F lock release failed (status " + std::to_string(st) + ") - needs admin"};
     // read back: the release is the one call whose failure would leave the
     // card pinned with nothing on screen saying so
@@ -378,6 +381,7 @@ Outcome VfLock::self_test() {
     ClockLock before = *cl;
     Nvapi& a = gpu_.nvapi;
     int st = a.get<HandlePtrFn>(VfLockSet)(a.gpu, &*cl);
+    ++gpu_.lock_writes;
     if (st != 0)
         return {false, "V/F lock self-test: the driver REFUSED an identity write (status " + std::to_string(st) +
                            ") - do not use the V/F lock here"};

@@ -681,11 +681,21 @@ RailWriteOutcome Rails::write_records(const RailRecords& records) {
         const RailVerifyOutcome verified = verify_records(records, boost);
         if (!verified.error.empty()) {
             out.ok = false;
+            out.settle_error = verified.error;
             return out;
         }
         ran = write_records_locked(records, verified.back, out);
         out.ok = ran && out.result.done;
         out.status = ran ? out.result.status : std::nullopt;
+        const bool refused = out.status && *out.status;
+        if (!out.ok || refused) {
+            // The second attempt's own "nothing was written" would deny the first one.
+            out.settle_error = "the request was stored, but could not be sent again to settle the minimum voltage";
+            if (ran && !out.result.error.empty() && out.result.error.find("othing was written") == std::string::npos)
+                out.settle_error += ": " + out.result.error;
+            else if (refused)
+                out.settle_error += " (NV_STATUS 0x" + hex_upper(*out.status) + ")";
+        }
     }
     return out;
 }
@@ -803,6 +813,7 @@ Outcome Rails::set_limits(std::int32_t rail, const RailLimitRequest& limits, boo
     }
     for (std::size_t k = 0; k < rail::kFieldCount; ++k) rec.exact = rec.exact && fits_i32(rec.values[k]);
     const RailWriteOutcome w = write_traced(recs, trace);
+    if (!w.settle_error.empty()) return {false, w.settle_error};
     if (!w.ok) {
         if (trace.last_attributes && !trace.result.error.empty()) return {false, trace.result.error};
         return {false, "the rails request was not seen - nothing was written"};
@@ -926,6 +937,7 @@ Outcome Rails::reset_limits(std::optional<std::int32_t> rail, const RailResetReq
         recs.records[recs.count++] = record;
     }
     const RailWriteOutcome w = write_traced(recs, trace);
+    if (!w.settle_error.empty()) return {false, w.settle_error};
     if (!w.ok || (w.status && *w.status))
         return {false, "reset refused (NV_STATUS 0x" + hex_upper(w.status.value_or(0u)) + ")"};
     const RailVerifyOutcome v = verify_records(expected_records(*cur, recs), boost);

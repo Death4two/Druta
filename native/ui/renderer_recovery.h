@@ -45,4 +45,15 @@ private:
     double wait_ = first_wait;
 };
 
+// The first device of the window. While the graphics driver restarts, for example after a crash, Windows
+// has none to give for some seconds. create() tries once; wait() passes some time and returns false to give up.
+inline constexpr double first_device_limit = 30.0;
+template <typename Create, typename Now, typename Wait>
+bool first_device(const Create& create, const Now& now, const Wait& wait) {
+    for (const double start = now();;) {
+        if (create()) return true;
+        if (now() - start >= first_device_limit || !wait()) return false;
+    }
+}
+
 } // namespace druta::ui

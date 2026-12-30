@@ -206,6 +206,32 @@ inline std::vector<uint8_t> tesla_clock_fixture() {
     return rom;
 }
 
+// The same image with the voltages of its states, a voltage table and a timing table. P0 has two timing rows,
+// one of them unused by P8, and one of its memory settings names a row that the table does not have.
+constexpr size_t tesla_volts_at = 0x700, tesla_timings_at = 0x740, tesla_timing_stride = 21;
+constexpr size_t tesla_timing_row(unsigned index) { return tesla_timings_at + 6 + index * tesla_timing_stride; }
+inline std::vector<uint8_t> tesla_bios_fixture() {
+    auto rom = tesla_clock_fixture();
+    const auto put = [&](size_t at, std::initializer_list<unsigned> bytes) { for (const unsigned byte : bytes) rom[at++] = static_cast<uint8_t>(byte); };
+    put(148, {0x14, 0, 0x00, 0x06});  // a longer BIT P payload that also locates the two tables
+    put(0x600, {0x00, 0x03, 0, 0, 0x40, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x07, 0, 0});
+    put(tesla_volts_at, {0x20, 6, 3, 4, 0, 3, 105, 1, 0, 0, 115, 0, 0, 0, 118, 3, 0, 0, 130, 2, 0, 0});  // the last row is not counted
+    put(tesla_timings_at, {0x10, 6, 5, tesla_timing_stride, 0, 0});
+    put(tesla_timing_row(0), {9, 5, 7, 18, 0, 17, 0, 10, 0, 5, 5, 3, 4, 7, 0});
+    put(tesla_timing_row(1), {14, 7, 11, 42, 0, 56, 0, 30, 0, 15, 16, 10, 10, 8, 2});
+    put(tesla_timing_row(3), {13, 7, 15, 41, 0, 52, 0, 28, 0, 13, 40, 9, 9, 11, 2});  // tRCDRD beyond its register field
+    put(tesla_timing_row(4), {1, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 1, 1, 1});          // no state uses it
+    for (const auto& [state, volts] : {std::pair{0u, 110u}, {2u, 115u}}) {
+        const size_t row = tesla_perf_at + tesla_header + state * tesla_stride;
+        rom[row + 7] = static_cast<uint8_t>(volts);
+        for (size_t strap = 0; strap < 8; ++strap) rom[row + 29 + strap * 11 + 1] = 0xff;
+        rom[row + 29 + 2 * 11 + 1] = state ? 1 : 0;
+        rom[row + 29 + 3 * 11 + 1] = state ? 3 : 0;
+        rom[row + 29 + 4 * 11 + 1] = state ? 2 : 9;  // row 2 is empty, row 9 is none
+    }
+    return rom;
+}
+
 // The same image with a memory frequency map and a boost table, whose values are a GTX 980's:
 // P8, P0, the display limits for every state, and two disabled entries.
 constexpr size_t legacy_boost_at = 0x700, legacy_boost_stride = 6 + 4 * 6;

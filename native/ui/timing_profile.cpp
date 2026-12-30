@@ -35,38 +35,42 @@ bool same_slot(const std::string& a,const std::string& b) {
 }
 void validate_snapshot(const dc_gpu_identity& id,const TimingSnapshot& s) {
     const auto slot=id_string(id.slot); (void)id_string(id.uuid);
-    if ((!id.nvapi_ok && !id.nvml_ok) || id.pairing_error[0] || !same_slot(slot,s.slot)) fail("Timing target identity is unavailable or mismatched");
-    std::string code=s.codename; std::transform(code.begin(),code.end(),code.begin(),[](unsigned char c){return static_cast<char>(std::toupper(c));});
-    if(!s.ok || !s.top_band || !s.memory_clock_stable || code.empty() || code.rfind("UNKNOWN",0)==0 ||
-       code.rfind("UNSUPPORTED",0)==0 || code.rfind("GENERIC",0)==0 ||
-       !s.memory_before_mhz || !s.memory_after_mhz || !*s.memory_before_mhz || s.memory_before_mhz!=s.memory_after_mhz ||
-       !s.pstate_before || !s.pstate_after || (*s.pstate_before!=0 && *s.pstate_before!=2) ||
-       (*s.pstate_after!=0 && *s.pstate_after!=2) || !s.offset_before || !s.offset_after || s.offset_before!=s.offset_after)
-        fail("Fresh qualified top-band timing capture required");
+    if ((!id.nvapi_ok && !id.nvml_ok) || id.pairing_error[0] || !same_slot(slot,s.slot)) fail("The card for these timings could not be identified");
+    if(!s.ok) fail(s.message.empty()?"The timings could not be read":s.message.c_str());
+    if(!s.top_band || !s.memory_clock_stable || !s.memory_before_mhz || !s.pstate_before || !s.pstate_after) fail("The card must be at P0 for its timings to be saved or loaded");
+    if(s.codename.empty()) fail("The chip of this card could not be identified");
     std::set<std::string> names, regs; std::set<uint32_t> offsets;
     for(const auto& w:s.broadcast) if(w.name.empty() || w.offset%4 || !regs.insert(w.name).second || !offsets.insert(w.offset).second)
         fail("Ambiguous timing register geometry");
     for(const auto& f:s.fields) {
         if(f.name.empty() || f.reg.empty() || !names.insert(f.name).second || f.hi>=32 || f.lo>f.hi) fail("Ambiguous timing field geometry");
-        const uint64_t maximum=(uint64_t{1} << (f.hi-f.lo+1))-1;
-        if(f.maximum!=maximum)fail("Invalid timing field width");
+        if(f.maximum!=(uint64_t{1} << (f.hi-f.lo+1))-1)fail("Invalid timing field width");
     }
 }
 struct Binding { const TimingField* field; const TimingWord* word; };
 Binding bind(const TimingSnapshot& s,const TimingProfileRequest& r) {
-    const auto f=std::find_if(s.fields.begin(),s.fields.end(),[&](const auto& x){return x.name==r.field;});
-    if(f==s.fields.end() || f->structural || f->inferred || f->overlapping || r.value>f->maximum)
-        fail("Timing field unavailable, unsafe or out of range");
-    for(const auto& other:s.fields) if(&other!=&*f && other.reg==f->reg && other.lo<=f->hi && f->lo<=other.hi)
+    const auto* f=timing_field(s,r.field);
+    if(!f || f->structural) fail((r.field+" is not a timing of this card").c_str());
+    if(r.value>f->maximum) fail((r.field+" must be 0 to "+std::to_string(f->maximum)).c_str());
+    for(const auto& other:s.fields) if(&other!=f && other.reg==f->reg && other.lo<=f->hi && f->lo<=other.hi)
         fail("Timing field overlaps another field");
     const auto w=std::find_if(s.broadcast.begin(),s.broadcast.end(),[&](const auto& x){return x.name==f->reg;});
-    if(w==s.broadcast.end() || (!w->confidence.empty() && w->confidence!="DOCUMENTED"))fail("Timing register unavailable or unconfirmed");
-    return {&*f,&*w};
+    if(w==s.broadcast.end())fail("Timing register unavailable");
+    return {f,&*w};
 }
 ProfileJson band(const TimingSnapshot& s) {
-    return {{"memory_mhz",*s.memory_before_mhz},{"pstate_before",*s.pstate_before},
-        {"pstate_after",*s.pstate_after},{"memory_offset",*s.offset_before}};
+    // Cards before Pascal may not report a memory offset.
+    return {{"memory_mhz",*s.memory_before_mhz},{"pstate_before",*s.pstate_before},{"pstate_after",*s.pstate_after},
+        {"memory_offset",s.offset_before?ProfileJson(*s.offset_before):ProfileJson()}};
 }
+// The clock a profile was saved at. A value either side does not know is no difference.
+void require_band(const TimingSnapshot& s,const ProfileJson* memory,const ProfileJson* pstate,const ProfileJson* offset) {
+    // Reported clocks may wander by a rounding step, as in TimingsService.
+    if(memory && !memory->is_null()) { const int64_t saved=unsigned_value(*memory),now=*s.memory_before_mhz; if(saved-now>5 || now-saved>5)fail("Timing profile memory clock changed"); }
+    if(pstate && !pstate->is_null() && unsigned_value(*pstate)!=*s.pstate_before)fail("Timing profile P-state changed");
+    if(offset && !offset->is_null() && s.offset_before && integer(*offset)!=*s.offset_before)fail("Timing profile memory offset changed");
+}
+const ProfileJson* member(const ProfileJson& j,const char* key) { return j.contains(key)?&j[key]:nullptr; }
 }
 ProfileJson capture_timing_profile(const dc_gpu_identity& id,const TimingSnapshot& snapshot,const std::vector<TimingProfileRequest>& requests) {
     validate_snapshot(id,snapshot); if(requests.empty())fail("Timing profile requires at least one field");
@@ -86,9 +90,7 @@ static std::vector<TimingProfileRequest> validate_native_timing_profile(const Pr
     if(string_value(target["uuid"])!=id_string(id.uuid) || !same_slot(string_value(target["slot"]),id_string(id.slot)) ||
        string_value(p["codename"])!=s.codename) fail("Timing profile target or layout changed");
     const auto& b=p["band"]; keys(b,{"memory_mhz","pstate_before","pstate_after","memory_offset"});
-    if(unsigned_value(b["memory_mhz"])!=*s.memory_before_mhz || unsigned_value(b["pstate_before"])!=*s.pstate_before ||
-       unsigned_value(b["pstate_after"])!=*s.pstate_after || integer(b["memory_offset"])!=*s.offset_before)
-        fail("Timing profile operating band changed");
+    require_band(s,&b["memory_mhz"],&b["pstate_before"],&b["memory_offset"]);
     const auto& fields=p["fields"]; if(!fields.is_array() || fields.empty() || fields.size()>s.fields.size())fail("Invalid timing profile field list");
     std::set<std::string> seen; std::vector<TimingProfileRequest> result; result.reserve(fields.size());
     for(const auto& item:fields) {
@@ -109,7 +111,7 @@ bool is_legacy_timing_profile(const ProfileJson& p){
  };
  // Only released format markers and informational metadata are recognized.
  // A scope or additional tuning field must never be silently discarded.
- if(!only(p,{"fields","_format","schema","version","name","description","slot","uuid","codename","pci_id","target","capture"}) ||
+ if(!only(p,{"fields","_format","schema","version","name","description","applies_to","slot","uuid","codename","pci_id","target","capture"}) ||
     !p.contains("fields") || !p["fields"].is_object())return false;
  if(p.contains("target")&&!only(p["target"],{"slot","uuid","codename","pci_id"}))return false;
  if(p.contains("capture")){
@@ -129,7 +131,6 @@ bool is_legacy_timing_profile(const ProfileJson& p){
 ProfileJson normalize_timing_profile(const ProfileJson& p,const dc_gpu_identity& id,const TimingSnapshot& s){
  if(p.is_object()&&p.contains("format")&&p["format"]=="druta-native-timing"){(void)validate_native_timing_profile(p,id,s);return p;}
  validate_snapshot(id,s);if(!is_legacy_timing_profile(p))fail("Unsupported timing profile or raw/partition snapshot");
- if(s.helper_token.empty())fail("Fresh current-helper identity required for legacy timing import");
  const bool upstream=p.contains("_format");
  if(upstream){if(!p.contains("name"))fail("nvtune profile name required");(void)string_value(p["name"]);if(!p.contains("slot"))fail("nvtune profile slot required");}
  if(p.contains("schema")){
@@ -146,21 +147,14 @@ ProfileJson normalize_timing_profile(const ProfileJson& p,const dc_gpu_identity&
  if(p.contains("capture")){const auto& c=p["capture"];if(!c.is_object())fail("Invalid timing capture metadata");identity_fields(c);if(c.contains("gpu"))identity_fields(c["gpu"]);
   if(c.contains("band")){const auto& b=c["band"];if(!b.is_object())fail("Invalid timing band metadata");
    if(b.contains("performance_band")&&(!b["performance_band"].is_boolean()||!b["performance_band"].get<bool>()))fail("Saved timing capture was not in a verified performance band");
-   if(b.contains("memory_mhz_reported")&&!b["memory_mhz_reported"].is_null()&&unsigned_value(b["memory_mhz_reported"])!=*s.memory_before_mhz)fail("Timing profile memory clock changed");
-   if(b.contains("pstate")&&!b["pstate"].is_null()&&(unsigned_value(b["pstate"])!=*s.pstate_before||unsigned_value(b["pstate"])!=*s.pstate_after))fail("Timing profile P-state changed");
-   if(b.contains("memory_offset")&&!b["memory_offset"].is_null()&&integer(b["memory_offset"])!=*s.offset_before)fail("Timing profile offset changed");
+   require_band(s,member(b,"memory_mhz_reported"),member(b,"pstate"),member(b,"memory_offset"));
   }
  }
- auto fold=[](std::string value){std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return value;};
- std::set<std::string> spellings;for(const auto& field:s.fields)if(!spellings.insert(fold(field.name)).second)fail("Case-conflicting helper fields");
- for(const auto& alias:s.aliases){if(alias.first.empty()||!spellings.insert(fold(alias.first)).second || std::none_of(s.fields.begin(),s.fields.end(),[&](const auto& f){return f.name==alias.second;}))fail("Ambiguous helper alias");}
  const auto& values=p["fields"];if(values.empty()||values.size()>s.fields.size())fail("Invalid timing profile field list");
- std::vector<TimingRequest> requests;std::set<std::string> seen;
+ std::vector<TimingRequest> requests;
  for(auto it=values.begin();it!=values.end();++it){const auto name=it.key();if(name.empty())fail("Empty timing field name");
   if(upstream&&std::any_of(name.begin(),name.end(),[](unsigned char c){return std::islower(c)!=0;}))fail("nvtune profile fields must be uppercase");
-  std::string canonical=name;const auto direct=std::find_if(s.fields.begin(),s.fields.end(),[&](const auto& f){return f.name==name;});
-  if(direct==s.fields.end()){const auto alias=std::find_if(s.aliases.begin(),s.aliases.end(),[&](const auto& a){return a.first==name;});if(alias==s.aliases.end())fail("Unknown or case-mismatched timing field");canonical=alias->second;}
-  TimingRequest request{canonical,unsigned_value(it.value())};if(!seen.insert(canonical).second)fail("Duplicate or conflicting timing field alias");(void)bind(s,request);requests.push_back(std::move(request));
+  TimingRequest request{name,unsigned_value(it.value())};(void)bind(s,request);requests.push_back(std::move(request));
  }
  return capture_timing_profile(id,s,requests);
 }
@@ -169,13 +163,7 @@ std::vector<TimingProfileRequest> validate_timing_profile(const ProfileJson& pro
 }
 ProfileJson capture_timing_editor_profile(const dc_gpu_identity& id,const TimingSnapshot& s,const std::vector<TimingRequest>& staged){
     validate_snapshot(id,s);std::vector<TimingRequest> values;
-    for(const auto& f:s.fields){
-        if(f.structural||f.inferred||f.overlapping)continue;
-        const auto w=std::find_if(s.broadcast.begin(),s.broadcast.end(),[&](const auto& word){return word.name==f.reg;});
-        if(w==s.broadcast.end()||(!w->confidence.empty()&&w->confidence!="DOCUMENTED"))continue;
-        bool overlap=false;for(const auto& other:s.fields)if(&other!=&f&&other.reg==f.reg&&other.lo<=f.hi&&f.lo<=other.hi)overlap=true;
-        if(!overlap)values.push_back({f.name,(w->value>>f.lo)&f.maximum});
-    }
+    for(const auto& f:s.fields)if(!f.structural)if(const auto value=timing_value(s,f.name))values.push_back({f.name,*value});
     std::set<std::string> seen;for(const auto& request:staged){
         if(!seen.insert(request.field).second)fail("Duplicate staged timing field");
         (void)bind(s,request);const auto found=std::find_if(values.begin(),values.end(),[&](const auto& r){return r.field==request.field;});
@@ -183,5 +171,39 @@ ProfileJson capture_timing_editor_profile(const dc_gpu_identity& id,const Timing
     }
     std::sort(values.begin(),values.end(),[](const auto& a,const auto& b){return a.field<b.field;});
     return capture_timing_profile(id,s,values);
+}
+std::optional<uint32_t> timing_profile_memory(const ProfileJson& p){
+    const auto of=[](const ProfileJson& o,const char* key)->std::optional<uint32_t>{
+        if(!o.is_object()||!o.contains("band")||!o["band"].is_object())return {};
+        const auto* clock=member(o["band"],key);
+        if(!clock||!clock->is_number_integer()||*clock<0||*clock>UINT32_MAX)return {};
+        return clock->get<uint32_t>();};
+    if(!p.is_object())return {};
+    if(const auto native=of(p,"memory_mhz"))return native;
+    return p.contains("capture")?of(p["capture"],"memory_mhz_reported"):std::nullopt;
+}
+std::vector<TimingRequest> timing_profile_values(const ProfileJson& p,const TimingSnapshot& s){
+    if(!s.ok)fail("The timings of this card have not been read yet");
+    const bool native=p.is_object()&&p.contains("format")&&p["format"]=="druta-native-timing";
+    if(!native&&!is_legacy_timing_profile(p))fail("This file is not a timing profile");
+    const auto same_chip=[&](const ProfileJson& o){
+        if(o.is_object()&&o.contains("codename")&&string_value(o["codename"])!=s.codename)
+            fail(("These timings were saved on a "+string_value(o["codename"])+" card; this one is a "+s.codename).c_str());};
+    same_chip(p);if(p.contains("target"))same_chip(p["target"]);
+    if(p.contains("capture")){same_chip(p["capture"]);if(p["capture"].is_object()&&p["capture"].contains("gpu"))same_chip(p["capture"]["gpu"]);}
+    std::vector<TimingRequest> values;std::set<std::string> seen;
+    const auto add=[&](const std::string& name,const ProfileJson& value){
+        if(!seen.insert(name).second)fail("Duplicate timing field");
+        // nvtune files list the internal fields as well; those stay as the card has them.
+        if(const auto* field=timing_field(s,name);field&&field->structural)return;
+        TimingRequest request{name,unsigned_value(value)};(void)bind(s,request);values.push_back(std::move(request));};
+    if(native){
+        if(!p.contains("fields")||!p["fields"].is_array())fail("Invalid timing profile field list");
+        for(const auto& item:p["fields"]){
+            if(!item.is_object()||!item.contains("field")||!item.contains("value"))fail("Invalid timing profile fields");
+            add(string_value(item["field"]),item["value"]);}
+    }else for(auto it=p["fields"].begin();it!=p["fields"].end();++it)add(it.key(),it.value());
+    if(values.empty())fail("This timing profile is empty");
+    return values;
 }
 }

@@ -266,7 +266,7 @@ TEST(current_an_invalid_record_hides_only_its_own_row) {
 }
 
 TEST(current_a_table_whose_blocks_disagree_is_not_read) {
-    const std::pair<u32, u32> damage[] = {{kControl, 3}, {kControl, 4}, {kStatus, 1}};  // header and mask words
+    const std::pair<u32, u32> damage[] = {{kControl, 4}, {kStatus, 1}};  // the mask words
     for (const auto& [op, word] : damage) {
         Bench bench;
         bench.driver.faults[{op, RmDriver::kEvery}].reply = [word = word](u32* packet) { packet[17 + word] ^= 1u << 14; };
@@ -275,6 +275,21 @@ TEST(current_a_table_whose_blocks_disagree_is_not_read) {
         CHECK_EQ(current_error(gpu, DC_CL_ERROR), "current-policy layout or mask differs from the measured ABI");
         CHECK(!set_current(gpu, 13, 200000).ok && bench.driver.sets.empty());
     }
+}
+
+TEST(current_another_programs_setting_in_the_header_is_kept) {
+    Bench bench;
+    dc_gpu* gpu = bench.open();
+    REQUIRE(currents(gpu).size() == 2);
+    bench.driver.control_header = {0x1234, 0x56, 1, 0x103};
+    CHECK_EQ(currents(gpu).size(), 2u);
+    // It moves again during the write.
+    bench.driver.faults[{kSet, 1}].change = [&] { bench.driver.control_header[0] = 0x9999; };
+    const std::vector<u32> wanted = expected_set(bench.driver, 13, 200000);
+    const auto out = set_current(gpu, 13, 200000);
+    CHECK_EQ(out.text, out.ok ? out.text : "the write is accepted");
+    REQUIRE(bench.driver.sets.size() == 1);
+    CHECK(bench.driver.sets[0].params == wanted);
 }
 
 TEST(current_a_renumbered_channel_is_not_called_the_core_rail) {

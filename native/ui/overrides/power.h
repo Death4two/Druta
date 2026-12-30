@@ -33,6 +33,10 @@ Json power_policy_contract(const Json& rows, const Json& architecture, const Jso
 std::vector<std::string> verify_power_policies(const Json& rows, const Json& changes, const Json& contracts,
                                                bool restore);
 
+// The changes the plan needs beside the requested ones: a BIOS with sets of power limits (power_set.*) holds
+// the loaded limits twice, and the driver uses those of the set. {} when there are none.
+Json power_set_changes(const Json& contracts);
+
 // ---- linked current -------------------------------------------------------------------------------------
 
 void validate_linked_observation(const Json& observation);

@@ -8,6 +8,7 @@
 #include "../voltage_limits.h"
 #include "../voltage_policy.h"
 #include "../voltage_requests.h"
+#include "older_layouts.h"
 #include "test.h"
 #include "voltage_fixture.h"
 
@@ -203,8 +204,7 @@ TEST(voltage_ceiling_refuses_what_it_cannot_bind) {
                    "differs from the reported OV limit"));
     CHECK(contains(refusal([&] { family.plan(gpu, with(ov, "equation", kCurve), change); }), "ROM binding"));
     CHECK(refuses([&] { family.plan(gpu, image({ov}), {{"voltage.0.OV.constant", 16777217}}); }));  // not a float32
-    CHECK(contains(refusal([&] { family.plan(gpu, image({ov}), {{"voltage.0.OV.constant", 1}, {"x", 1}}); }),
-                   "separately"));
+    CHECK(!family.plan(gpu, image({ov}), {{"voltage.0.OV.constant", 1175000}, {"power.2.default", 1}}).empty());
     CHECK(contains(refusal([&] { family.plan(gpu, image({alt}), addend); }), "not linked"));
     // Without the boost getter ALT is unavailable and OV is not.
     rig.boost_status = -104;
@@ -240,6 +240,34 @@ TEST(voltage_rel_edit_tolerates_only_the_limits_it_reaches) {
         rig.control = original;
         CHECK_EQ(family.verify(family.read(gpu), saved, true).size(), 1u);
     }
+}
+
+TEST(voltage_limits_of_both_families_are_checked_together) {
+    Rig rig;
+    dc_gpu* gpu = rig.open();
+    const Image rom = image({rel_field(0, "value"), constant_field(0, "OV", ov_row(0), 1150000, 0xFFFF)});
+    const Json changes{{"voltage.0.REL.value", 1000000}, {"voltage.0.OV.constant", 1175000}};
+    const Json ceiling = voltage_ceiling_family.plan(gpu, rom, changes), rel = voltage_rel_family.plan(gpu, rom, changes);
+    voltage_ceiling_family.validate_image(rom, changes, ceiling);
+    voltage_rel_family.validate_image(rom, changes, rel);
+    const Bytes original = rig.control;
+    const auto check = [&](bool restore) { return verify_voltage_limits(read_voltage_limits(gpu), ceiling, rel, restore); };
+    rig.load(ceiling["after"]["equations"]);
+    CHECK(contains(refusal([&] { check(false); }), "Loaded voltage equations"));  // REL is missing
+    const Bytes with_rel = unhex(rel["after"]["equations"]["control_hex"], original.size());
+    for (std::size_t i = 0; i < original.size(); ++i)
+        if (with_rel[i] != original[i]) rig.control[i] = with_rel[i];
+    CHECK_EQ(check(false), (std::vector<std::string>{"voltage.0.OV.constant", "voltage.0.REL.value"}));
+    Json wrong = read_voltage_limits(gpu);
+    wrong["policy"]["rails"]["0"]["policy_uv"]["overvoltage"] = 1150000;  // the new OV did not arrive
+    CHECK(refuses([&] { verify_voltage_limits(wrong, ceiling, rel, false); }));
+    CHECK(refuses([&] { check(true); }));
+    rig.control = original;
+    CHECK_EQ(check(true).size(), 2u);
+
+    Json other = rel;
+    other["before"]["boost_percent"] = 1;
+    CHECK(refuses([&] { check_voltage_pair(ceiling, other); }));
 }
 
 TEST(voltage_rel_refuses_unknown_dependants_and_a_different_definition) {
@@ -460,4 +488,16 @@ TEST(voltage_startup_adjustment_is_explicit_and_verified_twice) {
         altered[name] = value;
         CHECK(refuses([&] { validate_startup_receipt(altered, slot); }));
     }
+}
+
+TEST(voltage_reads_the_same_in_the_older_layouts) {
+    Rig rig;
+    rig.info[0x300] = rig.control[0x300] = 0;  // past the older capacity
+    rig.compare(40, 3);
+    dc_gpu* gpu = rig.open();
+    const Json limits = read_voltage_limits(gpu), requests = read_requests(gpu);
+    const fake::OlderDriver older(rig.transport);
+    CHECK(read_voltage_limits(gpu) == limits);
+    CHECK(read_requests(gpu) == requests);
+    CHECK(!older.asked.empty());
 }

@@ -24,6 +24,7 @@ void core_path_from_older_versions_is_ignored() {
     // Helper modes read the same list, so their argument positions hold.
     const auto helper = launch_arguments((exe + L" --weight-verify-child id" + old_core + L" expected path").c_str());
     CHECK(helper.size() == 5 && helper[1] == L"--weight-verify-child" && helper[3] == L"expected" && helper[4] == L"path");
+    CHECK(parse(L" --page bios --focused", o) && o.page == Page::bios);
     CHECK(!parse(L" --core", o)); // no value
 }
 void sign_in_task_takes_nothing_else() {
@@ -44,8 +45,11 @@ void refuses_what_it_does_not_understand() {
     const std::wstring result = L" --gpu 0000:03:00.0 --recovery-result C:\\result.json";
     CHECK(parse(result, o) && o.expected_uuid.empty() && !parse(result + L" --restore-xoc", o));
     CHECK(parse(result + L" --restore-xoc --expect-uuid GPU-1", o) && o.restore_modes.xoc);
+    CHECK(parse(result + L" --restore-max-clock --expect-uuid GPU-1", o) && o.restore_modes.max_clock && !o.restore_modes.xoc);
     CHECK(!parse(L" --width 100", o) && !parse(L" --scale 9", o) && !parse(L" --scale nan", o));
     CHECK(parse(L" --width 1280 --height 800 --scale 1.5", o) && o.width == 1280 && o.height == 800 && o.scale == 1.5f);
+    CHECK(parse(L" --theme neon --capture C:\\a.bmp", o) && o.neon && parse(L" --theme default --preview", o) && !o.neon);
+    CHECK(!parse(L" --theme neon", o) && !parse(L" --theme forest --preview", o)); // a normal start has the saved choice
     CHECK(!parse_launch_options({}, o));
 }
 void console_commands_run_without_a_window() {

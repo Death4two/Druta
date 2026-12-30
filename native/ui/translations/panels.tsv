@@ -22,74 +22,11 @@ Rail-limit requests unavailable	Limites por linha indisponíveis	供电轨限制
 Beware of your PSU's rating as you change power limit.	Confira a capacidade da fonte antes de alterar o limite de potência.	更改功耗上限时，请注意电源额定功率。	變更功耗上限時，請注意電源供應器額定功率。
 Max all	Máx. tudo	全部最大	全部最大
 Changing the board power limit can recalculate other requests. Values you set here are marked * and re-applied if recalculated. This preserves the request; the effective limit can still be lower because of other votes. Stock hands a policy back to the driver. Note a channel by its connector, or 'others' for your own words; a current row on a connector shows its current per 12 V wire, coloured: to 5 A white, 10 A yellow, 13 A red, above that crimson. The slot (PCIE) is judged as a whole: to 5.5 A white, 6.25 A yellow, 7 A red, above that crimson.	Ao alterar o limite da placa, outros pedidos podem ser recalculados. Os seus ajustes recebem * e são reaplicados após o recálculo. Outras restrições ainda podem reduzir o limite efetivo. Padrão devolve a política ao driver. Identifique cada canal pelo conector ou escolha “outros” para escrever uma nota. Corrente por fio de 12 V, em branco até 5 A, amarelo até 10 A, vermelho até 13 A e carmesim acima disso. Para o slot PCIE, use a corrente total, com limites de 5,5 A, 6,25 A e 7 A nas mesmas cores.	更改整卡功耗上限可能会重新计算其他请求。手动设置的值标有 *，重新计算后会再次应用。其他限制仍可能降低实际生效的上限。选择默认将策略交回驱动控制。按接口标记通道，或选“其他”自行备注。每根 12 V 导线的电流不超过 5 A 显示白色，至 10 A 为黄色，至 13 A 为红色，更高为深红色。PCIE 插槽按总电流判断，对应分界值为 5.5 A、6.25 A 和 7 A。	變更整卡功耗上限可能會重新計算其他請求。手動設定的值標有 *，重新計算後會再次套用。其他限制仍可能降低實際生效的上限。選擇預設會將原則交回驅動程式控制。依接頭標記通道，或選「其他」自行備註。每條 12 V 導線的電流不超過 5 A 顯示白色，至 10 A 為黃色，至 13 A 為紅色，更高為深紅色。PCIE 插槽依總電流判斷，對應分界值為 5.5 A、6.25 A 與 7 A。
-Raw capture diagnostic (does not authorize timing writes): %s	Diagnóstico da captura bruta (não autoriza gravar timings): %s	原始采集诊断（不允许写入时序）：%s	原始擷取診斷（不允許寫入時序）：%s
-Observed P-state: P%u to P%u	Estado observado: P%u a P%u	观测到的性能状态：P%u 至 P%u	觀測到的效能狀態：P%u 至 P%u
-Inspect raw capture diagnostic	Ver diagnóstico da captura bruta	查看原始采集诊断	檢視原始擷取診斷
-Captured adapter: %s | %s	Placa da captura: %s | %s	采集显卡：%s | %s	擷取顯示卡：%s | %s
-Memory stable: %s | current top band: %s	Memória estável: %s | faixa máxima atual: %s	显存稳定：%s | 当前最高频段：%s	記憶體穩定：%s | 目前最高頻段：%s
 yes	sim	是	是
-unconfirmed	não confirmado	未确认	未確認
-not established	não verificado	未确定	未確定
-Read-only captured values. This panel never replaces the qualified editor capture or stages fields.	Valores capturados apenas para leitura. Este painel não substitui a captura validada do editor nem prepara campos para gravação.	采集值只读。本面板不会替换编辑器中合格的采集数据或暂存字段。	擷取值唯讀。此面板不會取代編輯器中合格的擷取資料或暫存欄位。
-Address	Endereço	地址	位址
-Captured raw value	Valor bruto capturado	采集的原始值	擷取的原始值
-Evidence	Evidência	依据	依據
-Staged fields	Campos preparados	暂存字段	暫存欄位
-%s: -- -> %u (refresh required)	%s: -- -> %u (atualize)	%s：-- -> %u（需刷新）	%s：-- -> %u（需重新整理）
- change(s) to the memory controller	 mudança(s) ao controlador de memória	 项更改到显存控制器	 項變更至記憶體控制器
-Preview all staged	Prévia de tudo	预览所有暂存项	預覽所有暫存項目
 Restore captured initial	Restaurar captura inicial	恢复初次采集值	還原初始擷取值
-Write despite range warnings	Gravar apesar dos avisos de faixa	忽略范围警告并写入	忽略範圍警告並寫入
-The helper warns about a value outside its usual range, or below half of the current one, and Apply then writes nothing. Tick this to write exactly these values anyway; it turns off when they change. Any other warning still stops the write.	O auxiliar avisa quando um valor sai da faixa usual ou fica abaixo da metade do atual, e Aplicar não grava nada. Marque para gravar exatamente estes valores mesmo assim; a opção se desativa quando eles mudam. Qualquer outro aviso ainda impede a gravação.	当数值超出常用范围或低于当前值的一半时，辅助工具会发出警告，“应用”随即不写入。勾选后仍会写入这些确切的值；数值更改后自动取消勾选。其他任何警告仍会阻止写入。	當數值超出常用範圍或低於目前值的一半時，輔助工具會發出警告，「套用」隨即不寫入。勾選後仍會寫入這些確切的值；數值變更後自動取消勾選。其他任何警告仍會阻止寫入。
-Undo timing write	Desfazer gravação	撤销时序写入	復原時序寫入
-Save timing profile...	Salvar perfil de timings...	保存时序配置...	儲存時序設定檔...
-Load timing profile...	Carregar perfil de timings...	加载时序配置...	載入時序設定檔...
-clock moved — no ns	clock mudou — sem ns	频率已变，无法换算 ns	時脈已變，無法換算 ns
-encodes differently — not ns	outra codificação — sem ns	编码不同，无法换算 ns	編碼不同，無法換算 ns
 field	campo	字段	欄位
 register	registrador	寄存器	暫存器
-verdict	resultado	结果	結果
-Selected: %s	Selecionado: %s	已选：%s	已選：%s
-Field value	Valor do campo	字段值	欄位值
-Stage field	Preparar campo	暂存字段	暫存欄位
-Preview timing	Prévia do timing	预览时序	預覽時序
-Apply timing	Aplicar timing	应用时序	套用時序
-Preview %s: %u -> %u; selected bits only	Prévia %s: %u -> %u, só os bits selecionados	预览 %s：%u -> %u，仅限所选位	預覽 %s：%u -> %u，僅限所選位元
-NVTUNE NOT FOUND	NVTUNE NÃO ENCONTRADO	未找到 NVTUNE	找不到 NVTUNE
-NVTUNE'S DRIVER IS NOT RUNNING	O DRIVER DO NVTUNE NÃO ESTÁ EM EXECUÇÃO	NVTUNE 驱动未运行	NVTUNE 驅動程式未執行
-Point Druta at it:	Informe o caminho ao Druta	为 Druta 指定路径	為 Druta 指定路徑
-Let Windows load its driver:	Permita que o Windows carregue o driver	允许 Windows 加载驱动	允許 Windows 載入驅動程式
-Locate nvtune.exe...	Localizar nvtune.exe...	查找 nvtune.exe...	尋找 nvtune.exe...
-Read memory timings  (will hold P0)	Ler timings (manter P0)	读取显存时序（保持 P0）	讀取記憶體時序（維持 P0）
-Re-read timings	Reler timings	重新读取时序	重新讀取時序
-Auto-capture at P0	Captura automática em P0	P0 自动采集	P0 自動擷取
-nvtune helper and capture options	Auxiliar nvtune e opções de captura	nvtune 辅助工具和采集选项	nvtune 輔助工具與擷取選項
 Test signing setup...	Configurar assinatura de teste...	测试签名设置...	測試簽章設定...
-P0 capture V/F cap (mV)	Limite de V/F para captura em P0 (mV)	P0 采集 V/F 上限 (mV)	P0 擷取 V/F 上限 (mV)
-Cancel timing capture	Cancelar captura	取消时序采集	取消時序擷取
-Capture method: CUDA workload; actual P-state and band determine qualification.	Captura com carga CUDA. O estado de desempenho e a faixa reais determinam a validade.	采集方式为 CUDA 负载。以实际性能状态和频段判断是否合格。	擷取方式為 CUDA 負載。依實際效能狀態和頻段判斷是否合格。
-Release timing capture resources	Liberar recursos de captura	释放时序采集资源	釋放時序擷取資源
-Single-field preview and apply	Prévia e aplicação de um campo	预览并应用单个字段	預覽並套用單一欄位
-nvtune is a separate helper. Timing writes affect the current memory band; capture and a stable top band are required.	O nvtune é um auxiliar separado. A gravação afeta a faixa de memória atual e exige uma captura e estabilidade na faixa mais alta.	nvtune 是独立辅助工具。时序写入会影响当前显存频段，必须先采集数据并确认最高频段稳定。	nvtune 是獨立輔助工具。時序寫入會影響目前記憶體頻段，必須先擷取資料並確認最高頻段穩定。
-Read timings	Ler timings	读取时序	讀取時序
-No helper configured	Nenhum auxiliar configurado	尚未配置辅助工具	尚未設定輔助工具
-Capture at performance band	Capturar na faixa de desempenho	在高性能频段采集	在高效能頻段擷取
-Uses current P0 first, then a temporary hold or optional CUDA workload. Releases only this capture's hold.	Usa o P0 atual primeiro e depois uma retenção temporária ou carga CUDA opcional. Libera apenas a retenção desta captura.	优先使用当前 P0，之后可临时锁定或使用可选的 CUDA 负载。仅解除本次采集的锁定。	優先使用目前的 P0，之後可暫時鎖定或使用選用的 CUDA 負載。僅解除本次擷取的鎖定。
-Uses current P0 or an optional CUDA workload. Tuning holds remain disabled.	Usa o P0 atual ou uma carga CUDA opcional. Retenções de ajuste permanecem desativadas.	使用当前 P0 或可选的 CUDA 负载。调校锁定仍禁用。	使用目前的 P0 或選用的 CUDA 負載。調校鎖定仍停用。
-CUDA workload exit is unconfirmed. Retry cleanup before another capture.	Saída da carga CUDA não confirmada. Repita a limpeza antes de capturar novamente.	未确认 CUDA 负载已退出。请先重试清理再采集。	未確認 CUDA 負載已結束。請先重試清理再擷取。
-Auto-capture on stable P0 entry	Capturar ao entrar em P0 estável	进入稳定 P0 后自动采集	進入穩定 P0 後自動擷取
-Uses ordinary telemetry only; Pause and minimized refresh settings still apply. Does not acquire a hold.	Usa apenas a telemetria normal e respeita a pausa e a atualização com a janela minimizada. Não fixa P0.	仅使用常规遥测，遵循暂停和最小化刷新设置。不会锁定 P0。	僅使用一般遙測，遵循暫停與最小化重新整理設定。不會鎖定 P0。
-Helper: %s	Auxiliar: %s	辅助工具：%s	輔助工具：%s
-Captured initial means this connection's first qualified capture, not factory defaults. Values originate from captured broadcast fields; units and partition agreement require independent evidence.	A captura inicial é a primeira captura válida desta conexão. Não indica valores de fábrica. Os valores vêm de campos de broadcast capturados. Confirme as unidades e a concordância entre partições separadamente.	初始采集是此连接的首次合格采集，并非出厂值。数值来自采集的广播字段，单位及分区一致性须另行验证。	初始擷取是此連線的首次合格擷取，並非出廠值。數值來自擷取的廣播欄位，單位及分割區一致性須另行驗證。
-No current timing capture. Read timings to retry; staged edits are retained.	Sem captura atual. Leia os timings novamente. Os ajustes preparados foram mantidos.	当前没有时序采集数据。请重新读取时序，暂存的编辑已保留。	目前沒有時序擷取資料。請重新讀取時序，暫存的編輯已保留。
-Adapter %s | %s | memory %s | top band %s	Placa %s | %s | memória %s | faixa máxima %s	显卡 %s | %s | 显存 %s | 最高频段 %s	顯示卡 %s | %s | 記憶體 %s | 最高頻段 %s
-Details	Detalhes	详细信息	詳細資料
-Units: %s	Unidades: %s	单位：%s	單位：%s
- (differs)	 (difere)	 （不同）	 （不同）
-Staged timing fields	Timings preparados	暂存时序字段	暫存時序欄位
-No staged timing fields.	Nenhum timing preparado.	无暂存的时序字段。	無暫存的時序欄位。
-Revert staged edits	Descartar edições	撤销暂存的编辑	復原暫存的編輯
-Apply all staged	Aplicar tudo	应用所有暂存项	套用所有暫存項目
 Output mapping	Mapa de saídas	输出映射	輸出對應
 Use the mV mapping only for verified board wiring:\nOUT3 GPU, OUT1 memory, OUT2 PEX/PLL.\n-10 µA gives +10 mV GPU/memory or +66 mV PEX/PLL.	Só use mV se tiver verificado a ligação da placa\nOUT3 GPU, OUT1 memória, OUT2 PEX/PLL.\n-10 µA dá +10 mV na GPU/memória ou +66 mV em PEX/PLL.	仅在确认接线后使用 mV 映射：\nOUT3 GPU、OUT1 显存、OUT2 PEX/PLL。\n-10 µA 对应 GPU/显存 +10 mV 或 PEX/PLL +66 mV。	僅在確認接線後使用 mV 對應：\nOUT3 GPU、OUT1 記憶體、OUT2 PEX/PLL。\n-10 µA 對應 GPU/記憶體 +10 mV 或 PEX/PLL +66 mV。
 Select mV only after confirming this board's wiring and gains with a meter. Druta remembers this display choice for this card and controller.	Selecione mV só após conferir as conexões e os ganhos com um multímetro. O Druta memoriza esta opção para esta GPU e este controlador.	请先用万用表确认显卡接线和增益，再选择 mV。Druta 会记住此显卡和控制器的显示选项。	請先用電表確認顯示卡接線和增益，再選擇 mV。Druta 會記住此顯示卡和控制器的顯示選項。
@@ -101,7 +38,6 @@ iCX readback is the controller's voltage request, not a voltage measurement. Mov
 Close Classified before applying. Frequency, overcurrent protection and loadline settings are independent of voltage requests. Use a meter to verify physical voltage. Loading or restoring an iCX preset stages a preview; Apply iCX preset is explicit.	Feche o Classified antes de aplicar. Frequência, proteção contra sobrecorrente e loadline independem dos pedidos de tensão. Verifique a tensão com um multímetro. Carregar ou restaurar só prepara uma prévia. Aplique o ajuste iCX explicitamente.	应用前请关闭 Classified。频率、过流保护和负载线设置与电压请求相互独立。请用万用表验证实际电压。加载或恢复 iCX 预设仅供预览，需手动应用。	套用前請關閉 Classified。頻率、過電流保護和負載線設定與電壓請求相互獨立。請用電表驗證實際電壓。載入或還原 iCX 預設僅供預覽，需手動套用。
 One common offset request updates all five load-current states. Mixed programmed offsets remain distinct from the staged common request; inspect the load-state readback below. Verify the selected controller before Apply.	Um pedido comum atualiza os cinco estados de corrente. Confira abaixo os valores programados em cada estado, que podem diferir do pedido preparado. Verifique o controlador antes de aplicar.	共用偏移请求会更新全部五个负载电流状态。各状态已编程的偏移可能与暂存的共用请求不同，请查看下方读回值。应用前请确认控制器。	共用偏移請求會更新全部五個負載電流狀態。各狀態已寫入的偏移可能與暫存的共用請求不同，請查看下方讀回值。套用前請確認控制器。
 Absolute VID command. Auto returns control to GPU VID; the target request is separate from controller VOUT and physical voltage. Verify this connection before applying a manual target.	Comando VID absoluto. Auto devolve o controle ao VID da GPU. O pedido difere do VOUT do controlador e da tensão física. Verifique a conexão antes de aplicar um valor manual.	绝对 VID 命令。自动模式交回 GPU VID 控制。目标请求与控制器 VOUT 和实际电压分开显示。应用手动目标前请确认连接。	絕對 VID 命令。自動模式交回 GPU VID 控制。目標請求與控制器 VOUT 和實際電壓分開顯示。套用手動目標前請確認連線。
-Offset requests require an understood controller scale and a verified response. Readback is the stored offset; VOUT is reported separately. Unavailable scale or verification keeps writes disabled.	Os ajustes exigem escala conhecida e resposta verificada do controlador. A leitura mostra o ajuste armazenado. O VOUT é informado à parte. Sem escala ou verificação, a gravação fica bloqueada.	偏移请求需确认控制器比例并验证响应。读回的是已存偏移，VOUT 单独显示。比例未知或未验证时禁用写入。	偏移請求需確認控制器比例並驗證回應。讀回的是已存偏移，VOUT 單獨顯示。比例未知或未驗證時停用寫入。
 Slider / input stage only; readback is separate. Apply and reset affect the selected field. * = last confirmed read.	O controle e a entrada só preparam valores. Leitura separada. Aplicar e redefinir afetam o campo selecionado. * = última leitura confirmada.	滑块和输入框仅暂存值，读回值单独显示。应用与重置仅影响所选字段。* 为上次确认的读数。	滑桿和輸入框僅暫存值，讀回值單獨顯示。套用與重設僅影響所選欄位。* 為上次確認的讀數。
 Step %.0f %s	Passo %.0f %s	步长 %.0f %s	步幅 %.0f %s
 Select	Selecionar	选择	選擇
@@ -334,6 +270,7 @@ Policy %u: minimum %.3f W, rated %.3f W, maximum %.3f W	Política %u: mínimo %.
 Board maximum range: %d to %d W	Faixa máxima da placa: %d a %d W	整卡上限范围：%d 至 %d W	整卡上限範圍：%d 至 %d W
 Experiment range: %d..%d W (at most 10%% above this image's maximum)	Faixa experimental: %d..%d W (até 10%% acima do máximo da imagem)	实验范围：%d..%d W（最多高于此镜像上限 10%%）	實驗範圍：%d..%d W（最多高於此映像上限 10%%）
 Maximum (W)	Máximo (W)	最大值 (W)	最大值 (W)
+Back to the value Druta read first. That can already contain earlier tuning.	Volta ao primeiro valor lido pelo Druta, que já pode conter ajustes anteriores.	恢复为 Druta 首次读取的值，其中可能已包含之前的调整。	恢復為 Druta 首次讀取的值，其中可能已包含先前的調整。
 Initial	Inicial	初始	初始
 Validate local draft	Validar rascunho local	验证本地草稿	驗證本機草稿
 Preview maximum	Prévia do máximo	预览上限	預覽上限
@@ -513,6 +450,12 @@ Lock P0 and max fan	Fixar P0 e ventoinha máxima	锁定 P0 并将风扇调至最
 Holds P0, verifies the hold, then sets fan duty to 100%.\nClock offsets, power and voltage settings stay as set.\n\nMaximum core boost is not guaranteed by a performance-state hold.\nThis is a performance-state hold, not maximum\nboost. It keeps memory in its top band for timing work.\n\nUndo last write restores the fan but leaves P0 held.\nRelease P0, Clocks > Release, Reset controls, or exit drops\nthe hold. Fan duty stays manual until Auto or Reset controls.\nIf setting the fan fails, a newly acquired hold is released.	Mantém P0, verifica o estado e ajusta a ventoinha para 100%.\nPreserva os ajustes de clock, potência e tensão.\n\nManter P0 não garante boost máximo do núcleo.\nA memória permanece na faixa mais alta para\najustar os timings.\n\nDesfazer a última gravação restaura a ventoinha e mantém P0.\nLiberar P0, Clocks > Liberar, Redefinir controles ou sair solta P0.\nA ventoinha fica manual até Auto ou Redefinir controles.\nSe o ajuste da ventoinha falhar, uma nova trava será liberada.	锁定并验证 P0，然后将风扇设为 100%。\n保留已有的频率偏移、功耗和电压设置。\n\n锁定性能状态不保证核心达到最高 boost。\n此操作让显存保持最高频段，便于调整时序。\n\n撤销上次写入会恢复风扇，但继续保持 P0。\n释放 P0、频率 > 释放、重置控制或退出可解除锁定。\n风扇将保持手动模式，直至选择自动或重置控制。\n如果风扇设置失败，将解除新获得的锁定。	鎖定並驗證 P0，然後將風扇設為 100%。\n保留既有的時脈偏移、功耗與電壓設定。\n\n鎖定效能狀態不保證核心達到最高 boost。\n此操作讓記憶體維持最高頻段，方便調整時序。\n\n復原上次寫入會還原風扇，但繼續維持 P0。\n釋放 P0、時脈 > 釋放、重設控制或結束可解除鎖定。\n風扇會維持手動模式，直到選擇自動或重設控制。\n如果風扇設定失敗，將解除新取得的鎖定。
 \nManual fan control is unavailable; P0 + fan will not start.	\nSem controle manual da ventoinha, P0 + ventoinha não inicia.	\n风扇手动控制不可用，无法启动 P0 + 风扇。	\n風扇手動控制無法使用，無法啟動 P0 + 風扇。
 Release P0	Liberar P0	释放 P0	釋放 P0
+Disable adaptive clocking	Desligar clock adaptativo	关闭自适应时钟	關閉自適應時脈
+Enable adaptive clocking	Ligar clock adaptativo	启用自适应时钟	啟用自適應時脈
+Adaptive clocking: on	Clock adaptativo: ligado	自适应时钟：开启	自適應時脈：開啟
+Adaptive clocking: off	Clock adaptativo: desligado	自适应时钟：关闭	自適應時脈：關閉
+Adaptive clocking: not read	Clock adaptativo: não lido	自适应时钟：未读取	自適應時脈：未讀取
+With adaptive clocking on, the driver lowers the clocks when the card has little to do. Off asks it to stop doing that; the card then uses more power and runs warmer at idle.\n\nThis is a separate setting from Lock P0. It stays when Druta closes. Enable it here, or use Reset controls in the same session to put back what was set before.	Com o clock adaptativo ligado, o driver reduz os clocks quando a placa tem pouco a fazer. Desligar pede que ele pare de fazer isso; a placa então consome mais energia e fica mais quente em repouso.\n\nEste ajuste é separado de Fixar P0. Ele permanece quando o Druta é fechado. Ative-o aqui ou use Redefinir controles na mesma sessão para voltar ao que estava definido antes.	自适应时钟开启时，显卡负载很低时驱动会降低时钟。关闭即要求驱动不再这样做；显卡空闲时功耗和温度会更高。\n\n此设置与锁定 P0 相互独立。关闭 Druta 后仍会保留。可在此处重新启用，或在同一会话中使用重置控制恢复之前的设置。	自適應時脈開啟時，顯示卡負載很低時驅動程式會降低時脈。關閉即要求驅動程式不再這樣做；顯示卡閒置時功耗和溫度會更高。\n\n此設定與鎖定 P0 相互獨立。關閉 Druta 後仍會保留。可在此處重新啟用，或在同一工作階段中使用重設控制恢復先前的設定。
 Clock requests	Pedidos de clock	频率请求	時脈請求
 UUID unavailable	UUID indisponível	UUID 不可用	UUID 無法使用
 Session-only. Acquiring a lock first releases this app's other owned clock controls.	Só nesta sessão. Antes de fixar, o app libera os outros controles de clock que mantém.	仅本次会话有效。锁定前先释放本程序持有的其他频率控制。	僅本次工作階段有效。鎖定前先釋放本程式持有的其他時脈控制。
@@ -716,74 +659,7 @@ This read reports no live current for this policy.	Esta leitura não informa a c
 This read reports no live value for this power policy.	Esta leitura não informa o valor atual desta política de potência.	本次读取无该功耗策略的实时值。	本次讀取無此功耗原則的即時值。
 First line: reported value.\nSecond line: effective limit.	Primeira linha, valor informado.\nSegunda linha, limite efetivo.	第一行是报告值。\n第二行是有效上限。	第一行是回報值。\n第二行是有效上限。
 Import Python labels, select policies and preview their maxima before an explicit Apply.	Importe rótulos do Python, selecione as políticas e confira os máximos antes de aplicar.	导入 Python 标签，选择策略并预览上限，然后再手动应用。	匯入 Python 標籤，選擇原則並預覽上限，然後再手動套用。
-Choose an installed nvtune.exe to read memory timings	Escolha o nvtune.exe instalado para ler os timings da memória	请选择已安装的 nvtune.exe 以读取显存时序	請選擇已安裝的 nvtune.exe 以讀取記憶體時序
-Timing helper changed; staged fields cleared.	Auxiliar alterado. Campos preparados apagados.	时序辅助工具已更改，已清空暂存字段。	時序輔助工具已變更，已清空暫存欄位。
-Field cannot be staged from this capture.	Não é possível preparar o campo com esta captura.	无法使用本次采集数据暂存字段。	無法使用本次擷取資料暫存欄位。
-Staged locally; preview the whole selection before Apply.	Preparado localmente. Confira a prévia da seleção antes de aplicar.	已在本地暂存，应用前请预览全部所选项。	已在本機暫存，套用前請預覽全部所選項目。
-Saved timing profile: 	Perfil de timings salvo: 	已保存时序配置： 	已儲存時序設定檔：\s
-Wait for the timing capture to finish.	Aguarde o fim da captura.	请等待时序采集完成。	請等待時序擷取完成。
-Read memory timings before saving or loading a profile.	Leia os timings antes de salvar ou carregar um perfil.	保存或加载配置前，请读取显存时序。	儲存或載入設定檔前，請讀取記憶體時序。
-raw register snapshots have no confirmed timing layout; capture decoded timings first	A captura bruta não tem um layout de timings confirmado. Capture os timings decodificados primeiro.	原始寄存器快照无已确认的时序布局，请先采集解码后的时序。	原始暫存器快照無已確認的時序配置，請先擷取解碼後的時序。
-capture is not in the top memory band; capture performance timings before saving	A captura não é da faixa máxima de memória. Capture os timings de desempenho antes de salvar.	采集时显存未在最高频段。保存前请先采集高性能时序。	擷取時記憶體未在最高頻段。儲存前請先擷取高效能時序。
-no edits staged	sem edições preparadas	无暂存编辑	無暫存編輯
-no edits - every cell matches the register	sem edições, todas as células conferem com o registrador	无编辑，所有单元格均与寄存器一致	無編輯，所有儲存格皆與暫存器一致
-Timing readback unavailable; staged edits are preserved. Capture again before Apply.	Leitura indisponível. Edições mantidas. Capture novamente antes de aplicar.	无法读回时序，已保留暂存的编辑。应用前请重新采集。	無法讀回時序，已保留暫存的編輯。套用前請重新擷取。
-nothing to write - every field already holds that value	nada a gravar, todos os campos já têm esse valor	所有字段均已有相同值，无需写入	所有欄位皆已有相同值，無須寫入
-WRITING A TIMING REGISTER CAN HANG THE MACHINE AND CORRUPT VRAM. Measured on our hardware: GP102 (Pascal) accepts these writes; TU102 (Turing) rejects every one of them at the hardware. This connection's first qualified capture of THIS card is kept, and 'Restore captured initial' puts it back. Timings are selected per memory CLOCK BAND, so a write edits the band the card is in right now.	GRAVAR UM REGISTRADOR DE TIMING PODE TRAVAR O COMPUTADOR E CORROMPER A VRAM. Nos nossos testes, GP102 (Pascal) aceita essas gravações e TU102 (Turing) rejeita todas no hardware. A primeira captura válida desta placa nesta conexão é guardada. Use Restaurar captura inicial para recuperá-la. Os timings variam por faixa de clock da memória. A gravação altera a faixa em uso naquele momento.	写入时序寄存器可能导致死机和显存数据损坏。在我们的硬件上，GP102 (Pascal) 接受这些写入，TU102 (Turing) 在硬件层面全部拒绝。此连接会保留本卡的首次合格采集值，可用“恢复初次采集值”还原。时序按显存频段选择，写入会更改显卡当前所在频段。	寫入時序暫存器可能導致當機和記憶體資料損毀。在我們的硬體上，GP102 (Pascal) 接受這些寫入，TU102 (Turing) 在硬體層面全部拒絕。此連線會保留本卡的首次合格擷取值，可用「還原初始擷取值」還原。時序依記憶體頻段選擇，寫入會變更顯示卡目前所在頻段。
 Memory clock	Clock da memória	显存频率	記憶體時脈
-Memory offset request	Ajuste de memória solicitado	显存偏移请求	記憶體偏移請求
-raw driver units	unidades brutas do driver	驱动原始单位	驅動程式原始單位
-the top memory state	o estado máximo da memória	最高显存状态	最高記憶體狀態
-EDIT TIMINGS  ·  writes to the memory controller	EDITAR TIMINGS  ·  grava no controlador de memória	编辑时序  ·  写入显存控制器	編輯時序  ·  寫入記憶體控制器
-Edit the 'new value' column in the table below. A cell is green while it matches the register and red once it does not; only red rows are written.	Edite a coluna “novo valor”. Verde indica que o valor coincide com o registrador. Vermelho indica uma diferença. Só as linhas em vermelho serão gravadas.	请编辑下表的“新值”列。与寄存器一致时为绿色，不一致时为红色。只会写入红色行。	請編輯下表的「新值」欄。與暫存器一致時為綠色，不一致時為紅色。只會寫入紅色列。
-Apply to memory controller	Aplicar ao controlador de memória	应用到显存控制器	套用至記憶體控制器
-locked - tick 'Unlock controls' first	bloqueado, marque Desbloquear controles primeiro	已锁定，请先勾选“解锁控制”	已鎖定，請先勾選「解鎖控制」
-Writes the staged (red) rows. Enabled once 'Preview all staged' has checked exactly these values; controls must be unlocked.	Grava as linhas preparadas em vermelho. Desbloqueie os controles e valide esses valores em Prévia de tudo para ativar.	写入红色暂存行。需解锁控制并通过“预览所有暂存项”检查这些确切值后方可启用。	寫入紅色暫存列。需解鎖控制並透過「預覽所有暫存項目」檢查這些確切值後方可啟用。
-Captured initial means this connection's first qualified capture, not factory defaults.	A captura inicial é a primeira válida desta conexão e não indica os valores de fábrica.	初始采集指本次连接的首次合格采集，并非出厂值。	初始擷取指本次連線的首次合格擷取，並非出廠值。
-Save includes the captured values and your edits. Load replaces staged edits; review and Apply to write.	Salvar inclui os valores capturados e suas edições. Carregar substitui as edições preparadas. Revise e aplique para gravar.	保存包含采集值及你的编辑。加载会替换暂存编辑，请检查后应用以写入。	儲存包含擷取值及你的編輯。載入會取代暫存編輯，請檢查後套用以寫入。
-not writable: 	não gravável: 	不可写： 	不可寫：\s
-this register's offset is INFERRED, not observed	o deslocamento deste registrador foi inferido, sem observação direta	此寄存器偏移仅为推断，未经观测	此暫存器偏移僅為推斷，未經觀測
-structural - a training/phase value with no safe direction to nudge	valor estrutural de treino/fase sem direção segura para ajuste	结构性训练或相位值，无安全调整方向	結構性訓練或相位值，無安全調整方向
-its bit range overlaps another field	a faixa de bits se sobrepõe a outro campo	位范围与其他字段重叠	位元範圍與其他欄位重疊
-no captured value	sem valor capturado	无采集值	無擷取值
-Capture in the top memory band to edit; a write edits the band the card is in.	Capture na faixa máxima de memória para editar. A gravação altera a faixa em uso.	请在最高显存频段采集后编辑。写入会更改当前频段。	請在最高記憶體頻段擷取後編輯。寫入會變更目前頻段。
-Register geometry is unconfirmed by the helper; this field cannot be written.	O auxiliar não confirmou a estrutura do registrador. Não é possível gravar o campo.	辅助工具未确认寄存器布局，此字段不可写。	輔助工具未確認暫存器配置，此欄位不可寫。
-cycles	ciclos	周期	週期
-new value	novo valor	新值	新值
-ns at the capture clock	ns no clock da captura	采集频率下的 ns	擷取時脈下的 ns
-what it is	descrição	说明	說明
-Units: 	Unidades: 	单位： 	單位：\s
-no captured value for this field	sem captura para este campo	此字段没有采集值	此欄位沒有擷取值
-unknown timing layout; raw registers only	layout de timings desconhecido, só registradores brutos	时序布局未知，仅显示原始寄存器	時序配置未知，僅顯示原始暫存器
-The memory clock changed while these registers were being read, so there is no single clock to count them against. Capture again once it settles.	O clock da memória mudou durante a leitura dos registradores. Não há uma frequência única para a conversão. Capture de novo quando estabilizar.	读取寄存器时显存频率发生变化，无法按单一频率换算。请在稳定后重新采集。	讀取暫存器時記憶體時脈發生變化，無法依單一時脈換算。請在穩定後重新擷取。
-DECODED TIMINGS  ·  broadcast aperture	TIMINGS DECODIFICADOS  ·  broadcast	解码时序  ·  广播窗口	解碼時序  ·  廣播視窗
-DECODED TIMINGS  ·  broadcast aperture  ·  	TIMINGS DECODIFICADOS  ·  broadcast  ·  	解码时序  ·  广播窗口  ·  	解碼時序  ·  廣播視窗  ·\s\s
-, top clock band	, faixa máxima	，最高频段	，最高頻段
-DECODED TIMINGS  ·  IDLE STATE — NOT PERFORMANCE-RELEVANT	TIMINGS DECODIFICADOS  ·  OCIOSO — SEM RELEVÂNCIA PARA O DESEMPENHO	解码时序  ·  空闲状态，与性能无关	解碼時序  ·  閒置狀態，與效能無關
-PARTITION DIVERGENCE	DIVERGÊNCIA ENTRE PARTIÇÕES	分区差异	分割區差異
-partition	partição	分区	分割區
-broadcast	broadcast	广播	廣播
-this partition	esta partição	本分区	此分割區
-CAPTURES COMPARED  ·  cycle ratio vs clock ratio	COMPARAÇÃO DE CAPTURAS  ·  ciclos e clock	采集比较  ·  周期比与频率比	擷取比較  ·  週期比與時脈比
-Reading goes through nvtune's read-only subcommands: a read cannot carry a writing command line at all. Writing lives in one other path, and THIS TAB DRIVES IT - the Apply, Restore and Undo buttons below are that path.	A leitura usa apenas subcomandos de leitura do nvtune e nunca pode incluir um comando de gravação. A gravação usa outro caminho, acionado pelos botões Aplicar, Restaurar e Desfazer desta aba.	读取仅使用 nvtune 的只读子命令，不能包含写入命令。写入走单独的路径，由本页的应用、恢复和撤销按钮触发。	讀取僅使用 nvtune 的唯讀子命令，不能包含寫入命令。寫入走獨立路徑，由本頁的套用、還原與復原按鈕觸發。
-This register editor uses nvtune to read and write the framebuffer-partition memory timings. nvtune is a separate program with its own kernel driver.	Este editor usa o nvtune para ler e gravar timings nas partições do framebuffer. O nvtune é um programa separado com seu próprio driver de kernel.	本寄存器编辑器使用 nvtune 读写帧缓冲分区的显存时序。nvtune 是独立程序，自带内核驱动。	此暫存器編輯器使用 nvtune 讀寫畫面緩衝分割區的記憶體時序。nvtune 是獨立程式，自帶核心驅動程式。
-nvtune.exe was found, but its kernel driver is not running. The register editor needs that driver. The driver is signed with a self-signed test certificate, which Windows will not load unless the machine is in test signing mode.	O nvtune.exe foi localizado, mas o driver de kernel necessário para o editor não está em execução. O driver usa um certificado de teste autoassinado e o Windows só o carrega no modo de assinatura de teste.	已找到 nvtune.exe，但寄存器编辑器所需的内核驱动未运行。该驱动使用自签名测试证书，Windows 仅在测试签名模式下载入。	已找到 nvtune.exe，但暫存器編輯器所需的核心驅動程式未執行。該驅動程式使用自我簽署的測試憑證，Windows 僅在測試簽章模式下載入。
-\n\nIts kernel driver service 'nvtunedrv' is also not running (state: 	\n\nO serviço de driver 'nvtunedrv' também não está em execução (estado: 	\n\n内核驱动服务 'nvtunedrv' 也没有运行（状态： 	\n\n核心驅動程式服務 'nvtunedrv' 也未執行（狀態：\s
-nvtune.exe is present	nvtune.exe encontrado	已找到 nvtune.exe	已找到 nvtune.exe
- but its kernel driver service 'nvtunedrv' is not running (state: 	 mas o serviço de driver 'nvtunedrv' está parado (estado: 	 但内核驱动服务 'nvtunedrv' 未运行（状态： 	 但核心驅動程式服務 'nvtunedrv' 未執行（狀態：\s
-). It maps the GPU's BAR0 FBPA aperture for the nvtune register editor. Start it from an elevated prompt:  sc start nvtunedrv	). Ele mapeia a abertura BAR0 FBPA da GPU para o editor nvtune. Inicie em um prompt de administrador com sc start nvtunedrv	）。此服务为 nvtune 寄存器编辑器映射 GPU 的 BAR0 FBPA 窗口。请在管理员命令提示符中运行 sc start nvtunedrv	）。此服務為 nvtune 暫存器編輯器對應 GPU 的 BAR0 FBPA 視窗。請在系統管理員命令提示字元中執行 sc start nvtunedrv
-\n\nThe nvtune register editor is unavailable until its helper and driver are ready.	\n\nO editor de registradores exige o auxiliar e o driver prontos.	\n\n辅助工具和驱动就绪后才能使用 nvtune 寄存器编辑器。	\n\n輔助工具與驅動程式就緒後才能使用 nvtune 暫存器編輯器。
-nvtune is a separate program by Sebastian Marrufo, GPL-3.0-or-later, not shipped with Druta:	O nvtune é um programa separado de Sebastian Marrufo (GPL-3.0-or-later). Não acompanha o Druta.	nvtune 是 Sebastian Marrufo 的独立程序，使用 GPL-3.0-or-later 许可，未随 Druta 分发。	nvtune 是 Sebastian Marrufo 的獨立程式，採用 GPL-3.0-or-later 授權，未隨 Druta 發布。
-The nvtune register editor needs its BAR0 driver. Its driver is self-signed, so loading it costs Secure Boot, Memory Integrity and driver-signature enforcement, machine-wide. Read what the button says before you use it.	O editor nvtune exige seu driver BAR0 autoassinado. Carregá-lo afeta o Secure Boot, a Integridade da Memória e a imposição da assinatura de drivers em todo o computador. Leia o aviso do botão antes de usá-lo.	nvtune 寄存器编辑器需要自签名 BAR0 驱动。加载它需要在整台电脑上放弃安全启动、内存完整性和强制驱动签名保护。使用前请阅读按钮说明。	nvtune 暫存器編輯器需要自我簽署的 BAR0 驅動程式。載入時必須在整台電腦上放棄安全開機、記憶體完整性和強制驅動程式簽章保護。使用前請閱讀按鈕說明。
-Helper: 	Auxiliar: 	辅助工具： 	輔助工具：\s
-The blue read uses current P0 first, then a temporary hold or optional CUDA workload. Releases only this capture's hold.	O botão azul usa primeiro P0 atual, depois trava temporária ou carga CUDA opcional. Libera apenas a trava desta captura.	蓝色按钮优先使用当前 P0，再临时锁定或使用可选 CUDA 负载。仅释放本次采集的锁定。	藍色按鈕優先使用目前 P0，再暫時鎖定或使用選用 CUDA 負載。僅釋放本次擷取的鎖定。
-The blue read uses current P0 or an optional CUDA workload. Tuning holds remain disabled.	O botão azul usa P0 atual ou carga CUDA opcional. Travas de ajuste permanecem desativadas.	蓝色按钮使用当前 P0 或可选 CUDA 负载。调校锁定保持禁用。	藍色按鈕使用目前 P0 或選用 CUDA 負載。調校鎖定維持停用。
-Auto-capture at P0 uses ordinary telemetry only; Pause and minimized refresh settings still apply.	A captura automática em P0 usa só telemetria normal e respeita a pausa e a atualização ao minimizar.	P0 自动采集仅使用常规遥测，遵循暂停和最小化刷新设置。	P0 自動擷取僅使用一般遙測，遵循暫停與最小化重新整理設定。
-  reading at P0…	  lendo em P0…	  正在 P0 读取…	  正在 P0 讀取…
-  inducing GPU load…	  gerando carga na GPU…	  正在增加 GPU 负载…	  正在增加 GPU 負載…
-  reading…	  lendo…	  正在读取…	  正在讀取…
-  locating nvtune…	  localizando nvtune…	  正在查找 nvtune…	  正在尋找 nvtune…
-stable	estável	稳定	穩定
 GPU offset (OUT3)	Ajuste de GPU (OUT3)	GPU 偏移 (OUT3)	GPU 偏移 (OUT3)
 Memory offset (OUT1)	Ajuste de memória (OUT1)	显存偏移 (OUT1)	記憶體偏移 (OUT1)
 PEX-PLL offset (OUT2)	Ajuste PEX-PLL (OUT2)	PEX-PLL 偏移 (OUT2)	PEX-PLL 偏移 (OUT2)
@@ -991,7 +867,7 @@ The loaded P-state to LPWR mapping and configured DFPR/MS DIFR support. These va
 DIFR configuration read unavailable: %s	Leitura da configuração DIFR indisponível: %s	DIFR 配置读取不可用：%s	DIFR 設定讀取無法使用：%s
 Previous read; refresh failed:	Leitura anterior; a atualização falhou:	之前的读取；刷新失败：	先前的讀取；重新整理失敗：
 Change BIOS defaults, ranges, and driver model inputs used when the GPU starts.	Altere os padrões e faixas da BIOS e as entradas de modelo do driver usados quando a GPU inicia.	更改 GPU 启动时使用的 BIOS 默认值、范围和驱动模型输入。	變更 GPU 啟動時使用的 BIOS 預設值、範圍和驅動程式模型輸入。
-Apply restarts the selected GPU and reopens Druta. Windows stays running. Changes persist until restored. Runtime tuning profiles are not reapplied.	Aplicar reinicia a GPU selecionada e reabre o Druta. O Windows continua em execução. As mudanças persistem até serem restauradas. Os perfis de ajuste em execução não são reaplicados.	应用会重启所选 GPU 并重新打开 Druta。Windows 会继续运行。更改会一直保留，直到恢复。运行时调校配置不会重新应用。	套用會重新啟動所選 GPU 並重新開啟 Druta。Windows 會繼續執行。變更會一直保留，直到還原。執行階段調校設定檔不會重新套用。
+Apply restarts the selected GPU and reopens Druta. Windows stays running. Changes persist until restored. Your clock, voltage, power and fan settings are set again afterwards.	Aplicar reinicia a GPU selecionada e reabre o Druta. O Windows continua em execução. As alterações persistem até serem restauradas. Depois, suas configurações de clock, tensão, energia e ventoinha são aplicadas novamente.	应用会重启所选 GPU 并重新打开 Druta。Windows 保持运行。更改会一直保留到还原为止。之后会重新应用您的频率、电压、功耗和风扇设置。	套用會重新啟動所選 GPU 並重新開啟 Druta。Windows 保持執行。變更會一直保留到還原為止。之後會重新套用您的時脈、電壓、功耗和風扇設定。
 Read fields to inspect this adapter.	Leia os campos para examinar esta placa.	读取字段以检查此显卡。	讀取欄位以檢查此顯示卡。
 Last device recovery (historical): %s	Última recuperação do dispositivo (histórico): %s	上次设备恢复（历史）：%s	上次裝置復原（歷史）：%s
 If Druta or this GPU does not start, run Druta with --registry-recover %s to restore the saved settings.	Se o Druta ou esta GPU não iniciar, execute o Druta com --registry-recover %s para restaurar as configurações salvas.	如果 Druta 或此 GPU 无法启动，请使用 --registry-recover %s 运行 Druta 以恢复已保存的设置。	如果 Druta 或此 GPU 無法啟動，請使用 --registry-recover %s 執行 Druta 以還原已儲存的設定。
@@ -1014,15 +890,19 @@ Boost limit	Limite de boost	提升频率限制	加速時脈限制
 boost limit	limite de boost	提升频率限制	加速時脈限制
 Boost ratio to GPC	Razão de boost para GPC	提升时相对 GPC 的比例	加速時相對 GPC 的比例
 A boost minimum is above its maximum.	Um mínimo de boost está acima do máximo.	提升频率最小值高于最大值。	加速時脈最小值高於最大值。
-Voltages set by the board's own controllers. Auto, Stock and Zero give a rail back to the GPU or the board. While the GPU still controls a rail, the first value cannot be lower than the most the GPU may ask for.	Tensões definidas pelos controladores da própria placa. Auto, Stock e Zero devolvem o rail à GPU ou à placa. Enquanto a GPU controlar um rail, o primeiro valor não pode ser menor que o máximo que a GPU pode pedir.	由显卡板载控制器设置的电压。Auto、Stock 和 Zero 会将供电轨交还给 GPU 或显卡。当供电轨仍由 GPU 控制时，首个数值不能低于 GPU 可能请求的最高电压。	由顯示卡板載控制器設定的電壓。Auto、Stock 和 Zero 會將供電軌交還給 GPU 或顯示卡。當供電軌仍由 GPU 控制時，首個數值不能低於 GPU 可能請求的最高電壓。
+These sliders set XBAR and SYS on GTX 10; the lowest of ratio, P0 maximum and maximum for all states counts. There is no live offset slider: on the cards tested, the driver stored such an offset but the clocks did not move.	Estes controles definem XBAR e SYS na GTX 10; vale o menor entre a razão, o máximo de P0 e o máximo para todos os estados. Não há controle de offset ao vivo: nas placas testadas, o driver guardou esse offset, mas os clocks não mudaram.	在 GTX 10 上用这些滑块设置 XBAR 和 SYS；比例、P0 最大值和所有状态最大值中最低者生效。没有实时偏移滑块：在测试过的显卡上，驱动保存了该偏移，但频率没有变化。	在 GTX 10 上用這些滑桿設定 XBAR 和 SYS；比例、P0 最大值和所有狀態最大值中最低者生效。沒有即時偏移滑桿：在測試過的顯示卡上，驅動儲存了該偏移，但時脈沒有變化。
+XBAR and SYS maximum (all states)	Máximo de XBAR e SYS (todos os estados)	XBAR 和 SYS 最大值（所有状态）	XBAR 和 SYS 最大值（所有狀態）
+%s should stop at %.1f MHz: raise its maximum for all states.	%s deve parar em %.1f MHz: aumente seu máximo para todos os estados.	%s 应停在 %.1f MHz：请提高其所有状态最大值。	%s 應停在 %.1f MHz：請提高其所有狀態最大值。
+%s should stop at %.1f MHz: raise its P0 maximum.	%s deve parar em %.1f MHz: aumente seu máximo de P0.	%s 应停在 %.1f MHz：请提高其 P0 最大值。	%s 應停在 %.1f MHz：請提高其 P0 最大值。
+Voltages set by the board's own controllers. Auto, Stock and Zero give a rail back to the GPU or the board. On Auto, a slider starts at the most the GPU may ask for. A lower value can crash the GPU under load.	Tensões definidas pelos controladores da própria placa. Auto, Stock e Zero devolvem o rail à GPU ou à placa. Em Auto, o controle começa no máximo que a GPU pode pedir. Um valor menor pode travar a GPU sob carga.	由显卡板载控制器设置的电压。Auto、Stock 和 Zero 会将供电轨交还给 GPU 或显卡。处于 Auto 时，滑块从 GPU 可能请求的最高电压开始。更低的数值可能导致 GPU 在负载下崩溃。	由顯示卡板載控制器設定的電壓。Auto、Stock 和 Zero 會將供電軌交還給 GPU 或顯示卡。處於 Auto 時，滑桿從 GPU 可能請求的最高電壓開始。更低的數值可能導致 GPU 在負載下當機。
 Memory voltage	Tensão da memória	显存电压	顯示記憶體電壓
 Always use the high memory voltage	Usar sempre a tensão alta da memória	始终使用较高的显存电压	一律使用較高的顯示記憶體電壓
 This card has no settings here. They start with the GTX 10 series.	Esta placa não tem ajustes aqui. Eles começam na série GTX 10.	此显卡在这里没有设置。这些设置从 GTX 10 系列开始。	此顯示卡在這裡沒有設定。這些設定從 GTX 10 系列開始。
 Keep the memory at the higher of its two voltages at every memory clock, after a GPU restart. Off removes the setting and the driver decides by itself; with some memory it already uses the higher voltage. The driver does not report which voltage is set, so check it with a meter. Not tested on a card.	Mantém a memória na mais alta de suas duas tensões em todos os clocks de memória, após reiniciar a GPU. Desligado remove o ajuste e o driver decide sozinho; com algumas memórias ele já usa a tensão mais alta. O driver não informa qual tensão está ativa, então confira com um multímetro. Não testado em nenhuma placa.	GPU 重启后，在所有显存频率下都让显存保持两种电压中较高的一种。关闭会移除此设置，由驱动自行决定；对某些显存，驱动本来就使用较高电压。驱动不会报告当前电压，请用万用表确认。尚未在显卡上测试。	GPU 重新啟動後，在所有記憶體時脈下都讓記憶體保持兩種電壓中較高的一種。關閉會移除此設定，由驅動程式自行決定；對某些記憶體，驅動程式本來就使用較高電壓。驅動程式不會回報目前電壓，請用電錶確認。尚未在顯示卡上測試。
 The driver does not report the memory voltage. After the restart only the registry value and the GPU are checked.	O driver não informa a tensão da memória. Após o reinício, só o valor do registro e a GPU são verificados.	驱动不会报告显存电压。重启后只检查注册表值和 GPU。	驅動程式不會回報記憶體電壓。重新啟動後只檢查登錄值與 GPU。
-Every voltage control of this card.	Todos os controles de tensão desta placa.	此显卡的所有电压控制。	此顯示卡的所有電壓控制。
+The voltage controls of this card.	Os controles de tensão desta placa.	此显卡的电压控制。	此顯示卡的電壓控制。
 Power and cooling	Energia e refrigeração	功耗与散热	功耗與散熱
-Offsets and rail limits	Offsets e limites das linhas	偏移与供电轨限制	偏移與供電軌限制
+The board voltage controller is on Daily tuning. Here you can type in its port and address.	O controlador de tensão da placa está em Ajuste diário. Aqui você pode digitar a porta e o endereço.	板载电压控制器位于“日常调校”。在此可手动输入其端口和地址。	板載電壓控制器位於「日常調校」。在此可手動輸入其連接埠和位址。
 Board voltage controller (I2C)	Controlador de tensão da placa (I2C)	板载电压控制器 (I2C)	板載電壓控制器 (I2C)
 Power or current limit	Limite de potência ou corrente	功耗或电流限制	功耗或電流限制
 Limit %d	Limite %d	限制 %d	限制 %d
@@ -1046,3 +926,123 @@ Last result:	Último resultado:	上次结果：	上次結果：
 Clock step	Passo de clock	时钟档位	時脈檔位
 Voltage at this clock step	Tensão neste passo de clock	此时钟档位的电压	此時脈檔位的電壓
 The driver picks the voltage of a clock step between its minimum and maximum. Raise the minimum to ask for more voltage at that clock.	O driver escolhe a tensão de um passo de clock entre o mínimo e o máximo. Aumente o mínimo para pedir mais tensão nesse clock.	驱动会在最小值和最大值之间选择时钟档位的电压。提高最小值可在该时钟下请求更高电压。	驅動程式會在最小值與最大值之間選擇時脈檔位的電壓。提高最小值可在該時脈下要求更高電壓。
+Voltage of the performance states	Tensão dos estados de desempenho	性能状态的电压	效能狀態的電壓
+P%d total with the BIOS correction: %.2f to %.2f mV	Total de P%d com a correção do BIOS: %.2f a %.2f mV	P%d 加上 BIOS 修正后的总电压：%.2f 至 %.2f mV	P%d 加上 BIOS 修正後的總電壓：%.2f 至 %.2f mV
+Raise the minimum and the maximum to ask for more voltage in that state. The driver should use it only if it is above the voltage of the clock step.	Aumente o mínimo e o máximo para pedir mais tensão nesse estado. O driver só deve usá-la se estiver acima da tensão do passo de clock.	同时提高最小值和最大值，可在该状态下请求更高电压。只有当它高于时钟档位的电压时，驱动才应使用它。	同時提高最小值與最大值，可在該狀態下要求更高電壓。只有當它高於時脈檔位的電壓時，驅動程式才應使用它。
+Auto connect	Conectar automaticamente	自动连接	自動連線
+When a card opens, look for the controller Druta remembers for it,\nor else the one known for its board maker, and connect.\nThis only reads. Changing a voltage still needs I2C rail.\nDruta remembers this choice.	Quando uma placa é aberta, procura o controlador que o Druta lembra dela\nou, se não houver, o conhecido do fabricante, e conecta.\nIsto só lê. Para mudar uma tensão ainda é preciso ativar Linha I2C.\nO Druta lembra esta escolha.	打开显卡时，查找 Druta 为其记住的控制器，\n否则查找该板卡厂商的已知控制器并连接。\n此操作只读取。更改电压仍需启用 I2C 供电轨。\nDruta 会记住此选择。	開啟顯示卡時，尋找 Druta 為其記住的控制器，\n否則尋找該板卡廠商的已知控制器並連線。\n此操作只讀取。變更電壓仍需啟用 I2C 供電軌。\nDruta 會記住此選擇。
+Not shown, because this card gives no values: %s. Device > Refresh capabilities looks again.	Não exibido, pois esta placa não fornece valores: %s. Dispositivo > Atualizar recursos disponíveis verifica de novo.	未显示，因为此显卡没有提供数值：%s。可通过“设备”菜单中的“刷新可用功能”重新检查。	未顯示，因為此顯示卡沒有提供數值：%s。可透過「裝置」選單中的「更新可用功能」再次檢查。
+Voltage offsets	Offsets de tensão	电压偏移	電壓偏移
+What this card reports now.	O que esta placa informa agora.	此显卡当前报告的数据。	此顯示卡目前回報的資料。
+%s: see the BIOS page.	%s: veja a página BIOS.	%s：请见 BIOS 页面。	%s：請見 BIOS 頁面。
+Read BIOS values	Ler valores do BIOS	读取 BIOS 数值	讀取 BIOS 數值
+%.1f %% of the %.0f W in this BIOS	%.1f %% dos %.0f W deste BIOS	%.1f %%（以此 BIOS 的 %.0f W 为准）	%.1f %%（以此 BIOS 的 %.0f W 為準）
+The limits, clocks and timings from this card's BIOS. Druta does not write the BIOS chip; changes are loaded with a restart of the graphics driver.	Os limites, clocks e temporizações do BIOS desta placa. O Druta não grava o chip do BIOS; as mudanças são carregadas ao reiniciar o driver gráfico.	此显卡 BIOS 中的限制、频率和时序。Druta 不会写入 BIOS 芯片；更改通过重启显卡驱动加载。	此顯示卡 BIOS 中的限制、頻率和時序。Druta 不會寫入 BIOS 晶片；變更透過重新啟動顯示驅動程式載入。
+BIOS clocks	Clocks do BIOS	BIOS 频率	BIOS 頻率
+? = inferred name. 2CLK rows count at twice the real clock. B is not proof of the physical clock. Hover here for details.	? = nome inferido. As linhas 2CLK contam o dobro do clock real. B não prova o clock físico. Passe o mouse aqui para ver detalhes.	? = 推断的名称。2CLK 行按实际频率的两倍计数。B 不能证明物理频率。将鼠标悬停在此处查看详情。	? = 推斷的名稱。2CLK 列以實際時脈的兩倍計數。B 不能證明實體時脈。將滑鼠停在此處查看詳情。
+This card reports no clock domain.	Esta placa não informa nenhum domínio de clock.	此显卡未报告任何频率域。	此顯示卡未回報任何時脈域。
+Live voltages	Tensões ao vivo	实时电压	即時電壓
+measured by the board, once a second	medidas pela placa, uma vez por segundo	由显卡测量，每秒一次	由顯示卡測量，每秒一次
+paused: I2C rail is off	pausado: trilho I2C desativado	已暂停：I2C 电压轨已关闭	已暫停：I2C 電壓軌已關閉
+Read from the voltage controller, in steps of %.1f mV. Not a calibrated measurement.	Lido do controlador de tensão, em passos de %.1f mV. Não é uma medição calibrada.	从电压控制器读取，步进 %.1f mV。并非经过校准的测量值。	從電壓控制器讀取，步進 %.1f mV。並非經過校準的測量值。
+min %.0f   max %.0f	mín. %.0f   máx. %.0f	最小 %.0f   最大 %.0f	最小 %.0f   最大 %.0f
+Reset min / max	Zerar mín. / máx.	重置最小 / 最大值	重設最小 / 最大值
+Power limit (%)	Limite de potência (%)	功耗上限 (%)	功耗上限 (%)
+BIOS clocks in this profile	Clocks do BIOS neste perfil	此配置中的 BIOS 频率	此設定檔中的 BIOS 時脈
+Timing or clock changes typed elsewhere on this page are not included. They are lost when Druta restarts.	As alterações de tempos ou clocks digitadas em outra parte desta página não estão incluídas. Elas se perdem quando o Druta reinicia.	在此页面其他位置输入的时序或频率更改不包含在内，Druta 重新启动后将会丢失。	在此頁面其他位置輸入的時序或時脈變更不包含在內，Druta 重新啟動後將會遺失。
+Present board power, in percent of the driver's reference.	Potência atual da placa, em porcentagem da referência do driver.	当前整卡功耗，以驱动程序参考值的百分比表示。	目前整卡功耗，以驅動程式參考值的百分比表示。
+The driver can ask for at most %.2f mV on this card. The BIOS has no higher setting for the voltage chip, so a higher offset or limit adds nothing. For more, use the I2C regulator section if it finds the chip.	O driver pode pedir no máximo %.2f mV nesta placa. O BIOS não tem um ajuste maior para o chip de tensão, então um deslocamento ou limite maior não acrescenta nada. Para mais, use a seção do regulador I2C se ela encontrar o chip.	在此显卡上，驱动程序最多只能请求 %.2f mV。BIOS 没有为电压芯片提供更高的设置，因此更高的偏移或限制不起作用。如需更高电压，请在 I2C 稳压器部分找到该芯片后使用它。	在此顯示卡上，驅動程式最多只能要求 %.2f mV。BIOS 沒有為電壓晶片提供更高的設定，因此更高的偏移或限制不起作用。如需更高電壓，請在 I2C 穩壓器部分找到該晶片後使用它。
+Voltage regulator	Regulador de tensão	稳压器	穩壓器
+Fan channels in use	Canais de ventoinha em uso	使用的风扇通道数	使用的風扇通道數
+channels	canais	个通道	個通道
+this BIOS calculates VMIN from other equations	este BIOS calcula o VMIN a partir de outras equações	此 BIOS 由其他方程计算 VMIN	此 BIOS 由其他方程式計算 VMIN
+(the regulator delivers %s%s %s at every voltage)	(o regulador entrega %s%s %s em todas as tensões)	（稳压器在每个电压下输出 %s%s %s）	（穩壓器在每個電壓下輸出 %s%s %s）
+This value changes in steps of %s %s.	Este valor muda em passos de %s %s.	此数值以 %s %s 为步进更改。	此數值以 %s %s 為步進變更。
+BIOS file: version %s in place of %s.	Arquivo BIOS: versão %s no lugar de %s.	BIOS 文件：版本 %s 替代 %s。	BIOS 檔案：版本 %s 取代 %s。
+The driver loads this file from the registry at every start until you restore. The BIOS on the card stays as it is. After the restart Druta checks that the driver runs exactly this file.	O driver carrega este arquivo do registro a cada início até você restaurar. O BIOS da placa permanece como está. Após reiniciar, o Druta verifica se o driver usa exatamente este arquivo.	在您恢复之前，驱动程序每次启动都会从注册表加载此文件。显卡上的 BIOS 保持不变。重启后 Druta 会检查驱动程序运行的是否正是此文件。	在您還原之前，驅動程式每次啟動都會從登錄檔載入此檔案。顯示卡上的 BIOS 保持不變。重新啟動後 Druta 會檢查驅動程式執行的是否正是此檔案。
+A BIOS made for another board can set wrong voltages, limits or fan outputs. If the screen stays black, start Windows in Safe Mode and use the recovery command above.	Um BIOS feito para outra placa pode definir tensões, limites ou saídas de ventoinha errados. Se a tela ficar preta, inicie o Windows no Modo de Segurança e use o comando de recuperação acima.	为其他显卡制作的 BIOS 可能设置错误的电压、限制或风扇输出。如果屏幕一直黑屏，请以安全模式启动 Windows 并使用上面的恢复命令。	為其他顯示卡製作的 BIOS 可能設定錯誤的電壓、限制或風扇輸出。如果螢幕一直黑屏，請以安全模式啟動 Windows 並使用上面的復原命令。
+Raises or lowers the voltage that NVVDD really gets, at every P-state. A base that is 10 mV lower gives 10 mV more. The voltages Druta and other programs show do not change, so check the result with the measured voltage or a meter. Too much voltage can damage the GPU: start with one or two steps. Not tested on a card.	Aumenta ou reduz a tensão que o NVVDD realmente recebe, em todos os P-states. Uma base 10 mV menor fornece 10 mV a mais. As tensões que o Druta e outros programas mostram não mudam, então verifique o resultado com a tensão medida ou um multímetro. Tensão demais pode danificar a GPU: comece com um ou dois passos. Não testado em uma placa.	在所有 P-state 下提高或降低 NVVDD 实际获得的电压。基准值降低 10 mV，实际电压就增加 10 mV。Druta 和其他程序显示的电压不会变化，因此请用实测电压或万用表检查结果。电压过高可能损坏 GPU：请从一两个步进开始。未在显卡上测试。	在所有 P-state 下提高或降低 NVVDD 實際獲得的電壓。基準值降低 10 mV，實際電壓就增加 10 mV。Druta 和其他程式顯示的電壓不會變化，因此請用實測電壓或電表檢查結果。電壓過高可能損壞 GPU：請從一兩個步進開始。未在顯示卡上測試。
+The same for MSVDD, the voltage of the memory system. A base that is 10 mV lower gives 10 mV more. Not tested on a card.	O mesmo para o MSVDD, a tensão do sistema de memória. Uma base 10 mV menor fornece 10 mV a mais. Não testado em uma placa.	对 MSVDD（显存系统电压）作用相同。基准值降低 10 mV，实际电压就增加 10 mV。未在显卡上测试。	對 MSVDD（記憶體系統電壓）作用相同。基準值降低 10 mV，實際電壓就增加 10 mV。未在顯示卡上測試。
+The number of fan outputs the driver controls. A fan on an output that is switched off may stop or run at full speed, so watch the temperature after the restart. More than now is offered only when the BIOS has another output prepared.	O número de saídas de ventoinha que o driver controla. Uma ventoinha em uma saída desligada pode parar ou girar em velocidade máxima, então observe a temperatura após reiniciar. Mais saídas do que agora só são oferecidas quando o BIOS tem outra saída preparada.	驱动程序控制的风扇输出数量。关闭的输出上的风扇可能停转或全速运转，因此重启后请注意温度。只有 BIOS 预备了其他输出时，才会提供比当前更多的数量。	驅動程式控制的風扇輸出數量。關閉的輸出上的風扇可能停轉或全速運轉，因此重新啟動後請注意溫度。只有 BIOS 預備了其他輸出時，才會提供比目前更多的數量。
+BIOS file (experimental)	Arquivo BIOS (experimental)	BIOS 文件（实验性）	BIOS 檔案（實驗性）
+Use a complete BIOS file instead of the BIOS on the card. The card is not flashed: the driver takes the file from the registry when the GPU starts, and Restore takes it away again. Restore other BIOS changes first. Not tested on a card.	Use um arquivo BIOS completo em vez do BIOS da placa. A placa não é regravada: o driver lê o arquivo do registro quando a GPU inicia, e Restaurar o remove novamente. Restaure antes as outras alterações do BIOS. Não testado em uma placa.	使用完整的 BIOS 文件代替显卡上的 BIOS。不会刷写显卡：GPU 启动时驱动程序从注册表读取该文件，恢复操作会将其移除。请先恢复其他 BIOS 更改。未在显卡上测试。	使用完整的 BIOS 檔案代替顯示卡上的 BIOS。不會刷寫顯示卡：GPU 啟動時驅動程式從登錄檔讀取該檔案，還原操作會將其移除。請先還原其他 BIOS 變更。未在顯示卡上測試。
+Choose BIOS file...	Escolher arquivo BIOS...	选择 BIOS 文件...	選擇 BIOS 檔案...
+Choose BIOS file	Escolher arquivo BIOS	选择 BIOS 文件	選擇 BIOS 檔案
+Allow a different BIOS	Permitir um BIOS diferente	允许不同的 BIOS	允許不同的 BIOS
+Without this tick only a file of the BIOS that runs now is accepted. The file must be for the same GPU in any case.	Sem esta marca, só é aceito um arquivo do BIOS em uso agora. Em todo caso, o arquivo deve ser para a mesma GPU.	不勾选时，只接受当前运行的 BIOS 的文件。无论如何，文件都必须适用于同一 GPU。	不勾選時，只接受目前執行的 BIOS 的檔案。無論如何，檔案都必須適用於同一 GPU。
+BIOS limits	Limites do BIOS	BIOS 限制	BIOS 限制
+The most used BIOS limits. Preview, then apply: the GPU restarts with the new values and keeps them until you restore. The BIOS chip is not written.	Os limites do BIOS mais usados. Pré-visualize e aplique: a GPU reinicia com os novos valores e os mantém até você restaurar. O chip do BIOS não é gravado.	最常用的 BIOS 限制。先预览再应用：GPU 会以新值重新启动，并保留到您恢复为止。不会写入 BIOS 芯片。	最常用的 BIOS 限制。先預覽再套用：GPU 會以新值重新啟動，並保留到您還原為止。不會寫入 BIOS 晶片。
+Druta does not know these limits in this card's BIOS.	O Druta não conhece estes limites no BIOS desta placa.	Druta 无法识别此显卡 BIOS 中的这些限制。	Druta 無法識別此顯示卡 BIOS 中的這些限制。
+%zu more changes from the full list are part of this edit.	Mais %zu alterações da lista completa fazem parte desta edição.	完整列表中还有 %zu 项更改属于此次编辑。	完整清單中還有 %zu 項變更屬於此次編輯。
+Setting	Ajuste	设置	設定
+Highest possible	Máximo possível	可能的最高值	可能的最高值
+Calculated	Calculado	计算得出	計算得出
+fixed by the BIOS	definido pelo BIOS	由 BIOS 决定	由 BIOS 決定
+Above the limit in this row: the driver will not use the part above it.	Acima do limite desta linha: o driver não usará a parte excedente.	高于此行的上限：驱动不会使用超出的部分。	高於此列的上限：驅動程式不會使用超出的部分。
+Power and current	Potência e corrente	功率和电流	功率與電流
+The lowest and the highest offset the driver accepts for this clock. It does not change the clock itself.	O menor e o maior offset que o driver aceita para este clock. Não altera o clock em si.	驱动对此时钟接受的最低和最高偏移。它不会改变时钟本身。	驅動程式對此時脈接受的最低與最高偏移。它不會改變時脈本身。
+The power limit at start and the highest one the power slider allows. All three board power policies take the same values.	O limite de potência na inicialização e o maior que o controle deslizante permite. As três políticas de potência da placa recebem os mesmos valores.	启动时的功率限制，以及功率滑块允许的最高值。三个整板功率策略使用相同的值。	啟動時的功率限制，以及功率滑桿允許的最高值。三個整板功率原則使用相同的值。
+The limit of the current from the power connectors at start, and the highest one the driver accepts.	O limite da corrente dos conectores de energia na inicialização e o maior que o driver aceita.	启动时供电接口的电流限制，以及驱动接受的最高值。	啟動時供電接頭的電流限制，以及驅動程式接受的最高值。
+The core current limit at start, and the highest one the driver accepts.	O limite de corrente do núcleo na inicialização e o maior que o driver aceita.	启动时的核心电流限制，以及驱动接受的最高值。	啟動時的核心電流限制，以及驅動程式接受的最高值。
+The memory system current limit at start, and the highest one the driver accepts.	O limite de corrente do sistema de memória na inicialização e o maior que o driver aceita.	启动时的显存系统电流限制，以及驱动接受的最高值。	啟動時的記憶體系統電流限制，以及驅動程式接受的最高值。
+The highest voltage without voltage boost. The BIOS calculates it from the temperature and the chip; a value set here is fixed. Live offsets are not included.	A maior tensão sem aumento de tensão. O BIOS a calcula com base na temperatura e no chip; um valor definido aqui é fixo. Offsets ao vivo não estão incluídos.	没有电压提升时的最高电压。BIOS 根据温度和芯片计算它；在此设置的值是固定的。不包括实时偏移。	沒有電壓提升時的最高電壓。BIOS 根據溫度與晶片計算它；在此設定的值是固定的。不包括即時偏移。
+The highest voltage with voltage boost at 100 %. The BIOS stores it as a distance to REL, so it moves when REL moves.	A maior tensão com o aumento de tensão em 100 %. O BIOS a guarda como distância até o REL, por isso ela acompanha o REL.	电压提升为 100 % 时的最高电压。BIOS 将其存储为与 REL 的差值，因此它会随 REL 变化。	電壓提升為 100 % 時的最高電壓。BIOS 將其儲存為與 REL 的差值，因此它會隨 REL 變化。
+NVVDD ALT/OP above REL	NVVDD ALT/OP acima do REL	NVVDD ALT/OP 高于 REL	NVVDD ALT/OP 高於 REL
+MSVDD ALT/OP above REL	MSVDD ALT/OP acima do REL	MSVDD ALT/OP 高于 REL	MSVDD ALT/OP 高於 REL
+The limit above both others. Nothing the driver asks for goes over it.	O limite acima dos outros dois. Nada que o driver peça passa dele.	高于另外两项的上限。驱动请求的电压不会超过它。	高於另外兩項的上限。驅動程式要求的電壓不會超過它。
+The lowest voltage the driver uses.	A menor tensão que o driver usa.	驱动使用的最低电压。	驅動程式使用的最低電壓。
+Black-screen fix	Correção de tela preta	黑屏修复	黑畫面修正
+Lowers REL of the affected rail by 50 mV when the GPU starts. NVIDIA added it against black screens.	Reduz o REL do trilho afetado em 50 mV quando a GPU inicia. A NVIDIA adicionou isso contra telas pretas.	GPU 启动时将受影响电压轨的 REL 降低 50 mV。NVIDIA 为解决黑屏而添加。	GPU 啟動時將受影響電壓軌的 REL 降低 50 mV。NVIDIA 為解決黑畫面而加入。
+How fast the driver takes this chip to be. A higher value usually makes it ask for less voltage at the same clock.	A rapidez que o driver atribui a este chip. Um valor maior normalmente faz com que ele peça menos tensão no mesmo clock.	驱动认为此芯片的速度等级。较高的值通常会使其在相同时钟下请求更低的电压。	驅動程式認為此晶片的速度等級。較高的值通常會使其在相同時脈下要求更低的電壓。
+NVVDD PWM offset	Offset PWM NVVDD	NVVDD PWM 偏移	NVVDD PWM 偏移
+MSVDD PWM offset	Offset PWM MSVDD	MSVDD PWM 偏移	MSVDD PWM 偏移
+Added to every voltage by the regulator itself. The voltages Druta and other programs show do not change, so check it with the measured voltage or a meter. Start with one or two steps.	Somado a todas as tensões pelo próprio regulador. As tensões que o Druta e outros programas mostram não mudam; verifique com a tensão medida ou um multímetro. Comece com um ou dois passos.	由稳压器本身加到每个电压上。Druta 和其他程序显示的电压不会改变，请用实测电压或万用表检查。先从一两步开始。	由穩壓器本身加到每個電壓上。Druta 與其他程式顯示的電壓不會改變，請用實測電壓或萬用電表檢查。先從一兩步開始。
+Fan outputs	Saídas de ventoinha	风扇输出	風扇輸出
+The number of fan outputs the driver controls. A fan on an output that is switched off may stop or run at full speed.	O número de saídas de ventoinha que o driver controla. Uma ventoinha em uma saída desligada pode parar ou girar no máximo.	驱动控制的风扇输出数量。关闭的输出上的风扇可能停转或全速运行。	驅動程式控制的風扇輸出數量。關閉的輸出上的風扇可能停轉或全速運轉。
+PWM frequency	Frequência PWM	PWM 频率	PWM 頻率
+Of the signal that sets the fan speed, for all fans.	Do sinal que define a velocidade, para todas as ventoinhas.	用于设定风扇转速的信号频率，适用于所有风扇。	用於設定風扇轉速的訊號頻率，適用於所有風扇。
+Apply the black-screen fix alone, then the other values.	Aplique primeiro só a correção de tela preta e depois os outros valores.	请先单独应用黑屏修复，再应用其他值。	請先單獨套用黑畫面修正，再套用其他值。
+Apply Speedo and driver settings alone, then REL, ALT/OP and OV.	Aplique primeiro só Speedo e as configurações do driver e depois REL, ALT/OP e OV.	请先单独应用 Speedo 和驱动设置，再应用 REL、ALT/OP 和 OV。	請先單獨套用 Speedo 與驅動程式設定，再套用 REL、ALT/OP 與 OV。
+Apply VMIN alone, then REL, ALT/OP and OV.	Aplique primeiro só o VMIN e depois REL, ALT/OP e OV.	请先单独应用 VMIN，再应用 REL、ALT/OP 和 OV。	請先單獨套用 VMIN，再套用 REL、ALT/OP 與 OV。
+Core offset, min / max	Offset do núcleo, mín. / máx.	核心偏移，最小 / 最大	核心偏移，最小 / 最大
+XBAR offset, min / max	Offset XBAR, mín. / máx.	XBAR 偏移，最小 / 最大	XBAR 偏移，最小 / 最大
+Memory offset, min / max	Offset da memória, mín. / máx.	显存偏移，最小 / 最大	記憶體偏移，最小 / 最大
+SYS offset, min / max	Offset SYS, mín. / máx.	SYS 偏移，最小 / 最大	SYS 偏移，最小 / 最大
+Video offset, min / max	Offset de vídeo, mín. / máx.	视频偏移，最小 / 最大	視訊偏移，最小 / 最大
+Power limit, start / max	Limite de potência, inicial / máx.	功率限制，启动 / 最大	功率限制，啟動 / 最大
+Board input current, start / max	Corrente de entrada, inicial / máx.	整板输入电流，启动 / 最大	整板輸入電流，啟動 / 最大
+NVVDD current, start / max	Corrente NVVDD, inicial / máx.	NVVDD 电流，启动 / 最大	NVVDD 電流，啟動 / 最大
+MSVDD current, start / max	Corrente MSVDD, inicial / máx.	MSVDD 电流，启动 / 最大	MSVDD 電流，啟動 / 最大
+Boost Lock+	Boost Lock+	Boost Lock+	Boost Lock+
+Turn off Boost Lock+	Desligar o Boost Lock+	关闭 Boost Lock+	關閉 Boost Lock+
+Temp Boost	Temp Boost	Temp Boost	Temp Boost
+Turn off Temp Boost	Desligar o Temp Boost	关闭 Temp Boost	關閉 Temp Boost
+The same temperature change as Boost Lock+ and nothing else: the core, crossbar and SYS clocks are calculated for -5 C, so they do not drop when the GPU gets warm.\nIt does not hold a clock or a voltage, and the GPU still lowers its clocks when idle. It may be less stable when hot.\nRestarts the GPU and stays on until you turn it off, use Reset controls or restart Windows.	A mesma alteração de temperatura do Boost Lock+ e nada mais: os clocks do núcleo, do crossbar e SYS são calculados para -5 C, então não caem quando a GPU esquenta.\nNão fixa clock nem tensão, e a GPU ainda reduz os clocks em repouso. Pode ficar menos estável quando quente.\nReinicia a GPU e permanece ligado até você desligar, usar Redefinir controles ou reiniciar o Windows.	与 Boost Lock+ 相同的温度更改，仅此而已：核心、crossbar 和 SYS 频率按 -5 C 计算，因此 GPU 变热时不会下降。\n它不固定频率或电压，GPU 空闲时仍会降低频率。高温时可能不够稳定。\n会重启 GPU，并一直保持开启，直到您将其关闭、使用重置控制或重新启动 Windows。	與 Boost Lock+ 相同的溫度變更，僅此而已：核心、crossbar 和 SYS 時脈按 -5 C 計算，因此 GPU 變熱時不會下降。\n它不固定時脈或電壓，GPU 閒置時仍會降低時脈。高溫時可能不夠穩定。\n會重新啟動 GPU，並一直保持開啟，直到您將其關閉、使用重設控制或重新啟動 Windows。
+Core clock curve	Curva do clock do núcleo	核心频率曲线	核心時脈曲線
+Warning: this messes with temperature readings and makes them inaccurate.	Aviso: isto interfere nas leituras de temperatura e as torna imprecisas.	警告：此功能会干扰温度读数，使其不准确。	警告：此功能會干擾溫度讀數，使其不準確。
+Restore the newer BIOS changes first.	Restaure antes as alterações do BIOS mais recentes.	请先恢复较新的 BIOS 更改。	請先還原較新的 BIOS 變更。
+Correct the values marked in BIOS limits first.	Corrija antes os valores marcados em Limites do BIOS.	请先更正 BIOS 限制中标出的值。	請先更正 BIOS 限制中標出的值。
+Your clock, voltage, power and fan settings are set again afterwards.	Depois, suas configurações de clock, tensão, energia e ventoinha são aplicadas novamente.	之后会重新应用您的频率、电压、功耗和风扇设置。	之後會重新套用您的時脈、電壓、功耗和風扇設定。
+Boost Lock+ or Temp Boost stays on: the restart loads it again together with these changes.	O Boost Lock+ ou o Temp Boost continua ligado: a reinicialização o carrega de novo junto com estas alterações.	Boost Lock+ 或 Temp Boost 保持开启：重启时会与这些更改一起重新加载。	Boost Lock+ 或 Temp Boost 保持開啟：重新啟動時會與這些變更一起重新載入。
+Boost Lock+ or Temp Boost is loaded by the same restart. It ends with the next restart of Windows; the other changes stay.	O Boost Lock+ ou o Temp Boost é carregado na mesma reinicialização. Ele termina na próxima reinicialização do Windows; as outras alterações permanecem.	Boost Lock+ 或 Temp Boost 会在同一次重启中加载。它在下次重启 Windows 时结束；其他更改会保留。	Boost Lock+ 或 Temp Boost 會在同一次重新啟動中載入。它在下次重新啟動 Windows 時結束；其他變更會保留。
+Keeps the core, crossbar and SYS clocks from dropping when the GPU gets warm, and holds the core clock at its highest point. The hold follows the core offset.\nThe GPU stays at full clocks and uses more power when idle. It may be less stable when hot. Not tested under load.\nRestarts the GPU and stays on until you turn it off, use Reset controls or restart Windows.	Evita que os clocks do núcleo, do crossbar e SYS caiam quando a GPU esquenta e mantém o clock do núcleo no ponto mais alto. A fixação acompanha o offset do núcleo.\nA GPU permanece com os clocks máximos e consome mais energia em repouso. Pode ficar menos estável quando quente. Não testado sob carga.\nReinicia a GPU e permanece ligado até você desligar, usar Redefinir controles ou reiniciar o Windows.	防止核心、crossbar 和 SYS 频率在 GPU 变热时下降，并将核心频率保持在最高点。它会跟随核心偏移。\nGPU 保持全速频率，空闲时功耗更高。高温时可能不够稳定。未在负载下测试。\n会重启 GPU，并一直保持开启，直到您将其关闭、使用重置控制或重新启动 Windows。	防止核心、crossbar 和 SYS 時脈在 GPU 變熱時下降，並將核心時脈維持在最高點。它會跟隨核心偏移。\nGPU 維持全速時脈，閒置時功耗更高。高溫時可能不夠穩定。未在負載下測試。\n會重新啟動 GPU，並一直保持開啟，直到您將其關閉、使用重設控制或重新啟動 Windows。
+Keeps the core, crossbar and SYS clocks from dropping when the GPU gets warm: their V/F curves are always given -5 C, or the lowest temperature the BIOS allows. This messes with the temperature input and makes temperature readings inaccurate. The clocks are no longer lowered for a hot chip, so high clocks can become unstable. Not tested under load.	Evita que os clocks do núcleo, do crossbar e SYS caiam quando a GPU esquenta: as curvas V/F recebem sempre -5 C, ou a temperatura mais baixa que a BIOS permite. Isto interfere na entrada de temperatura e torna as leituras de temperatura imprecisas. Os clocks não são mais reduzidos com o chip quente, então clocks altos podem ficar instáveis. Não testado sob carga.	防止核心、crossbar 和 SYS 频率在 GPU 变热时下降：其 V/F 曲线得到的温度始终为 -5 C，或 BIOS 允许的最低温度。这会干扰温度输入，使温度读数不准确。芯片变热时频率不再降低，因此高频率可能变得不稳定。未在负载下测试。	防止核心、crossbar 和 SYS 時脈在 GPU 變熱時下降：其 V/F 曲線得到的溫度始終為 -5 C，或 BIOS 允許的最低溫度。這會干擾溫度輸入，使溫度讀數不準確。晶片變熱時時脈不再降低，因此高時脈可能變得不穩定。未在負載下測試。
+The temperature inputs of the clock curves must match in the loaded driver after the restart. That the clocks then stay the same under load is not checked.	Após reiniciar, as entradas de temperatura das curvas de clock devem coincidir no driver carregado. Não é verificado se os clocks então permanecem iguais sob carga.	重启后，已加载驱动程序中频率曲线的温度输入必须一致。不检查频率在负载下是否保持不变。	重新啟動後，已載入驅動程式中時脈曲線的溫度輸入必須一致。不檢查時脈在負載下是否維持不變。
+With this BIOS it covers only the core clock, not the crossbar and SYS clocks.	Com este BIOS, cobre apenas o clock do núcleo, não os clocks do crossbar e SYS.	对于此 BIOS，仅涵盖核心频率，不包括 crossbar 和 SYS 频率。	對於此 BIOS，僅涵蓋核心時脈，不包括 crossbar 和 SYS 時脈。
+Undo the BIOS changes too?	Desfazer também as alterações do BIOS?	也撤销 BIOS 更改吗？	也要復原 BIOS 變更嗎？
+BIOS or driver setting changes, for example Boost Lock+, are still active on this card. They go back only with a restart of the GPU.	Alterações do BIOS ou das configurações do driver, por exemplo o Boost Lock+, ainda estão ativas nesta placa. Elas só são desfeitas com uma reinicialização da GPU.	BIOS 或驱动程序设置更改（例如 Boost Lock+）在此显卡上仍然有效。只有重启 GPU 才能还原。	BIOS 或驅動程式設定變更（例如 Boost Lock+）在此顯示卡上仍然有效。只有重新啟動 GPU 才能還原。
+Druta closes and the GPU restarts once for each change. The screen may go black for some seconds. Windows is not restarted.	O Druta fecha e a GPU reinicia uma vez para cada alteração. A tela pode ficar preta por alguns segundos. O Windows não é reiniciado.	Druta 会关闭，GPU 会为每项更改重启一次。屏幕可能黑屏几秒钟。Windows 不会重启。	Druta 會關閉，GPU 會為每項變更重新啟動一次。螢幕可能黑屏幾秒鐘。Windows 不會重新啟動。
+Keep them	Manter	保留	保留
+Undo all and restart GPU	Desfazer tudo e reiniciar GPU	全部撤销并重启 GPU	全部復原並重新啟動 GPU
+Lock maximum clock	Fixar clock máximo	锁定最高频率	鎖定最高時脈
+Core clock held at its highest point, about %.0f MHz at %.0f mV.	Clock do núcleo mantido no ponto mais alto, cerca de %.0f MHz a %.0f mV.	核心频率保持在最高点，约 %.0f MHz，%.0f mV。	核心時脈維持在最高點，約 %.0f MHz，%.0f mV。
+Keep clock steady	Manter clock estável	保持频率稳定	保持時脈穩定
+Core clock kept steady at about %.0f MHz, held at %.0f mV.	Clock do núcleo mantido estável em cerca de %.0f MHz, fixado a %.0f mV.	核心频率稳定保持在约 %.0f MHz，电压点 %.0f mV。	核心時脈穩定維持在約 %.0f MHz，電壓點 %.0f mV。
+Keeps the set core clock from dropping under load: the top of the V/F curve becomes flat and the core voltage gets a lower limit. The clock is usually a few steps lower than without it.\nCurve points just below are raised to that clock, a small overclock there.\nTurning it on also sets the voltage boost to its maximum if that allows a higher clock.\nThe measured clock can still dip a little.	Evita que o clock definido do núcleo caia sob carga: o topo da curva V/F fica plano e a tensão do núcleo recebe um limite inferior. O clock costuma ficar alguns passos abaixo do que sem esta opção.\nOs pontos da curva logo abaixo sobem para esse clock, um pequeno overclock ali.\nAo ativá-la, o boost de tensão também vai para o máximo se isso permitir um clock maior.\nO clock medido ainda pode cair um pouco.	防止核心设定频率在负载下下降：V/F 曲线顶部变平，核心电压获得下限。频率通常比不使用时低几档。\n其下方相邻的曲线点会升到该频率，在这些点上相当于小幅超频。\n开启时，如果能达到更高频率，还会将电压提升设为最大值。\n实测频率仍可能略有下降。	防止核心設定時脈在負載下下降：V/F 曲線頂部變平，核心電壓獲得下限。時脈通常比不使用時低幾階。\n其下方相鄰的曲線點會升到該時脈，在這些點上相當於小幅超頻。\n開啟時，如果能達到更高時脈，還會將電壓提升設為最大值。\n實測時脈仍可能略有下降。
+Row %d (%s)	Linha %d (%s)	第 %d 行 (%s)	第 %d 列 (%s)
+Timing row	Linha de timings	时序行	時序列
+Memory timing	Timing de memória	显存时序	記憶體時序
+Cycles	Ciclos	周期	週期
+The list holds the voltages in this BIOS. The driver uses the next higher one if a state asks for another value, and never more than the highest. For more, use the I2C regulator section if it finds the chip.	A lista contém as tensões deste BIOS. Se um estado pedir outro valor, o driver usa a próxima tensão acima, e nunca mais que a maior. Para ir além, use a seção do regulador I2C se ela encontrar o chip.	列表中是此 BIOS 含有的电压。如果某个状态请求其他值，驱动会使用下一个更高的电压，且不会超过最高值。如需更高电压，请在 I2C 稳压器部分找到芯片后使用该部分。	清單中是此 BIOS 含有的電壓。如果某個狀態要求其他值，驅動程式會使用下一個較高的電壓，且不會超過最高值。如需更高電壓，請在 I2C 穩壓器區段找到晶片後使用該區段。
+The BIOS has one row for each kind of memory chip. The card uses the row that matches the timings on the Timings page in P0. Lower values are faster. CL and tWR also go into the memory chips, so only values from this BIOS are offered.	O BIOS tem uma linha para cada tipo de chip de memória. A placa usa a linha que coincide com os timings da página Timings em P0. Valores menores são mais rápidos. CL e tWR também são gravados nos chips de memória, por isso só aparecem valores deste BIOS.	BIOS 为每种显存芯片各存一行。显卡使用的是与 P0 下“时序”页面数值相符的那一行。数值越低越快。CL 和 tWR 还会写入显存芯片，因此只提供此 BIOS 中已有的数值。	BIOS 為每種記憶體晶片各存一列。顯示卡使用的是與 P0 下「時序」頁面數值相符的那一列。數值越低越快。CL 和 tWR 也會寫入記憶體晶片，因此只提供此 BIOS 中已有的數值。
+Memory timings that are too tight cause errors, artifacts or a black display.	Timings de memória muito apertados causam erros, artefatos ou tela preta.	显存时序过紧会导致错误、花屏或黑屏。	記憶體時序過緊會導致錯誤、花屏或黑屏。

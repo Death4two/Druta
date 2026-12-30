@@ -20,6 +20,11 @@ means that a voltage limit or a temperature holds the card back. See
 
 Memory is converted to its true clock when the memory type is known.
 
+In Focused, the header shows the main readings on every page, also XBAR, SYS and LTC (the L2 cache) where the
+card reports them. Hover over the board power for the raw value behind a corrected or estimated one. **Monitor**
+also has the V/F curve, the session details and **Refresh readings**. These are real clocks: the ones that Pascal and older count at twice the
+frequency are halved.
+
 ## All clock domains
 
 The list comes from the driver's private clock counters. The driver reports
@@ -33,8 +38,8 @@ from other sources:
 | Index only | Unknown |
 | Unpopulated | Reads zero on a running card |
 
-Pascal reports some domains at twice their real clock; they are labelled
-`GPC2CLK` and `XBAR2CLK?`. Domain 31 is the PCIe link generation.
+Pascal and older report some domains at twice their real clock; they are labelled
+`GPC2CLK` and `XBAR2CLK?`. The XBAR tile shows the real clock. Domain 31 is the PCIe link generation.
 Details are in the
 [technical reference](../reference/technical.md#clock-counters).
 

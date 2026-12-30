@@ -344,6 +344,13 @@ Words CurrentLimits::rm(std::uint32_t command, const std::vector<std::uint32_t>*
         out.error = invalid("the power transport is not captured");
         return out;
     }
+    const bool has_header = mask_word == kControlHeaderWords && size / 4 > mask_word;
+    std::vector<std::uint32_t> request;
+    if (command == kControlSet && has_header && control_header) {
+        request = *params;
+        std::copy(control_header->begin(), control_header->end(), request.begin());
+        params = &request;
+    }
     Issued r = issue(gpu_, *rm_.power, wire_command, params->data(), size);
     const bool issued_ok = r.result.outcome == EscapeOutcome::issued && r.result.ntstatus == 0;
     if (!issued_ok || r.packet[16] != 0) {
@@ -368,6 +375,13 @@ Words CurrentLimits::rm(std::uint32_t command, const std::vector<std::uint32_t>*
         return out;
     }
     out.words = std::vector<std::uint32_t>(r.packet.begin() + 17, r.packet.end());
+    if (has_header && (command == kControl || command == kControlSet)) {
+        if (command == kControl) {
+            control_header.emplace();
+            std::copy_n(out.words->begin(), kControlHeaderWords, control_header->begin());
+        }
+        std::copy(std::begin(kUsualControlHeader), std::end(kUsualControlHeader), out.words->begin());
+    }
     return out;
 }
 
@@ -416,13 +430,11 @@ PolicyTableResult CurrentLimits::policy_table() {
         out.error = dynamic.error;
         return out;
     }
-    std::vector<std::uint32_t> control_header =
-        mask_word_of(layout) == 0 ? std::vector<std::uint32_t>{mask} : std::vector<std::uint32_t>{0, 0, 0, 255, mask};
+    const std::uint32_t control_word = mask_word_of(layout);
     const std::uint32_t status_word = status_mask_word_of(layout);
     const bool agrees = control.words->size() * 4 == layout.sizes[2] && dynamic.words->size() * 4 == layout.sizes[1] &&
                         status_word < dynamic.words->size() && (*dynamic.words)[status_word] == mask &&
-                        control.words->size() >= control_header.size() &&
-                        std::equal(control_header.begin(), control_header.end(), control.words->begin());
+                        control_word < control.words->size() && (*control.words)[control_word] == mask;
     if (!agrees) {
         out.error = unsupported("current-policy layout or mask differs from the measured ABI");
         return out;

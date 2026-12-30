@@ -81,6 +81,10 @@ std::vector<ExpertProfile> download_expert_profiles() {
     Handle session(open(L"Druta", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0), close);
     if (!session) network_error("Open HTTPS session");
     if (!set_timeouts(session.get(), 3000, 4000, 4000, 4000)) network_error("Set HTTPS timeouts");
+    // GitHub needs TLS 1.2, which Windows 7 and 8 leave out unless a program names it. Where that is refused
+    // (Windows 7 without update KB3140245) the request goes out with the defaults and reports its own error.
+    DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+    set_option(session.get(), WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols));
     Handle connection(connect(session.get(), host, INTERNET_DEFAULT_HTTPS_PORT, 0), close);
     if (!connection) network_error("Connect to GitHub");
     Handle request(open_request(connection.get(), L"GET", path, nullptr, nullptr, nullptr,

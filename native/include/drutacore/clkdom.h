@@ -71,6 +71,16 @@ DC_API dc_status DC_CALL dc_gpu_driver_voltages(dc_gpu* gpu, dc_driver_voltage* 
                                                 dc_outcome* why);
 DC_API dc_status DC_CALL dc_gpu_driver_voltage_set(dc_gpu* gpu, uint32_t id, int32_t offset_uv, dc_outcome* out);
 
+/* The board power limit in thousandths of a percent (NVAPI client power policies). present == 0: the
+ * driver answered and lists no adjustable limit. dc_gpu_power_target: DC_E_UNAVAILABLE leaves the
+ * reason in why. */
+typedef struct dc_power_target {
+    int32_t present;
+    uint32_t current, minimum, original, maximum;
+} dc_power_target;
+DC_API dc_status DC_CALL dc_gpu_power_target(dc_gpu* gpu, dc_power_target* out, dc_outcome* why);
+DC_API dc_status DC_CALL dc_gpu_power_target_set(dc_gpu* gpu, uint32_t pcm, dc_outcome* out);
+
 /* One row of read_clock_domains. has_* == 0 is Python's None. */
 typedef struct dc_clock_domain_row {
     uint32_t domain;

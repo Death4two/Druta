@@ -2,7 +2,7 @@
 
 The curve tells the card which clock to run at which voltage. Classic shows the
 editor below the controls and can open it in its own window; in Focused,
-**Open V/F curve** under **Daily tuning** opens it.
+**Open V/F curve** under **Daily tuning** opens it, and **Monitor** shows a small picture of the curve.
 
 Edits are staged. Nothing reaches the card until you press **Apply V/F curve to
 GPU** (Focused: **Apply curve**). The line above the button says what will be

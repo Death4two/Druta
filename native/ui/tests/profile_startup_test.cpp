@@ -243,6 +243,8 @@ int main() {
         CHECK(startup_profile_reason(full,"gpu-a","slot-a").empty());
         full.targets.push_back("i2c:controller");
         CHECK(!startup_profile_reason(full,"gpu-a","slot-a").empty());
+        full.controller_optional = true; // board voltages, all at the board's own setting
+        CHECK(startup_profile_reason(full,"gpu-a","slot-a").empty());
     }
     for (auto target : {"clock-gating:3","i2c:controller","rail:0:0"}) {
         auto restricted = description;
@@ -254,6 +256,10 @@ int main() {
         partial.incomplete = {"fan policy"};
         CHECK(!startup_profile_reason(partial,"gpu-a","slot-a").empty());
     }
+    CHECK(shut_down_in_order(EventStamp{10,1000},EventStamp{20,2000}));
+    CHECK(!shut_down_in_order(EventStamp{10,1000},EventStamp{5,500}));  // that session ended in a crash
+    CHECK(!shut_down_in_order(EventStamp{10,1000},EventStamp{12,900})); // the shutdown before it, logged at its start
+    CHECK(!shut_down_in_order({},EventStamp{20,2000}) && !shut_down_in_order(EventStamp{10,1000},{}));
     ProfileJson journal = ProfileJson::object();
     CHECK(!claim_startup_boot(journal,{"one",false}).empty());
     CHECK(!claim_startup_boot(journal,{"one",true}).empty());

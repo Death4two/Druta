@@ -17,14 +17,14 @@ RiskBand band(unsigned score) {
     if (score == 3) return RiskBand::red;
     return RiskBand::crimson;
 }
-RiskTint tint(RiskBand b) {
+RiskColor color(RiskBand b) {
     switch (b) {
-    case RiskBand::green: return {{10,32,20}, {45,110,68}, {160,225,179}};
-    case RiskBand::yellow: return {{48,43,10}, {180,157,36}, {245,220,105}};
-    case RiskBand::amber: return {{58,34,10}, {196,108,24}, {255,176,64}};
-    case RiskBand::red: return {{60,16,16}, {208,56,56}, {255,120,120}};
-    case RiskBand::crimson: return {{72,6,26}, {220,20,60}, {255,96,140}};
-    default: return {{0,0,0}, {58,63,75}, {230,232,236}};
+    case RiskBand::green: return {160,225,179};
+    case RiskBand::yellow: return {245,220,105};
+    case RiskBand::amber: return {255,176,64};
+    case RiskBand::red: return {255,120,120};
+    case RiskBand::crimson: return {255,96,140};
+    default: return {230,232,236};
     }
 }
 const char* name(RiskBand b) {
@@ -63,7 +63,7 @@ RiskAssessment assess_risk(const RiskGates& gates) {
     }
     result.possible_score += result.score;
     result.band = result.score ? band(result.score) : result.incomplete ? RiskBand::unknown : RiskBand::green;
-    result.tint = tint(result.band);
+    result.color = color(result.band);
     result.name = name(result.band);
     if (result.incomplete) {
         if (!result.reason.empty()) result.reason += "; ";

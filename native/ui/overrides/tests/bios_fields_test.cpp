@@ -7,6 +7,9 @@
 #include <initializer_list>
 
 #include "bios_fixture.h"
+#include "overrides/bios_fields_internal.h"
+#include "overrides/bios_file.h"
+#include "overrides/core_curve.h"
 
 using namespace druta::ui::overrides;
 using namespace druta::ui::overrides::fixture;
@@ -35,43 +38,45 @@ bool rejected(const Bytes& image) {
     return false;
 }
 
-// Two channels with their own curves, and one curve (policy 4) for both.
-Rom fan_rom() {
-    Bytes cooler = header(9 + 26 * 4, {0x10, 9, 26, 4, 0, 1, 0xFF, 0xFF});
-    Bytes policy = header(4 + 51 * 11, {0x20, 4, 51, 11}), mapping = header(4 + 5 * 4, {0x10, 4, 5, 4});
-    Bytes control = header(4 + 13 * 4, {0x10, 4, 13, 4}), speed = header(4 + 6 * 4, {0x10, 4, 6, 4});
-    for (std::uint8_t i = 0; i < 2; ++i) {
-        const std::size_t c = 9 + 26 * i, m = 4 + 5 * i, l = 4 + 13 * i, s = 4 + 6 * i;
-        cooler[c] = mapping[m] = control[l] = speed[s] = 1;
-        cooler[c + 2] = 30, cooler[c + 3] = 100;
-        put16(cooler, c + 11, 27000);
-        put16(cooler, c + 14, 1000);
-        put16(cooler, c + 16, 3000);
-        mapping[m + 1] = control[l + 2] = speed[s + 1] = i;
-        control[l + 5] = static_cast<std::uint8_t>(0x30 | 1 << i);
-        put16(speed, s + 2, 1500);
+// A regulator with 180 steps of 5 mV: a leading and a following device on NVVDD, one on MSVDD.
+Bytes regulator_table() {
+    Bytes table = header(4 + 32 * 4, {0x10, 4, 32, 4});
+    const auto wide = [&](std::size_t at, unsigned value) {
+        for (int i = 0; i < 3; ++i) table[at + i] = static_cast<std::uint8_t>(value >> 8 * i);
+    };
+    for (const std::size_t i : {0, 1, 3}) {
+        const std::size_t row = 4 + 32 * i;
+        table[row] = 2, table[row + 1] = i == 3, table[row + 7] = 0xFF, table[row + 19] = 1;
+        table[row + 11] = i == 1 ? 3 : 0, table[row + 15] = i != 1, table[row + 23] = static_cast<std::uint8_t>(0x81 + i);
+        wide(row + 4, 600000), wide(row + 8, 445000), wide(row + 12, 1280000);
+        wide(row + 16, 400000), wide(row + 20, 900000);
     }
-    for (const std::size_t i : {0, 1, 4}) {
-        const std::size_t p = 4 + 51 * i;
-        policy[p] = 1, policy[p + 1] = i < 4;
-        policy[p + 14] = 30, policy[p + 15] = 70, policy[p + 16] = 100;
-        for (unsigned j = 0; j < 3; ++j) {
-            put16(policy, p + 18 + 4 * j, (40 + 20 * j) * 32);
-            put16(policy, p + 20 + 4 * j, 1000 + 1000 * j);
-        }
-        put16(policy, p + 30, 30 * 32);
-        put16(policy, p + 32, 35 * 32);
-        policy[p + 50] = i < 4 ? 0x16 : 0x06;
-    }
-    return Rom()
-        .add(kPointersP + 0x58, 0x1D, 0x4400, cooler)
-        .add(kPointersP + 0x5C, 0x1E, 0x4500, policy)
-        .add(kPointersP + 0x64, 0x20, 0x4800, mapping)
-        .add(kPointersP + 0xDC, 0x80, 0x4900, control)
-        .add(kPointersP + 0xE0, 0x83, 0x4A00, speed);
+    return table;
 }
 
 }  // namespace
+
+TEST(bios_power_limit_sets) {
+    const auto rom = [](const Bytes& sets) { return Rom().add(kPointersP + 0xF4, 0x21, kLimitSets, sets).bytes(); };
+    const Bytes sets = limit_sets({{4, 2, false, 150000}, {7, 2, false, 450000}, {7, 2, true, 360000}});
+    const Bytes image = rom(sets);
+    CHECK_EQ(field(image, "power_set.4.2.maximum")["current"], 150000);
+    CHECK_EQ(field(image, "power_set.7.2.default")["current"], 360000);
+    const Bytes edited = applied(image, plan_bios_edit(image, {{"power_set.7.2.maximum", 500000}}));
+    CHECK_EQ(field(edited, "power_set.7.2.maximum")["current"], 500000);
+    CHECK_EQ(field(edited, "power.2.maximum")["current"], 450000);
+    CHECK_EQ(refusal(image, {{"power_set.7.2.maximum", 350000}}), "power_set.7.2 requires minimum <= default <= maximum");
+
+    Bytes off = sets, other = sets, unknown = sets;
+    off[kFirstLimitSet + 73 * 7] = 0;
+    other[3] = 5;                             // another geometry
+    unknown[kFirstLimitSet + 73 * 7 + 3] = 2;  // a third kind of limit
+    CHECK(field(rom(off), "power_set.7.2.maximum").is_null());
+    CHECK(!field(rom(off), "power_set.4.2.maximum").is_null());
+    CHECK(field(rom(other), "power_set.7.2.maximum").is_null());
+    CHECK(!editable(rom(unknown), "power_set.4.2.maximum"));
+    for (const Bytes& table : {off, other, unknown}) CHECK(editable(rom(table), "power.2.maximum"));
+}
 
 TEST(bios_power_edit_and_restore) {
     const Bytes image = Rom().bytes();
@@ -223,6 +228,143 @@ TEST(bios_fan_relationships) {
     CHECK(inspect_bios(disagreeing)["fan_policy_binding"].is_null());
 }
 
+TEST(bios_fan_channels) {
+    const Bytes image = spare_fan_bios();
+    CHECK_EQ(field(image, "fan.channels", "current"), 2);
+    CHECK_EQ(field(image, "fan.channels", "maximum"), 3);
+    for (const int count : {1, 3}) {
+        const Bytes edited = applied(image, plan_bios_edit(image, {{"fan.channels", count}}));
+        CHECK_EQ(field(edited, "fan.channels", "current"), count);
+        CHECK_EQ(editable(edited, "fan.1.rpm_maximum"), count > 1);
+        CHECK_EQ(editable(edited, "fan.2.rpm_maximum"), count > 2);
+        CHECK_EQ(edited[0x4409 + 52 + 4], 11);  // the rest of the channel stays
+        CHECK(applied(edited, plan_bios_edit(edited, {{"fan.channels", 2}})) == image);
+    }
+    CHECK_EQ(refusal(image, {{"fan.channels", 0}}), "fan.channels is outside its encoding bounds");
+    CHECK_EQ(refusal(image, {{"fan.channels", 4}}), "fan.channels is outside its encoding bounds");
+
+    // Without complete rows, without pins of its own or without a pin table there is no third channel.
+    const auto most = [&](std::size_t at, std::uint8_t value) {
+        Bytes other = image;
+        other[at] = value;
+        return field(other, "fan.channels", "maximum");
+    };
+    CHECK_EQ(most(0x4A04 + 12, 0), 2);        // no speed
+    CHECK_EQ(most(0x4409 + 52 + 4, 9), 2);    // the output of the first channel
+    CHECK_EQ(most(0xA46 + 5 * 4, 0), 2);      // the pin of the first channel
+    CHECK_EQ(most(0xA06, 0), 2);              // no pin table
+    CHECK_EQ(field(fan_rom().bytes(), "fan.channels", "maximum"), 2);
+}
+
+TEST(bios_regulator_voltage) {
+    const auto base = [](const Bytes& image, std::size_t row) { return u32(image, row + 16) & 0xFFFFFF; };
+    // In an object of an image with hashes, and in the legacy image with its byte sum.
+    Bytes hashed = Rom().add(kPointersP + 0x6C, 0x15, 0x3600, regulator_table()).bytes();
+    constexpr std::size_t kHashes = 0x3000 + 1114, kData = kHashes + 16 + 60 * 2;
+    put16(hashed, 0x31F2, 0x6810);
+    const std::uint32_t words[] = {3, 16, 2, 0x1234};
+    for (std::size_t i = 0; i < 4; ++i) put32(hashed, kHashes + 4 * i, words[i]);
+    const std::pair<std::size_t, std::size_t> objects[] = {{0x3600, 4 + 32 * 4}, {0x3700, 16}};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto [at, size] = objects[i];
+        put32(hashed, kHashes + 16 + 60 * i + 4, static_cast<std::uint32_t>(at - kData));
+        put32(hashed, kHashes + 16 + 60 * i + 8, static_cast<std::uint32_t>(size));
+        const Bytes hash = sha384(&hashed[at], size);
+        std::copy(hash.begin(), hash.end(), hashed.begin() + static_cast<std::ptrdiff_t>(kHashes + 28 + 60 * i));
+    }
+    const auto directory = [&](const Bytes& image) { return sha384(&image[kHashes], kData - kHashes); };
+    const Bytes top = directory(hashed);
+    std::copy(top.begin(), top.end(), hashed.begin() + 0x3209);
+    const Bytes legacy = Rom().add(kPointersP + 0x6C, 0x15, 0x900, regulator_table()).bytes();
+
+    for (const auto& [image, table] : {std::pair{hashed, std::size_t{0x3600}}, {legacy, std::size_t{0x900}}}) {
+        const Json found = field(image, "voltage.0.pwm_base");
+        CHECK(editable(image, "voltage.0.pwm_base") && editable(image, "voltage.1.pwm_base"));
+        CHECK_EQ(found["current"], 400000);
+        CHECK_EQ(found["step"], 5000);
+        const Bytes edited = applied(image, plan_bios_edit(image, {{"voltage.0.pwm_base", 390000}}));
+        CHECK_EQ(base(edited, table + 4), 390000u);
+        CHECK_EQ(base(edited, table + 36), 390000u);   // every device of the rail
+        CHECK_EQ(base(edited, table + 100), 400000u);  // and no other rail
+        CHECK_EQ(edited[table + 4 + 19], 1);
+        CHECK(applied(edited, plan_bios_edit(edited, {{"voltage.0.pwm_base", 400000}})) == image);
+        std::uint8_t sum = 0;
+        for (std::size_t at = 0; at < 0x1000; ++at) sum = static_cast<std::uint8_t>(sum + edited[at]);
+        CHECK_EQ(sum, 0);
+        if (table != 0x3600) continue;
+        const auto hash = [&](std::size_t at) {
+            return Bytes(edited.begin() + static_cast<std::ptrdiff_t>(at), edited.begin() + static_cast<std::ptrdiff_t>(at + 48));
+        };
+        CHECK(hash(kHashes + 28) == sha384(&edited[0x3600], 4 + 32 * 4));
+        CHECK(hash(kHashes + 88) == sha384(&edited[0x3700], 16));
+        CHECK(hash(0x3209) == directory(edited));
+        // Another field of this BIOS leaves the hashes alone.
+        CHECK_EQ(plan_bios_edit(image, {{"power.2.maximum", 999000}})["patches"].size(), 1u);
+    }
+    CHECK_EQ(refusal(legacy, {{"voltage.0.pwm_base", 391000}}), "voltage.0.pwm_base must change in whole steps");
+    CHECK_EQ(refusal(legacy, {{"voltage.0.pwm_base", 1280000}}), "voltage.0.pwm_base is outside its encoding bounds");
+    // Rows Druta does not understand, or that disagree, are not offered; the rest of the BIOS is.
+    for (const auto& [at, value] : {std::pair{0x904, 3}, {0x904 + 11, 1}, {0x904 + 32 + 8, 0}}) {
+        Bytes other = legacy;
+        other[static_cast<std::size_t>(at)] = static_cast<std::uint8_t>(value);
+        CHECK(field(other, "voltage.0.pwm_base").is_null() && editable(other, "power.2.maximum"));
+    }
+}
+
+TEST(bios_sha384) {
+    const auto of = [](const std::string& text) {
+        return hex(sha384(reinterpret_cast<const std::uint8_t*>(text.data()), text.size())).substr(0, 16);
+    };
+    CHECK_EQ(of(""), "38b060a751ac9638");
+    CHECK_EQ(of("abc"), "cb00753f45a35e8b");
+    CHECK_EQ(of(std::string(111, 'a')), "3c37955051cb5c30");  // the last length that fits one block
+    CHECK_EQ(of(std::string(112, 'a')), "187d4e07cb306103");
+    CHECK_EQ(of(std::string(128, 'a')), "edb12730a366098b");
+    CHECK_EQ(of(std::string(300, 'a')), "0541e349b6d06749");
+}
+
+TEST(bios_files) {
+    const Bytes running = Rom().bytes(), whole = whole_bios(running);
+    const auto refused = [&](const Bytes& file, bool allow) -> std::string {
+        try {
+            check_bios_file(running, bios_file_image(file), allow);
+        } catch (const Error& error) {
+            return error.what();
+        }
+        return "accepted";
+    };
+    // A flash tool keeps other data in front of and behind the images.
+    Bytes file(0x600, 0xEE);
+    file.insert(file.end(), whole.begin(), whole.end());
+    file.insert(file.end(), 0x333, 0xFF);
+    CHECK(bios_file_image(file) == whole && is_start_of(running, whole));
+    CHECK_EQ(refused(file, false), "accepted");
+    CHECK_EQ(describe_bios_file(running, whole).value("version", ""), "12.34.56.78.9A");
+
+    CHECK_EQ(refused(running, false), "The file contains no complete NVIDIA BIOS");  // it is cut off
+    CHECK_EQ(refused(Bytes(100, 1), true), "The file contains no complete NVIDIA BIOS");
+    CHECK_EQ(refused({}, true), "The file contains no complete NVIDIA BIOS");
+    Bytes other = whole;
+    other[0xF00] ^= 1;
+    CHECK_EQ(refused(other, true), "The BIOS file is damaged: a checksum in it is wrong");
+    // Other settings need the user's word; another GPU is never taken.
+    other = whole;
+    put32(other, policy_at(2) + 21, 600000);
+    CHECK(refused(other, false).find("differs from the BIOS of this card") != std::string::npos);
+    CHECK_EQ(refused(other, true), "accepted");
+    Bytes both = whole;
+    both.insert(both.end(), other.begin(), other.end());
+    CHECK_EQ(refused(both, true), "The BIOS file contains two different BIOS images");
+    other = whole;
+    for (const std::size_t start : {0x0000, 0x1000, 0x2000, 0x3000}) {
+        const std::size_t at = start + u16(other, start + 24) + 6;
+        put16(other, at, u16(other, at) - 1u);
+        other[start + 0xFFF] = static_cast<std::uint8_t>(other[start + 0xFFF] + 1);
+    }
+    put32(other, kDirectory + 12, 0x1233);
+    CHECK_EQ(refused(other, true), "The BIOS file belongs to another GPU type");
+}
+
 TEST(bios_factory_clock_records) {
     Bytes clocks = header(13 + 21 * 9, {0x50, 13, 15, 9, 3, 2});
     const unsigned domains[] = {0x43, 0x84, 0x182, 0xC5, 0x106, 0x147, 0x8, 0x200, 0x1C1};
@@ -282,6 +424,16 @@ TEST(bios_voltage_constants_and_clamp) {
     CHECK(!editable(image, "voltage.0.INFO_VMIN.maximum"));
 }
 
+TEST(bios_rail_power_equation_index_is_no_voltage_equation) {
+    // Byte 21 of a rail row counts in another table; its number may well be the one of ALT.
+    for (const int index : {0, 1, 2}) {
+        Bytes image = voltage_rom().bytes();
+        image[0x800 + 5 + 21] = static_cast<std::uint8_t>(index);
+        for (const char* key : {"voltage.0.ALT.addend", "voltage.0.REL.value", "voltage.0.OV.constant"})
+            CHECK(editable(image, key));
+    }
+}
+
 TEST(bios_shared_voltage_equations_are_read_only) {
     const Rom rom = voltage_rom();
     const Bytes image = rom.bytes();
@@ -315,4 +467,145 @@ TEST(bios_shared_voltage_equations_are_read_only) {
     CHECK_EQ(voltage_equation_users(parsed, kVfe, kEquations, 5), (EquationUsers{{0, {1}}}));
     CHECK(voltage_clock_roots(parsed, kEquations, 5).empty());
     check_voltage_tables(parsed);
+}
+
+TEST(bios_core_clock_curve_lock) {
+    const Json on{{kBoostLock, true}};
+    const auto offered = [](const Bytes& image) { return !field(image, kBoostLock).is_null(); };
+    const auto refused = [](const Bytes& image, const char* why) {
+        const Json report = inspect_bios(image);
+        CHECK(field_of(report, kBoostLock).is_null());
+        CHECK(!field_of(report, "power.2.maximum").is_null());  // the other groups stay
+        if (!CHECK(report["diagnostics"].dump().find(why) != std::string::npos))
+            std::printf("  %s\n", report["diagnostics"].dump().c_str());
+    };
+    const Bytes image = core_curve_bios();
+    CHECK(editable(image, kBoostLock));
+    CHECK_EQ(field(image, kBoostLock, "current"), false);
+    const Bytes locked = applied(image, plan_bios_edit(image, on));
+    Bytes expected = image;  // the limits of the temperature and of the difference, apart from the checksum
+    put_f32(expected, variable_at(1) + 1, -5);
+    put_f32(expected, variable_at(1) + 5, -5);
+    put_f32(expected, variable_at(3) + 5, 0);
+    for (std::size_t at = 0x1000; at < image.size(); ++at)
+        if (!CHECK(locked[at] == expected[at])) break;
+    CHECK_EQ(field(locked, kBoostLock, "current"), true);
+    CHECK_EQ(field(locked, kBoostLock, "capability"), "read-only");
+    CHECK(refusal(image, {{kBoostLock, false}}) != "accepted");
+
+    // Other cards: another range, other numbers of variables and equations in use.
+    CHECK(editable(core_curve_bios(95, 50), kBoostLock));
+    CHECK(editable(core_curve_bios(30), kBoostLock));
+    // It never goes below what the BIOS allows, nor below -5 where a BIOS allows more. An earlier version's 30 is replaced.
+    const auto fixed_at = [&](float low, float high) {
+        Bytes one = image;
+        variable(one, 1, 3, low, high);
+        CHECK_EQ(field(one, kBoostLock, "current"), false);
+        const Bytes result = applied(one, plan_bios_edit(one, on));
+        CHECK_EQ(field(result, kBoostLock, "current"), true);
+        const BiosImage parsed(result);
+        CHECK_EQ(parsed.real(variable_at(1) + 1), parsed.real(variable_at(1) + 5));
+        return parsed.real(variable_at(1) + 1);
+    };
+    CHECK_EQ(fixed_at(0, 105), 0.0f);
+    CHECK_EQ(fixed_at(-40, 105), -5.0f);
+    CHECK_EQ(fixed_at(30, 30), -5.0f);
+    // A temperature that is only capped still moves the clock below the cap; the change completes it.
+    const Bytes capped = core_curve_bios(30, 0);
+    CHECK_EQ(field(capped, kBoostLock, "current"), false);
+    CHECK_EQ(field(applied(capped, plan_bios_edit(capped, on)), kBoostLock, "current"), true);
+
+    // Without the tables of these cards, or a curve without temperature, there is nothing to offer.
+    CHECK(!offered(voltage_rom().bytes()));
+    Bytes other = image;
+    other[kClocks] = 0x40;
+    CHECK(!offered(other));
+    other = image;
+    other[term_at(8) + 1] = 4;  // the polynomial follows a fuse
+    CHECK(!offered(other));
+
+    other = image;
+    other[equation_at(8) + 11 + 2] = 0;  // the other clock now looks at an ordinary temperature
+    refused(other, "another clock or a voltage limit uses the temperature");
+    other = image;
+    other[kClockProgramming + 8 + 23 + 3] = 5;
+    refused(other, "no V/F equation of its own");
+    other = image;
+    put16(other, 0x800 + 5 + 35, 7);  // a voltage limit made of the core clock's equations
+    refused(other, "another clock or a voltage limit uses the temperature");
+    other = image;
+    variable(other, 5, 5, -FLT_MAX, FLT_MAX, 2, 2);  // no plain difference, but it is only compared
+    CHECK(offered(other));
+    other[term_at(8) + 1] = 3;  // now its value enters the clock
+    refused(other, "not understood");
+    other = image;
+    variable(other, 1, 3, 40, 105);
+    refused(other, "temperature range");
+    other = image;
+    other[kVfe + 2] = 30;
+    CHECK(!offered(other));
+}
+
+TEST(bios_crossbar_and_sys_clock_curve_lock) {
+    const Json on{{kBoostLock, true}};
+    const Bytes image = core_curve_bios(105, FLT_MAX, true);
+    CHECK_EQ(field(image, kBoostLock, "crossbar_and_sys"), true);
+    const Bytes locked = applied(image, plan_bios_edit(image, on));
+    Bytes expected = image;
+    for (const std::size_t delta : {1, 5}) put_f32(expected, variable_at(1) + delta, -5);
+    for (const int difference : {3, 7}) put_f32(expected, variable_at(difference) + 5, 0);
+    // They read the fixed temperature; their own one stays as it is for the memory's voltage.
+    expected[term_at(12) + 1] = expected[equation_at(12) + 1] = expected[term_at(16) + 1] = 1;
+    for (std::size_t at = 0x1000; at < image.size(); ++at)
+        if (!CHECK(locked[at] == expected[at])) break;
+    CHECK_EQ(field(locked, kBoostLock, "current"), true);
+    CHECK_EQ(field(locked, kBoostLock, "capability"), "read-only");
+
+    // The version that fixed only the core clock: the rest is still offered.
+    Bytes partly = image;
+    for (const std::size_t delta : {1, 5}) put_f32(partly, variable_at(1) + delta, 30);
+    put_f32(partly, variable_at(3) + 5, 0);
+    CHECK_EQ(field(partly, kBoostLock, "current"), false);
+    CHECK(applied(partly, plan_bios_edit(partly, on)) == applied(image, plan_bios_edit(image, on)));
+
+    // The temperature is one that the ranges of all three clocks allow.
+    Bytes warmer = image;
+    variable(warmer, 6, 3, 10, 105);
+    CHECK_EQ(field(warmer, kBoostLock, "crossbar_and_sys"), true);
+    const Bytes at_ten = applied(warmer, plan_bios_edit(warmer, on));
+    CHECK_EQ(BiosImage(at_ten).real(variable_at(1) + 5), 10.0f);
+    CHECK_EQ(field(at_ten, kBoostLock, "current"), true);
+
+    // What is not understood about them leaves the core clock's lock alone.
+    const auto core_only = [&](const Bytes& other) {
+        CHECK(editable(other, kBoostLock));
+        CHECK_EQ(field(other, kBoostLock, "crossbar_and_sys"), false);
+        CHECK(field(other, kBoostLock, "moved_inputs").empty());
+        const Bytes result = applied(other, plan_bios_edit(other, on));
+        for (const std::size_t at : {term_at(12) + 1, equation_at(12) + 1, term_at(16) + 1, variable_at(7) + 7})
+            CHECK_EQ(result[at], other[at]);
+        CHECK_EQ(field(result, kBoostLock, "current"), true);
+    };
+    Bytes other = image;
+    put16(other, kClocks + 13 + 15 + 9, 0x85);  // another name in the crossbar's row
+    core_only(other);
+    other = image;
+    other[term_at(12) + 1] = 7;  // the difference enters the value
+    core_only(other);
+    other = image;
+    put16(other, programming_at(4) + 3, 10);  // the memory's voltage uses an equation of the crossbar clock
+    core_only(other);
+    other = image;
+    other[term_at(20) + 1] = 7;  // or their difference
+    core_only(other);
+    other = image;
+    variable(other, 6, 3, 40, 105);
+    core_only(other);
+
+    // The crossbar clock may read the core's temperature itself, but nothing else may.
+    other = image;
+    other[term_at(12) + 1] = 1;
+    CHECK_EQ(field(other, kBoostLock, "crossbar_and_sys"), true);
+    other[term_at(20) + 1] = 1;
+    CHECK(field(other, kBoostLock).is_null());
 }

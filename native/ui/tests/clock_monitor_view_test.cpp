@@ -261,7 +261,7 @@ int main(){
     CHECK(text.find("\xCE\x94  B-A")!=std::string::npos&&text.find("srcid")!=std::string::npos&&text.find("Grade")==std::string::npos);
     CHECK(text.find("0x00")!=std::string::npos);
     text=frame(s,{1400,1000},false);
-    CHECK(text.find("PCIe link gen ?")!=std::string::npos&&text.find("not proof that B is a physical measurement")!=std::string::npos);
+    CHECK(text.find("PCIe link gen ?")!=std::string::npos&&text.find("B is not proof of the physical clock")!=std::string::npos);
     r.trust="measured";r.state="judged";r.verdict="warn";r.b_mhz=1485;r.delta_mhz=-15;
     text=frame(s,{640,768},false);CHECK(text.find("measured 1485.0 MHz")!=std::string::npos);
     s.paused=true;text=frame(s,{640,768},false);

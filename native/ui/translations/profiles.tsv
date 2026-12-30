@@ -153,7 +153,7 @@ Switch Monitor readings and history between corrected and driver-reported watts.
 Set up shunt resistances to correct the displayed watts.	Configure as resistências dos shunts para corrigir a potência exibida.	设置分流电阻以校正功耗显示。	設定分流電阻以校正功耗顯示。
 Edit	Editar	编辑	編輯
 Edit shunt resistances and calculate parallel resistance.	Edite as resistências dos shunts e calcule a resistência em paralelo.	编辑分流电阻并计算并联阻值。	編輯分流電阻並計算並聯阻值。
-Telemetry paused; displayed readings are last known.	Telemetria pausada. São exibidas as últimas leituras conhecidas.	遥测已暂停。显示的是最近一次已知读数。	遙測已暫停。目前顯示最近一次已知讀數。
+Monitoring is off; displayed readings are last known.	Monitoramento desligado. São exibidas as últimas leituras conhecidas.	监控已关闭。显示的是最近一次已知读数。	監控已關閉。目前顯示最近一次已知讀數。
 Telemetry: %s	Telemetria: %s	遥测：%s	遙測：%s
 (stale)	(antigo)	（已过期）	（已過期）
 (not read)	(sem leitura)	（未读取）	（未讀取）
@@ -347,7 +347,6 @@ Profile action completed; result log unavailable.	Ação concluída. Registro do
 Profile action failed; result log unavailable. Check Undo.	A ação falhou. Registro do resultado indisponível. Confira a opção Desfazer.	配置操作失败。结果日志不可用。请检查撤销选项。	設定檔操作失敗。無法取得結果記錄。請檢查復原選項。
 Profile action result unavailable. Check the operation log.	Resultado indisponível. Consulte o registro de operações.	配置操作结果不可用。请查看操作日志。	無法取得設定檔操作結果。請查看操作記錄。
 Control ownership is uncertain. Resolve recovery before applying.	Não se sabe quem tem o controle. Conclua a recuperação antes de aplicar.	控制权不明确。请先完成恢复再应用。	控制權不明確。請先完成復原再套用。
-A timing helper or CUDA worker exit is unconfirmed. Wait for it before applying.	A saída do assistente de timings ou do processo CUDA não foi confirmada. Aguarde antes de aplicar.	尚未确认时序助手或 CUDA 工作进程已退出。请等待退出后再应用。	尚未確認時序助手或 CUDA 工作程序已結束。請等待結束後再套用。
 Release the V/F hold before applying rail limits.	Libere a retenção V/F antes de aplicar os limites das linhas.	请先解除 V/F 保持再应用供电轨限制。	請先解除 V/F 保持再套用供電軌限制。
 Release the I2C request and clock clamp before applying.	Libere a solicitação I2C e a restrição de clock antes de aplicar.	请先解除 I2C 请求和频率限制再应用。	請先解除 I2C 要求和時脈限制再套用。
 Profile staged. Review selected requests, then Apply explicitly.	Perfil preparado. Revise as solicitações selecionadas e clique em Aplicar.	配置已暂存。请检查所选请求，然后手动点击应用。	設定檔已暫存。請檢查所選要求，再手動按一下套用。
@@ -539,3 +538,10 @@ load unread	carga não lida	未读取负载	未讀取負載
 judged	avaliado	已评估	已評估
 light	carga leve	轻载	輕載
 unpaired	sem par	未配对	未配對
+Click Apply to load it.	Clique em Aplicar para carregá-lo.	点击“应用”以加载。	按一下「套用」以載入。
+Druta closes, the screen goes black for a few seconds, and Druta opens again and loads the rest of the profile. An unstable clock can leave the display black.	O Druta fecha, a tela fica preta por alguns segundos, e o Druta abre novamente e carrega o restante do perfil. Um clock instável pode deixar a tela preta.	Druta 会关闭，屏幕会黑几秒，然后 Druta 重新打开并加载配置的其余部分。不稳定的频率可能导致屏幕一直黑屏。	Druta 會關閉，螢幕會黑幾秒，然後 Druta 重新開啟並載入設定檔的其餘部分。不穩定的時脈可能導致螢幕一直黑屏。
+Load without these	Carregar sem estes	不含这些项加载	不含這些項目載入
+Restart driver and apply	Reiniciar o driver e aplicar	重启驱动程序并应用	重新啟動驅動程式並套用
+This profile changes values in the BIOS. That needs a restart of the graphics driver:	Este perfil altera valores no BIOS. Isso exige reiniciar o driver de vídeo:	此配置会更改 BIOS 中的数值，需要重启显卡驱动程序：	此設定檔會變更 BIOS 中的數值，需要重新啟動顯示卡驅動程式：
+This profile holds values for the BIOS that cannot be set now:	Este perfil contém valores para o BIOS que não podem ser definidos agora:	此配置包含目前无法设置的 BIOS 数值：	此設定檔包含目前無法設定的 BIOS 數值：
+This profile was saved with the card's original BIOS values. Going back to them needs a restart of the graphics driver:	Este perfil foi salvo com os valores originais do BIOS da placa. Voltar a eles exige reiniciar o driver de vídeo:	此配置保存时使用的是显卡原始 BIOS 数值。恢复这些数值需要重启显卡驱动程序：	此設定檔儲存時使用的是顯示卡原始 BIOS 數值。恢復這些數值需要重新啟動顯示卡驅動程式：

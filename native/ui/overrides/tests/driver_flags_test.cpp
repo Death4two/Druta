@@ -9,7 +9,7 @@
 #include <map>
 #include <utility>
 
-#include "fake_driver.h"
+#include "older_layouts.h"
 #include "overrides/registry.h"
 #include "test.h"
 
@@ -345,4 +345,25 @@ TEST(override_all_pstate_flags_read) {
     rig.public_reads = 0;
     CHECK(refusal([&] { all_pstate_flags.read(rig.card.gpu); }) != "accepted");
     CHECK_EQ(rig.public_reads, 1);
+}
+
+TEST(override_flags_read_and_verify_in_the_older_layouts) {
+    Rig rig;
+    // The rig's other limit is past the older capacity.
+    rig.limits_info[4 + 300 / 8] = rig.limits_control[4 + 300 / 8] = 0;
+    std::fill_n(&rig.limits_info[0x288 + 0x3C * 300], 0x3C, std::uint8_t{0});
+    std::fill_n(&rig.limits_control[0x50 + 0xB4 * 300], 0xB4, std::uint8_t{0});
+    const auto state = [&](const RegistryFlagGroup& group) {
+        Json seen = group.read(rig.card.gpu);
+        seen.erase("captured_at");
+        return seen;
+    };
+    const Json limits = state(perf_limit_flags), vf = state(clock_vf_flags);
+    const fake::OlderDriver older(rig.transport);
+    CHECK_EQ(state(perf_limit_flags).dump(), limits.dump());
+    CHECK_EQ(state(clock_vf_flags).dump(), vf.dump());
+    round_trip(rig, perf_limit_flags, Json::object(), {{"perf_limits.cache", false}},
+               {{"RmPerfLimitsOverride", entry(0x4)}}, [&] { rig.limits(false, false); });
+    round_trip(rig, clock_vf_flags, Json::object(), {{"clock_vf.smoothening", false}},
+               {{"RMClkVfOverride", entry(0xC)}}, [&] { rig.enforce(true, false); });
 }

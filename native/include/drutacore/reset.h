@@ -23,7 +23,7 @@
  *   its in-range default; "clock lock" (the NVML lock release, the Pascal not-supported no-op
  *   allowed); "legacy P0 hold" when this session owns one; "v/f point lock" when the lock pair is
  *   present; "fan" (always); "voltage boost" when NVAPI is live and both voltage-control
- *   interfaces are present; "vf curve" when the curve applies (not Kepler or older) and the boost-table
+ *   interfaces are present; "vf curve" when the curve applies (Pascal or newer) and the boost-table
  *   setter is present. The interface checks are capability probes, never a driver-version, device,
  *   subsystem or VBIOS decision. Everything is session-only: nothing is persisted or re-applied
  *   after a GPU driver restart.
@@ -40,8 +40,8 @@ extern "C" {
 
 /* The most steps one dc_gpu_reset_all can produce: 2 offsets + 32 clock domains + core rail offset
  * + 32 MSVDD domains + rail limits + (current-limit failure + 32 current rows) + power limit + 32
- * power policies + clock lock, P0 hold, V/F point lock, fan, voltage boost, vf curve. */
-#define DC_RESET_STEPS_MAX 141u
+ * power policies + clock lock, P0 hold, adaptive clocking, V/F point lock, fan, voltage boost, vf curve. */
+#define DC_RESET_STEPS_MAX 142u
 #define DC_RESET_NAME_MAX 64u
 #define DC_RESET_MESSAGE_MAX 4096u
 

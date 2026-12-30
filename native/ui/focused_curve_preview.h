@@ -49,7 +49,8 @@ inline void focused_curve_preview(const ViewState& state, float height) {
     ImPlot::PushStyleColor(ImPlotCol_AxisText, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     if (ImPlot::BeginPlot("##focused_curve_preview", ImVec2(-1, height), flags)) {
         const auto axis = ImPlotAxisFlags_NoTickMarks | ImPlotAxisFlags_NoHighlight;
-        ImPlot::SetupAxes("mV", "MHz", axis, axis);
+        ImPlot::SetupAxes(nullptr, "MHz", axis, axis);
+        ImPlot::SetupAxisFormat(ImAxis_X1, "%g mV"); // the unit on the numbers saves a line
         ImPlot::SetupAxesLimits(left - dx, right + dx, low - dy, high + dy, ImPlotCond_Always);
         if (staged)
             ImPlot::SetupLegend(ImPlotLocation_NorthWest, ImPlotLegendFlags_Horizontal |
@@ -68,7 +69,7 @@ inline void focused_curve_preview(const ViewState& state, float height) {
             ImPlot::PlotLine(name, &series.front().volt_mv, &series.front().freq_mhz,
                              static_cast<int>(series.size()), spec);
         };
-        line(tr("Current"), points, ImVec4(0.29f, 0.81f, 0.70f, 1), true);
+        line(tr("Current"), points, tones.teal, true);
         if (staged) line(tr("Draft"), editor.draft(), ImVec4(0.96f, 0.72f, 0.37f, 1), false);
         ImPlot::EndPlot();
     }

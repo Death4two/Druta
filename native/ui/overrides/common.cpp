@@ -211,7 +211,7 @@ Bytes rm_get(dc_gpu* gpu, const Json& identity, std::uint32_t command, std::size
 
     std::int32_t ntstatus = 0;
     const dc_status status =
-        dc_rm_escape_raw(gpu, storage.data(), kHeaderBytes + size, &transport.fields, &ntstatus, &error);
+        dc_rm_escape_request(gpu, storage.data(), kHeaderBytes + size, &transport.fields, &ntstatus, &error);
     require(storage.intact(), "An RM GET exceeded its guarded allocation", Fault::malformed);
     if (!same(binding(gpu), identity)) fail(name + " target changed during GET", Fault::identity);
     if (status != DC_OK) fail(name + " GET transport failed: " + error.message, Fault::transient);

@@ -58,6 +58,8 @@ public:
     I2cStatus status();
     I2cResult apply(double target_mv, bool clock_held, const std::function<void(const Mp2888Control&)>& before_write);
     I2cResult restore(bool clock_held);
+    // Ends a manual mode that Druta does not hold, for example one left by a crash: the GPU steers the rail again.
+    I2cResult leave_manual(bool clock_held);
     bool has_owned_control() const { return owned_; }
 private:
     I2cTransport& transport_;

@@ -3,8 +3,6 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <optional>
 #include <string>
 #ifdef _WIN32
 #define DRUTA_CUDA_CALL __stdcall
@@ -25,12 +23,7 @@ struct CudaDriverApi {
     int(DRUTA_CUDA_CALL *mem_free)(Pointer)=nullptr;
     int(DRUTA_CUDA_CALL *copy)(Pointer,Pointer,size_t)=nullptr;
 };
-struct CudaPciSlot {unsigned domain=0,bus=0,device=0,function=0;};
-std::optional<CudaPciSlot> parse_cuda_pci_slot(const std::string&);
-bool same_cuda_pci_slot(CudaPciSlot,CudaPciSlot);
-std::string canonical_cuda_pci_slot(CudaPciSlot);
 bool complete_cuda_driver(const CudaDriverApi&);
-size_t cuda_copy_buffer_bytes(size_t free_bytes);
 class CudaDriverLibrary {
     void* module_=nullptr;
 public:
@@ -38,10 +31,5 @@ public:
     CudaDriverLibrary(const CudaDriverLibrary&)=delete;CudaDriverLibrary& operator=(const CudaDriverLibrary&)=delete;
     bool open(CudaDriverApi&,std::string& error);
 };
-struct CudaCopyCallbacks {std::function<bool()> stopped;std::function<void(bool)> copying;};
-struct CudaCopyResult {bool ok=false,cancelled=false,timed_out=false;std::string message;};
-// Synchronous child-thread implementation and deterministic injection seam.
-// All CUDA calls/cleanup remain on this thread; max duration includes setup.
-CudaCopyResult run_cuda_copy_workload(const std::string&,unsigned max_duration_ms,const CudaDriverApi&,const CudaCopyCallbacks&);
 }
 #undef DRUTA_CUDA_CALL

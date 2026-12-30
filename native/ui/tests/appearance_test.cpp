@@ -50,6 +50,14 @@ int wmain(int argc, wchar_t** argv) {
         loaded.restore(file);
         expect(loaded.focused == focused, "layout round trip");
     }
+    expect(!prefs.i2c_auto_connect && !read_profile(file.wstring()).contains("i2c_auto_connect"), "Auto connect stays off until it is ticked");
+    for (const bool on : {true, false}) {
+        prefs.i2c_auto_connect = on;
+        prefs.save(file);
+        Appearance loaded;
+        loaded.restore(file);
+        expect(loaded.i2c_auto_connect == on, "Auto connect round trip");
+    }
     {
         Appearance first, second;
         first.restore(file); second.restore(file);
@@ -59,6 +67,22 @@ int wmain(int argc, wchar_t** argv) {
         next.restore(file);
         expect(next.language == Language::simplified && next.focused == true, "each window writes only what was changed in it");
         next.language = Language::traditional; next.save(file);
+    }
+    {
+        Appearance chosen;
+        chosen.restore(file);
+        chosen.use_neon(); chosen.save(file);
+        Appearance next;
+        next.restore(file);
+        expect(next.neon && next.skin.name == "Neon" && next.skin_path.empty() && next.error.empty(), "the built-in theme round trip");
+        expect(!next.load(base / L"missing") && next.neon, "a skin that does not load keeps the built-in theme");
+        expect(next.load(theme) && !next.neon && next.skin.name == "Forest", "a skin file replaces the built-in theme");
+        next.save(file);
+        Appearance last;
+        last.restore(file);
+        expect(!last.neon && last.skin_path == theme, "and is what the next start loads");
+        last.use_neon(); last.use_default();
+        expect(!last.neon && last.skin.colors.empty() && last.skin_path.empty(), "the default colours end either");
     }
     Appearance no_font;
     no_font.chinese_font = false;

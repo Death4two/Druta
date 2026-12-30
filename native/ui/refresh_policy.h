@@ -43,6 +43,21 @@ public:
         availability_changed(was_enabled, now);
     }
 
+    // The user's Monitoring switch. Off stops telemetry while the window stays
+    // usable: input still draws at the active rate, otherwise one frame a second,
+    // or sooner when a worker result has not been drawn yet. Always refresh then
+    // has no effect, so a minimized window does nothing.
+    void set_monitoring(bool enabled, double now) {
+        if (monitoring_ == enabled)
+            return;
+        monitoring_ = enabled;
+        last_activity_ = now;
+        frame_pending_ = true;
+        if (enabled)
+            sample_pending_ = true;
+    }
+    void set_undrawn_result(bool waiting) { undrawn_result_ = waiting; }
+
     void set_maintenance_required(bool required, double /*now*/) {
         if (required && !maintenance_required_)
             maintenance_pending_ = true;
@@ -52,15 +67,16 @@ public:
     void note_activity(double now) {
         // Wake an idle frame immediately, but a stream of input must not defeat
         // the active 60 Hz ceiling. This does not request extra telemetry.
-        if (!always_refresh_ && now - last_activity_ >= active_grace)
+        if (!continuous() && now - last_activity_ >= active_grace)
             frame_pending_ = true;
         last_activity_ = now;
     }
 
     bool rendering_enabled() const {
-        return !explicit_pause_ && (!minimized_ || always_refresh_);
+        return !explicit_pause_ && (!minimized_ || continuous());
     }
-    bool telemetry_enabled() const { return rendering_enabled(); }
+    bool telemetry_enabled() const { return monitoring_ && rendering_enabled(); }
+    bool monitoring() const { return monitoring_; }
     bool always_refresh() const { return always_refresh_; }
     bool minimized() const { return minimized_; }
     bool explicitly_paused() const { return explicit_pause_; }
@@ -79,7 +95,7 @@ public:
 
     void rendered(double now) {
         last_frame_ = now;
-        frame_pending_ = false;
+        frame_pending_ = undrawn_result_ = false;
     }
     void sampled(double now) {
         last_sample_ = now;
@@ -107,6 +123,7 @@ public:
 
     static constexpr double active_interval = 1.0 / 60.0;
     static constexpr double idle_interval = 1.0 / 10.0;
+    static constexpr double quiet_interval = 1.0;
     static constexpr double active_grace = 0.75;
     static constexpr double sample_interval = 1.0;
     static constexpr double maintenance_interval = 0.25;
@@ -115,9 +132,10 @@ private:
     static double remaining(double now, double completed, bool pending, double interval) {
         return pending ? 0.0 : std::max(0.0, completed + interval - now);
     }
+    bool continuous() const { return always_refresh_ && monitoring_; }
     double frame_wait(double now) const {
-        const double interval = always_refresh_ || now - last_activity_ < active_grace
-            ? active_interval : idle_interval;
+        const double interval = continuous() || now - last_activity_ < active_grace ? active_interval
+            : monitoring_ || undrawn_result_ ? idle_interval : quiet_interval;
         return remaining(now, last_frame_, frame_pending_, interval);
     }
     void availability_changed(bool was_enabled, double now) {
@@ -134,6 +152,8 @@ private:
     bool always_refresh_ = false;
     bool minimized_ = false;
     bool explicit_pause_ = false;
+    bool monitoring_ = true;
+    bool undrawn_result_ = false;
     bool maintenance_required_ = false;
     bool frame_pending_ = true;
     bool sample_pending_ = true;

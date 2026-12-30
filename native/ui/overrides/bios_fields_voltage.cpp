@@ -554,6 +554,12 @@ void BiosDecoder::voltage() {
                                because(incomplete,
                                        "VMIN is not an understood unshared constant with a complete REL chain"))
                         .with(std::move(details)));
+                // Another kind of equation, for example the higher of two others, stores no VMIN of its own.
+                if (Json& added = fields_.back(); e.type != kConstantOrQuadratic) {
+                    added["current"] = nullptr;
+                    added["capability"] = "read-only";
+                    added["reason"] = "this BIOS calculates VMIN from other equations";
+                }
                 continue;
             }
 
@@ -640,6 +646,64 @@ void BiosDecoder::voltage() {
                         .with(std::move(details)));
             }
         }
+    }
+}
+
+// ---- the voltage regulator -----------------------------------------------------------------------------------------
+
+// Table 0x6C of BIT P describes how the driver turns a voltage into the duty of the PWM signal the
+// regulator follows: voltage = base + duty * scale. The driver asks for the same voltages when the
+// base differs, so lowering it raises what the regulator delivers by the same amount.
+void BiosDecoder::voltage_devices() {
+    constexpr std::uint32_t kPwm = 2, kClock = 108000000;  // of the counter that makes the PWM signal
+    const BiosTable devices = table("voltage_device", 0x6C, {{0x10, 4, 0x20}});
+    const auto wide = [&](std::size_t at) { return image_.dword(at) & 0xFFFFFF; };
+    struct Rail {
+        std::size_t primary = 0;
+        std::vector<std::size_t> rows;
+    };
+    std::map<std::uint8_t, Rail> rails;
+    for (std::uint32_t i = 0; i < devices.count; ++i) {
+        const std::size_t row = devices.row(i);
+        const std::uint8_t type = image_.byte(row);
+        if (!type) continue;
+        if (type != kPwm) bad_layout("unrecognized voltage device type " + std::to_string(type));
+        const std::uint8_t rail = image_.byte(row + 1), role = image_.byte(row + 11);
+        if (rail > 1 || (role != 0 && role != 3) || image_.byte(row + 7) != 0xFF ||
+            image_.byte(row + 19) != 1)
+            bad_layout("unrecognized voltage device row");
+        Rail& found = rails[rail];
+        if (role == 0) {
+            if (found.primary) bad_layout("voltage rail has two primary devices");
+            found.primary = row;
+        }
+        found.rows.push_back(row);
+    }
+    for (const auto& [index, rail] : rails) {
+        if (!rail.primary) bad_layout("voltage rail has no primary device");
+        const std::uint32_t frequency = wide(rail.primary + 4), low = wide(rail.primary + 8),
+                            high = wide(rail.primary + 12), base = wide(rail.primary + 16),
+                            scale = wide(rail.primary + 20);
+        for (const std::size_t row : rail.rows)
+            for (const std::size_t delta : {4, 8, 12, 16, 20})
+                if (wide(row + delta) != wide(rail.primary + delta)) bad_layout("voltage device rows of a rail disagree");
+        const std::uint32_t steps = frequency && kClock % frequency == 0 ? kClock / frequency : 0;
+        const std::uint32_t step = steps && scale % steps == 0 ? scale / steps : 0;
+        if (!step || !base || low > high || base >= high || base + scale < low)
+            bad_layout("voltage device values are outside the understood range");
+        std::vector<std::size_t> offsets;
+        for (const std::size_t row : rail.rows) offsets.push_back(row + 16);
+        const std::string name = index ? "MSVDD" : "NVVDD";
+        add(Field("voltage." + std::to_string(index) + ".pwm_base", name + " PWM base voltage", "Voltage regulator",
+                  rail.primary + 16, 'T', "uV")
+                .range(std::max(step, low > scale ? low - scale : 0), high - step)
+                .stored_at(std::move(offsets))
+                .with({{"step", step},
+                       {"sealed", true},
+                       {"pwm_scale_uv", scale},
+                       {"pwm_frequency_hz", frequency},
+                       {"device_minimum_uv", low},
+                       {"device_maximum_uv", high}}));
     }
 }
 

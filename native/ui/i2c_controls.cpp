@@ -238,7 +238,22 @@ I2cResult I2cControls::verify(bool clock_held, const I2cVerifyCallbacks& cb,
     if (!passed) { result.message="Verification inconclusive; captured entry was restored exactly"; return result; }    verified_=true; result.ok=true;
     result.message="A-B-A controller-reported response verified and entry restored; physical voltage requires independent measurement";
     return result;
-}I2cResult I2cControls::restore(bool clock_held) { return restore_impl(clock_held,true); }
+}
+I2cResult I2cControls::leave_manual(bool clock_held) {
+    if (!gate_ || !clock_held || !route_ || owned_) return error("I2C gate, an unowned controller, and owned clock hold are required");
+    Mp2888Control before{}; if (!capture(before)) return error("Controller capture unavailable");
+    if (!(before.mode&0x10)) { I2cResult result; result.ok=true; result.message="Manual mode is already off"; return result; }
+    auto target=before; target.mode&=~0x10u;
+    verified_=false; initial_=target; permitted_={before}; current_owned_.reset(); owned_=true;
+    I2cResult result;
+    try { result=transition(before,target); }
+    catch (...) { result=error("Controller transaction raised; retain owned recovery and clock hold",true); }
+    if (!result.ok && result.may_have_changed) { recovery_pending_=result.recovery_pending=true; return result; }
+    owned_=recovery_pending_=result.recovery_pending=false; initial_.reset(); permitted_.clear();
+    if (result.ok) result.message="Manual mode ended; the GPU steers this voltage again";
+    return result;
+}
+I2cResult I2cControls::restore(bool clock_held) { return restore_impl(clock_held,true); }
 I2cResult I2cControls::restore_impl(bool clock_held, bool release_ownership) {
     // A controller that shows the captured original again (power loss, or another
     // tool) needs no write, so its release does not depend on the clock hold.

@@ -13,6 +13,13 @@ static bool catalog_interference=false;
 static bool catalog_refresh_throw=false;
 static bool catalog_boost_refuse=false;
 static dc_status DC_CALL interfering_setter(dc_gpu* gpu,uint32_t type,double value,int32_t preserve,dc_outcome* out){const auto status=setter(gpu,type,value,preserve,out);if(catalog_interference&&type==2)boost_value=99;return status;}
+static dc_status DC_CALL no_board_power(dc_gpu*,dc_cl_statics*,int32_t* has,uint32_t* value,dc_error*){*has=0;*value=0;return DC_OK;}
+static int32_t DC_CALL fixture_board(void*,int32_t* has,int64_t* mw,dc_cl_statics*){*has=1;*mw=board;return 0;}
+static dc_status DC_CALL policies_without_board(dc_gpu* gpu,dc_cl_confirm_fn confirm,void* confirm_context,dc_cl_policy_inputs_fn,void*,dc_policy_row* rows,uint32_t capacity,uint32_t* count,dc_error* e){return policies(gpu,confirm,confirm_context,fixture_board,nullptr,rows,capacity,count,e);}
+static std::string write_order;
+static dc_status DC_CALL ordered_setter(dc_gpu* gpu,uint32_t type,double value,int32_t preserve,dc_outcome* out){write_order+=type==2?'M':'C';return setter(gpu,type,value,preserve,out);}
+static dc_status DC_CALL ordered_boost(dc_gpu* gpu,int64_t value,dc_outcome* out){write_order+='V';return boost_set(gpu,value,out);}
+static dc_status DC_CALL ordered_nvvdd(dc_gpu* gpu,double value,int64_t domain,int64_t rail,dc_outcome* out){write_order+='N';return rail_set(gpu,value,domain,rail,out);}
 static dc_status DC_CALL throwing_telemetry(dc_gpu* gpu,dc_telemetry* out){if(catalog_refresh_throw){catalog_refresh_throw=false;throw std::runtime_error("one post-restoration telemetry refresh failed");}return memory_telemetry(gpu,out);}
 static dc_status DC_CALL refusing_boost(dc_gpu* gpu,int64_t value,dc_outcome* out){if(catalog_boost_refuse){++boost_writes;out->ok=0;return DC_OK;}return boost_set(gpu,value,out);}
 static ProfileJson catalog_daily(const char* key,int value){ProfileJson c={{"value",value},{"unit",std::string(key)=="memory"?"MHz eff":std::string(key)=="core"?"MHz":"%"}};if(std::string(key)=="memory")c["scale"]=2;return {{"format","druta-native-daily"},{"version",1},{"target",{{"uuid","GPU-A"},{"slot","0000:02:00.0"}}},{"controls",{{key,c}}}};}
@@ -101,7 +108,18 @@ static void full_tune_tests(){
  std::string error;Command undo;undo.operation=Command::Operation::undo;current=40;boost_value=10;delta=123;delta2=456;mode=0;voltage_shift=0;core_value=30;board=200000;peer=100;pin_present=true;pinned_value=100;
  auto a=catalog_api();a.set_offset=full_memory_set;a.policy_read=full_policies;a.policy_set=full_policy_set;auto client=create_core_backend_for_test(a);CHECK(client->open("0000:02:00.0",error));
  auto doc=full_document();auto before=writes,before_curve=curve_writes;CHECK(client->execute(catalog_command(doc,true)).ok&&writes==before&&curve_writes==before_curve);
- auto applied=client->execute(catalog_command(doc));if(!applied.ok)std::fprintf(stderr,"Full tune: %s\n",applied.message.c_str());CHECK(applied.ok&&current==80&&boost_value==30&&delta==1000&&delta2==2000&&core_value==30);CHECK(client->execute(undo).ok&&current==40&&boost_value==10&&delta==123&&delta2==456);
+ auto applied=client->execute(catalog_command(doc));if(!applied.ok)std::fprintf(stderr,"Full tune: %s\n",applied.message.c_str());CHECK(applied.ok&&current==80&&boost_value==30&&delta==1000&&delta2==2000&&core_value==12);CHECK(client->execute(undo).ok&&current==40&&boost_value==10&&core_value==30&&delta==123&&delta2==456);
+ // The curve already matches and only the reported core offset differs: it is set, and the points stay as saved.
+ delta=1000;delta2=2000;applied=client->execute(catalog_command(doc));CHECK(applied.ok&&core_value==12&&delta==1000&&delta2==2000);
+ CHECK(client->execute(undo).ok&&core_value==30&&delta==1000&&delta2==2000);
+ // A curve that fails after the offset was sent leaves one Undo for both.
+ delta=123;delta2=456;curve_failure=1;auto half=client->execute(catalog_command(doc));CHECK(!half.ok&&half.may_have_changed);curve_failure=0;
+ CHECK(client->execute(undo).ok&&core_value==30&&delta==123&&delta2==456&&!client->read(false).undo_available);
+ // Saved with a memory limit raised in the BIOS, loaded without it: the highest value the card takes now.
+ {auto high=doc;high["mem_off_units"]=mem_high+998;high["mem_off_true_mhz"]=nullptr;applied=client->execute(catalog_command(high));
+  CHECK(applied.ok&&current==mem_high&&applied.message.find("above this card's present limit")!=std::string::npos);CHECK(client->execute(undo).ok&&current==40);
+  const auto daily=catalog_daily("memory",mem_high+998);applied=client->execute(catalog_command(daily));CHECK(applied.ok&&current==mem_high);CHECK(client->execute(undo).ok&&current==40);
+  before=writes;CHECK(!client->execute(catalog_command(catalog_daily("memory",mem_low-998))).ok&&writes==before);}
  // A capture that missed the curve still restores what it holds.
  auto partial=doc;partial["incomplete"]={"V/F curve: not readable"};partial["vf_deltas"]=nullptr;partial["core_off_mhz"]=nullptr;before_curve=curve_writes;applied=client->execute(catalog_command(partial));
  CHECK(applied.ok&&current==80&&boost_value==30&&delta==123&&curve_writes==before_curve);CHECK(client->execute(undo).ok&&current==40&&boost_value==10);
@@ -222,6 +240,21 @@ int main(){std::string error;Command undo;undo.operation=Command::Operation::und
  CHECK(backend->execute(catalog_command(composed,true)).ok&&writes==0&&boost_writes==0&&!backend->read(false).undo_available);
  CHECK(backend->execute(catalog_command(composed)).ok&&current==80&&boost_value==30);CHECK(backend->read(false).undo_available);
  CHECK(backend->execute(undo).ok&&current==40&&boost_value==10&&!backend->read(false).undo_available);
+ // A BIOS without a board power request, such as an XOC one: the saved policies cannot be written there. While they
+ // still are what the card has, the rest of the profile loads; once they differ, the load says so and writes nothing.
+ {
+  board=200000;peer=100;current=40;boost_value=10;pin_present=false;auto quiet=catalog_api();quiet.power=no_board_power;quiet.policy_read=policies_without_board;auto client=create_core_backend_for_test(quiet);CHECK(client->open("0000:02:00.0",error));
+  Command save;save.operation=Command::Operation::save_full_profile;save.return_captured_profile=true;const auto captured=client->execute(save);CHECK(captured.ok&&captured.captured_profile);
+  if(captured.captured_profile){auto tune=*captured.captured_profile;CHECK(tune["power_limit_mw"].is_null()&&!tune["power_policies"].empty());
+   tune["volt_boost_pct"]=30;const int pw=power_writes,qw=policy_writes;
+   const auto checked=client->execute(catalog_command(tune,true));CHECK(checked.ok&&boost_value==10);
+   const auto loaded=client->execute(catalog_command(tune));if(!loaded.ok)std::fprintf(stderr,"no board power: %s\n",loaded.message.c_str());
+   CHECK(loaded.ok&&boost_value==30&&loaded.message.find("power:*")!=std::string::npos&&power_writes==pw&&policy_writes==qw);
+   CHECK(client->execute(undo).ok&&boost_value==10);
+   peer=101;const auto differs=client->execute(catalog_command(tune));CHECK(!differs.ok&&boost_value==10&&differs.message.find("board request")!=std::string::npos);peer=100;
+   CHECK(client->execute(catalog_command(select_profile_targets(tune,{"power:*"}))).ok&&!client->read(false).undo_available);
+  }
+ }
  // Legacy timing is structurally stageable, but cannot be preflighted with a memory offset.
  auto legacy_timing=ProfileJson{{"fields",{{"RC",20}}}};const auto before_legacy=writes;
  CHECK(!backend->execute(catalog_command(compose_profiles({{"Memory",memory},{"Legacy timing",legacy_timing}}),true)).ok&&writes==before_legacy);
@@ -256,8 +289,31 @@ int main(){std::string error;Command undo;undo.operation=Command::Operation::und
  auto interfered=interfering->execute(catalog_command(compose_profiles({{"Boost",boost},{"Memory",memory}})));CHECK(!interfered.ok&&interfered.may_have_changed&&interfered.message.find("final composition")!=std::string::npos&&boost_value==99);
  catalog_interference=false;CHECK(interfering->execute(undo).ok&&current==40&&boost_value==10);
  CHECK(interfering->execute(catalog_command(compose_profiles({{"Boost",boost},{"Memory",memory}}))).ok);catalog_interference=true;
- auto undo_interfered=interfering->execute(undo);CHECK(!undo_interfered.ok&&boost_value==99&&current==40&&interfering->read(false).undo_available);
- catalog_interference=false;CHECK(interfering->execute(undo).ok&&boost_value==10&&current==40&&!interfering->read(false).undo_available);
+ // The raised voltage goes back after the memory clock, which also repairs what the clock write did to it.
+ CHECK(interfering->execute(undo).ok&&boost_value==10&&current==40&&!interfering->read(false).undo_available);catalog_interference=false;
+ // More voltage goes before the clocks and less after them, whatever the order in the profile. Undo runs the other way round.
+ {
+  write_order.clear();auto ordered_api=catalog_api();ordered_api.set_offset=ordered_setter;ordered_api.boost_set=ordered_boost;auto ordered=create_core_backend_for_test(ordered_api);CHECK(ordered->open("0000:02:00.0",error));
+  auto both=boost;both["controls"]["memory"]=memory["controls"]["memory"];
+  for(const auto& document:{compose_profiles({{"Memory",memory},{"Boost",boost}}),compose_profiles({{"Boost",boost},{"Memory",memory}}),both}){
+   current=40;boost_value=10;write_order.clear();CHECK(ordered->execute(catalog_command(document)).ok&&write_order=="VM");
+   write_order.clear();CHECK(ordered->execute(undo).ok&&write_order=="MV"&&current==40&&boost_value==10);
+   boost_value=60;write_order.clear();CHECK(ordered->execute(catalog_command(document)).ok&&write_order=="MV"&&boost_value==30);
+   write_order.clear();CHECK(ordered->execute(undo).ok&&write_order=="VM"&&current==40&&boost_value==60);
+  }
+  // A mixed part beside another one is taken apart for this.
+  auto fan_free=catalog_daily("core",15);boost_value=60;write_order.clear();CHECK(ordered->execute(catalog_command(compose_profiles({{"Both",both},{"Core",fan_free}}))).ok&&write_order.back()=='V'&&write_order.size()==3);
+  write_order.clear();CHECK(ordered->execute(undo).ok&&write_order.front()=='V'&&write_order.size()==3&&boost_value==60);
+  // One voltage up and another down in the same part: each goes on its own side of the clocks.
+  auto rail_api=ordered_api;rail_api.clkdom_ok=dom_ok;rail_api.clkdom_layout=dom_layout;rail_api.clkdom_domains=dom_list;rail_api.clkdom_controls=dom_controls;rail_api.clkdom_offered=dom_offered;rail_api.clkdom_requests=dom_read;rail_api.clkdom_set=dom_set;
+  rail_api.rail_cap=rail_cap;rail_api.rail_read=rail_read;rail_api.rail_set=ordered_nvvdd;rail_api.clkdom_flags=flags_get;rail_api.clkdom_flags_set=flags_set;auto crossed=create_core_backend_for_test(rail_api);CHECK(crossed->open("0000:02:00.0",error));
+  auto opposite=both;opposite["version"]=2;opposite["advanced"]=ProfileJson::array({{{"kind","nvvdd"},{"domain",0},{"value",12500},{"unit","uV"}}});
+  current=40;core_value=50;boost_value=10;rail_raw[0]=25000;write_order.clear();
+  const auto crossing=crossed->execute(catalog_command(compose_profiles({{"Both",opposite},{"Core",fan_free}})));if(!crossing.ok)std::fprintf(stderr,"crossed: %s\n",crossing.message.c_str());
+  CHECK(crossing.ok&&write_order.size()==4&&write_order.front()=='V'&&write_order.back()=='N'&&boost_value==30&&rail_raw[0]==12500);
+  write_order.clear();CHECK(crossed->execute(undo).ok&&write_order.size()==4&&write_order.front()=='N'&&write_order.back()=='V'&&boost_value==10&&rail_raw[0]==25000&&current==40);
+  rail_raw[0]=0;current=40;boost_value=10;
+ }
  // Read-only capture and an exact outside match are safe. A composed
  // change from that baseline must fail preflight before any component writes.
  {

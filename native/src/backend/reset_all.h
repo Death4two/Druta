@@ -29,6 +29,7 @@
 #include "backend/fan.h"
 #include "backend/direct_clocks.h"
 #include "backend/driver_voltage.h"
+#include "backend/power_target.h"
 #include "backend/gpu.h"
 #include "backend/legacy_p0.h"
 #include "backend/outcome.h"
@@ -46,21 +47,22 @@ namespace druta::backend {
 inline constexpr char kResetLockStep[] = "clock lock";
 inline constexpr char kResetVfLockStep[] = "v/f point lock";
 inline constexpr char kResetP0LockStep[] = "legacy P0 hold";
+inline constexpr char kResetAdaptiveStep[] = "adaptive clocking";
 
 // The most steps one call can produce, each group bounded by what can feed it:
 //   core offset, mem offset                                   2
 //   clock-domain offsets: one failure, or one per domain      32  (control indices are < 32)
 //   core rail offset                                          1
 //   MSVDD requests: one per domain                            32  (written / seen / candidate < 32)
-//   XBAR ratio (Blackwell) or directly set clocks (Maxwell and older)  1
+//   XBAR/SYS ratio (Blackwell) or directly set clocks (Maxwell and older)  1
 //   rail limits (the failure and the reset are exclusive)     1
 //   current limits failure + one per current row              33  (rows are policies < 32)
 //   power limit                                               1
 //   power policies: one failure, or one per policy row        32  (the policy mask is 32 bits)
 //   clock lock, legacy P0 hold, v/f point lock, fan,
-//   voltage boost, vf curve                                   6
-inline constexpr std::size_t kResetStepsMax = 2 + 32 + 1 + 32 + 1 + 1 + 33 + 1 + 32 + 6;
-static_assert(kResetStepsMax == 141, "the documented bound (drutacore/reset.h)");
+//   adaptive clocking, voltage boost, vf curve                7
+inline constexpr std::size_t kResetStepsMax = 2 + 32 + 1 + 32 + 1 + 1 + 33 + 1 + 32 + 7;
+static_assert(kResetStepsMax == 142, "the documented bound (drutacore/reset.h)");
 
 struct ResetStep {
     std::string name;
@@ -93,8 +95,10 @@ struct ResetParts {
     ClientPowerController& cp;
     PowerLimit& pl;
     LegacyP0& legacy_p0;
+    AdaptiveClocking& adaptive;
     DirectClocks& direct_clocks;
     DriverVoltages& driver_voltages;
+    PowerTargets& power_target;
     VfLock& vflock;
     std::function<Clocks&()> clocks;
     std::function<FanControl()> fan;

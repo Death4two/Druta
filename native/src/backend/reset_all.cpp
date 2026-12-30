@@ -57,14 +57,9 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
             fail("clock-domain offsets",
                  "clock-domain offsets were not reset: " + (err.empty() ? std::string("current values unreadable") : err));
         } else {
-            // CLKDOM_NAMES: ClkDom's architecture-independent name table (its understood() with no
-            // architecture), so the names are the ones the control table itself uses.
-            const std::map<std::uint32_t, std::string>& names = p.clkdom.understood(std::nullopt);
             for (const auto& [domain, request] : *rows) {  // sorted(rows): std::map order
                 if (!request.freq_khz) continue;
-                auto named = names.find(domain);
-                std::string name = named != names.end() ? named->second : "domain " + std::to_string(domain);
-                add(name + " offset", p.clkdom.set_clk_domain_offset(domain, 0.0));
+                add((domain ? p.clkdom.control_label(domain) : "GPC") + " offset", p.clkdom.set_clk_domain_offset(domain, 0.0));
             }
         }
         if (layout->nvvdd_uv) {
@@ -94,9 +89,9 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
 
     // The XBAR ratio: what the driver listed first in this session. Cards without one have no step.
     if (const auto [ratio, why] = p.clkdom.read_xbar_ratio(); ratio) {
-        if (ratio->ratio != ratio->initial) add("XBAR ratio", p.clkdom.set_xbar_ratio(ratio->relation, ratio->initial));
+        if (ratio->ratio != ratio->initial) add("XBAR/SYS ratio", p.clkdom.set_xbar_ratio(ratio->relation, ratio->initial));
     } else if (p.clkdom.xbar_ratio_known()) {
-        fail("XBAR ratio", "XBAR ratio was not reset: " + why);
+        fail("XBAR/SYS ratio", "XBAR/SYS ratio was not reset: " + why);
     }
 
     // Driver voltage offsets also go back to 0 when an earlier session left them set.
@@ -167,7 +162,11 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
         out.stop = ResetStop::index_error;
         return out;
     }
-    steps.push_back({"power limit", board.ok, board.message});
+    // Without a default in watts the card may still have its limit in percent.
+    const bool watts = statics.pl_def.kind == StaticKey::Kind::value && statics.pl_def.value > 0;
+    const auto target = board.ok || watts ? std::nullopt : p.power_target.release();
+    if (target) steps.push_back({"power limit", target->ok, target->message});
+    else steps.push_back({"power limit", board.ok, board.message});
 
     // The policies the board limit does not couple. Python's `_power_policy_mask is not None`: a mask
     // the table assigned this session, 0 included, or a nonzero mask set through dc_cl_policy_mask_set
@@ -205,6 +204,7 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
 
     add(kResetLockStep, p.clocks().reset_gpu_clocks(true));
     if (p.legacy_p0.owned()) add(kResetP0LockStep, p.legacy_p0.release());
+    if (p.adaptive.changed()) add(kResetAdaptiveStep, p.adaptive.restore());
     // The V/F point lock is a different mechanism from the NVML clock lock above.
     if (p.vflock.available()) add(kResetVfLockStep, p.vflock.clear_vf_lock(std::nullopt, std::nullopt));
     add("fan", p.fan().reset_fan());
@@ -212,7 +212,8 @@ ResetAllResult reset_all(const ResetParts& p, const ResetHooks& hooks, RailWrite
     if (nvapi.ok && nvapi.interface(kVoltCtrlGet) && nvapi.interface(kVoltCtrlSet))
         add("voltage boost", set_voltage_boost(p.gpu, 0));
     const std::optional<std::uint32_t> arch = p.telemetry.arch();
-    const bool curve_applicable = !(arch && DC_ARCH_BEFORE_MAXWELL(*arch));  // vf_curve_applicable
+    // Maxwell exports the interfaces but has no curve (VfCurve::vf_curve_offered).
+    const bool curve_applicable = !(arch && DC_ARCH_BEFORE_PASCAL(*arch));
     if (curve_applicable && nvapi.ok && nvapi.interface(kBoostTableSet)) add("vf curve", p.curve().reset_vf_curve());
     return out;
 }

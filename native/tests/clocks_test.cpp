@@ -132,6 +132,107 @@ TEST(clocks_unverified_core_write_restores_the_curve) {
     CHECK_EQ(bench.card.count("Pstates20Set"), 0u);
 }
 
+namespace {
+void lose_offset_readbacks(int lost) {
+    // Through the NVML setter with and without its Pstates20 pair, and through the Pstates20 setter.
+    enum class Route { alone, paired, pstates };
+    for (const Route route : {Route::alone, Route::paired, Route::pstates}) {
+        Bench bench;
+        bench.curve.deltas[100] = 45000;
+        const auto before = bench.curve.deltas;
+        int left = 0;
+        if (route == Route::pstates) {
+            bench.card.nvml.erase("nvmlDeviceGetClockOffsets");
+            bench.card.nvml.erase("nvmlDeviceSetClockOffsets");
+            const auto get = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvapi.at(id::Pstates20Get));
+            const auto set = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvapi.at(id::Pstates20Set));
+            bench.card.nvapi[id::Pstates20Get] = bind<int(void*, void*)>(
+                [&left, get](void* gpu, void* data) { return left > 0 && left-- ? -1 : get(gpu, data); });
+            bench.card.nvapi[id::Pstates20Set] = bind<int(void*, void*)>([&left, lost, set](void* gpu, void* data) {
+                left = lost;
+                return set(gpu, data);
+            });
+        } else {
+            if (route == Route::alone) {
+                bench.card.nvapi.erase(id::Pstates20Get);
+                bench.card.nvapi.erase(id::Pstates20Set);
+            }
+            const auto get = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvml.at("nvmlDeviceGetClockOffsets"));
+            const auto set = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvml.at("nvmlDeviceSetClockOffsets"));
+            bench.card.nvml["nvmlDeviceGetClockOffsets"] = bind<int(void*, void*)>(
+                [&left, get](void* dev, void* data) { return left > 0 && left-- ? 999 : get(dev, data); });
+            bench.card.nvml["nvmlDeviceSetClockOffsets"] = bind<int(void*, void*)>([&left, lost, set](void* dev, void* data) {
+                left = lost;
+                return set(dev, data);
+            });
+        }
+        dc_gpu* gpu = bench.card.open();
+        CHECK(offset(gpu, 0, 60).ok);
+        CHECK_EQ(bench.card.count(route == Route::pstates ? "Pstates20Set" : "SetClockOffsets"), 1u);
+        CHECK(bench.curve.deltas[100] == 105000 && bench.curve.deltas[99] == 60000);
+        CHECK(offset(gpu, 0, 0).ok && bench.curve.deltas == before);
+    }
+}
+}  // namespace
+TEST(clocks_one_lost_offset_readback_keeps_curve_and_offset_together) { lose_offset_readbacks(1); }
+TEST(clocks_two_lost_offset_readbacks_keep_curve_and_offset_together) { lose_offset_readbacks(2); }
+
+TEST(clocks_the_curve_follows_the_offset_the_driver_keeps) {
+    // The driver keeps another value than the one asked for.
+    Bench bench;
+    const auto set = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvml.at("nvmlDeviceSetClockOffsets"));
+    bench.card.nvml["nvmlDeviceSetClockOffsets"] = bind<int(void*, void*)>([set](void* dev, void* data) {
+        auto request = *static_cast<nv::ClockOffset*>(data);
+        request.off = 45;
+        return set(dev, &request);
+    });
+    CHECK(!offset(bench.card.open(), 0, 60).ok);
+    CHECK_EQ(bench.curve.deltas[99], 45000);
+}
+
+TEST(clocks_a_stale_nvml_value_alone_does_not_count_as_the_stored_offset) {
+    // The write reaches the Pstates20 table only, NVML keeps its old value, and then the table stops answering: at
+    // once, or after the Pstates20 setter has read its own write back.
+    for (const bool stub : {false, true}) {
+        Bench bench;
+        int left = -1;  // Pstates20 reads that still answer; negative: all of them
+        const auto get = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvapi.at(id::Pstates20Get));
+        bench.card.nvapi[id::Pstates20Get] = bind<int(void*, void*)>(
+            [&left, get](void* gpu, void* data) { return left == 0 ? -1 : (left > 0 ? --left : 0, get(gpu, data)); });
+        bench.card.nvml["nvmlDeviceSetClockOffsets"] = bind<int(void*, void*)>([&, stub](void*, void* data) {
+            if (stub) return 3;
+            bench.clocks.p0[0].value = static_cast<nv::ClockOffset*>(data)->off * 1000;
+            left = 0;
+            return 0;
+        });
+        bench.card.nvapi_struct<nv::Pstates20V2>(id::Pstates20Set, [&](nv::Pstates20V2& request) {
+            bench.clocks.p0[0].value = request.pstates[0].clocks[0].delta.value;
+            left = 1;
+            return 0;
+        });
+        const dc_outcome out = offset(bench.card.open(), 0, 60);
+        CHECK(!out.ok);
+        CHECK_EQ(bench.curve.deltas[99], stub ? 60000 : 0);
+        CHECK_EQ(words(out).find("may not match the offset") != std::string::npos, !stub);
+    }
+}
+
+TEST(clocks_an_offset_that_never_reads_back_warns_about_the_curve) {
+    Bench bench;
+    bench.card.nvapi.erase(id::Pstates20Get);
+    bool silent = false;
+    const auto get = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvml.at("nvmlDeviceGetClockOffsets"));
+    const auto set = reinterpret_cast<int(DC_CALL*)(void*, void*)>(bench.card.nvml.at("nvmlDeviceSetClockOffsets"));
+    bench.card.nvml["nvmlDeviceGetClockOffsets"] =
+        bind<int(void*, void*)>([&silent, get](void* dev, void* data) { return silent ? 999 : get(dev, data); });
+    bench.card.nvml["nvmlDeviceSetClockOffsets"] = bind<int(void*, void*)>([&silent, set](void* dev, void* data) {
+        silent = true;
+        return set(dev, data);
+    });
+    const dc_outcome out = offset(bench.card.open(), 0, 60);
+    CHECK(!out.ok && words(out).find("may not match the offset") != std::string::npos);
+}
+
 TEST(clocks_grid_can_come_from_a_sparse_curve) {
     // The curve skips bins and is rounded to whole MHz; one step still explains every row.
     std::vector<u32> bins{0, 0, 3, 8, 16, 19, 22, 24, 31, 32, 35};
@@ -204,6 +305,51 @@ TEST(clocks_memory_offset_is_in_the_reported_unit) {
     CHECK(dc_gpu_mem_offset_scale(bench.card.open(), &scale) == DC_OK);
     CHECK_EQ(scale.scale, 2u);
     CHECK_EQ(std::string(scale.unit), "MHz eff");
+}
+
+TEST(clocks_static_values_survive_a_busy_driver) {
+    // failures: how often each getter fails first; the driver answers afterwards.
+    const auto read = [](Bench& bench, int& failures, int& calls) {
+        auto& ram = bench.card.nvapi[id::RamType];
+        auto& power = bench.card.nvml["nvmlDeviceGetPowerManagementDefaultLimit"];
+        ram = bind<int(void*, u32*)>([&failures, &calls](void*, u32* out) { ++calls; *out = 14; return failures-- > 0 ? -1 : 0; });
+        power = bind<int(void*, u32*)>([&failures](void*, u32* out) { *out = 280000; return failures > 0 ? 999 : 0; });
+        auto& memory = bench.card.nvml["nvmlDeviceGetSupportedMemoryClocks"];
+        memory = bind<int(void*, u32*, u32*)>([&failures](void*, u32* count, u32* values) {
+            if (!values) return *count = 1, 7;
+            *values = 7001;
+            return failures > 0 ? 999 : 0;
+        });
+        return bench.card.open();
+    };
+    const auto scale = [](dc_gpu* gpu) {
+        dc_mem_offset_scale out{};
+        CHECK(dc_gpu_mem_offset_scale(gpu, &out) == DC_OK);
+        return std::string(out.unit);
+    };
+    {
+        Bench bench;
+        int failures = 1, calls = 0;
+        CHECK_EQ(scale(read(bench, failures, calls)), "MHz true");
+    }
+    Bench bench;
+    int failures = 4, calls = 0;
+    dc_gpu* gpu = read(bench, failures, calls);
+    CHECK_EQ(scale(gpu), "MHz eff");
+    CHECK_EQ(scale(gpu), "MHz eff");
+    auto values = sized<dc_capabilities>();
+    CHECK(dc_gpu_capabilities_get(gpu, &values) == DC_OK);
+    CHECK(!(values.present & DC_C_PL_DEF) && !values.mem_clock_count);
+    CHECK_EQ(calls, 3);  // no more until the user asks
+    failures = 0;
+    CHECK(dc_gpu_refresh_capabilities(gpu, nullptr) == DC_OK);
+    CHECK_EQ(scale(gpu), "MHz true");
+    CHECK(dc_gpu_capabilities_get(gpu, &values) == DC_OK);
+    CHECK_EQ(values.pl_def_mw, 280000u);
+    CHECK_EQ(values.mem_clocks[0], 7001u);
+    failures = 100;
+    CHECK(dc_gpu_refresh_capabilities(gpu, nullptr) == DC_OK);
+    CHECK_EQ(scale(gpu), "MHz true");
 }
 
 TEST(clocks_offset_requests_outside_the_reported_range_are_refused) {
@@ -338,7 +484,16 @@ TEST(clocks_frequency_lock_snaps_down_to_enumerated_clocks) {
     bench.card.calls.clear();
     CHECK_EQ(lock(1500, 1000), "lock: min 1500 > max 1000 MHz");
     CHECK_EQ(lock(500, 1500), "lock: values must be within [615..2100] MHz");
-    CHECK(bench.card.calls.empty());
+    CHECK(bench.card.named("SetGpuLockedClocks").empty());
+    // The top of the table moved after the GPU was opened, as with a core offset.
+    dc_capabilities caps{};
+    caps.size = sizeof(caps);
+    CHECK(dc_gpu_capabilities_get(gpu, &caps) == DC_OK && caps.gfx_max == 2100);
+    const auto stock = bench.clocks.grid;
+    bench.clocks.grid.push_back(2115);
+    CHECK_EQ(lock(2115, 2115), "GPU clock locked to [2115..2115] MHz");
+    bench.clocks.grid = stock;
+    CHECK_EQ(lock(2115, 2115), "lock: values must be within [615..2100] MHz");
     bench.clocks.lock_status = 4;
     CHECK_EQ(lock(990, 1500), "lock failed: Insufficient Permissions (needs admin)");
     CHECK(last() == std::make_pair(0u, 0u));  // a failed request is not remembered

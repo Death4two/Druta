@@ -78,7 +78,6 @@ void observe_scoped_profile_action(ScopedProfileViewState& state,const SessionSn
 }
 std::string scoped_profile_apply_blocker(const SessionSnapshot& s,const ScopedPlan* plan){
     if(s.tuning_ownership_uncertain||s.i2c_ownership_uncertain)return "Control ownership is uncertain. Resolve recovery before applying.";
-    if(s.timing_exit_pending)return "A timing helper or CUDA worker exit is unconfirmed. Wait for it before applying.";
     // A rail write can move the held V/F point; board and policy steps keep the hold.
     if(plan&&hold_write_blocker(s.data.tuning)&&std::any_of(plan->steps.begin(),plan->steps.end(),[](const ScopedStep& step){
         return step.execute_required&&step.key.kind==ScopedKey::Kind::rail;}))return "Release the V/F hold before applying rail limits.";

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "monitor_model.h"
 #include "translations.h"
+#include "clock_monitor_model.h"
+#include "pascal_clock_table.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +14,49 @@ namespace druta::ui {
 MonitorFreshness monitor_freshness(const SessionSnapshot& s, uint64_t bit) {
     if (!s.data.telemetry_valid || !(s.data.telemetry.present & bit)) return MonitorFreshness::unavailable;
     return s.paused || (s.telemetry_stale_mask & bit) ? MonitorFreshness::stale : MonitorFreshness::current;
+}
+std::string BoardPower::basis() const {
+    if (!percent || !rated_w) return {};
+    char text[120]{}; std::snprintf(text, sizeof(text), tr("%.1f %% of the %.0f W in this BIOS"), *percent, *rated_w);
+    return text;
+}
+BoardPower board_power(const SessionSnapshot& s) {
+    const auto& t = s.data.telemetry;
+    BoardPower out;
+    out.freshness = monitor_freshness(s, DC_T_POWER_W);
+    if (out.freshness != MonitorFreshness::unavailable && std::isfinite(t.power_w)) { out.watts = t.power_w; return out; }
+    const auto take = [&](uint64_t bit, double value) {
+        out.freshness = monitor_freshness(s, bit);
+        if (out.freshness == MonitorFreshness::unavailable || !std::isfinite(value) || value <= 0) return false;
+        out.percent = value;
+        return true;
+    };
+    if (!take(DC_T_PWR_BOARD_PCT, t.pwr_board_pct)) {
+        if (!take(DC_T_PWR_GPU_PCT, t.pwr_gpu_pct)) { out.freshness = MonitorFreshness::unavailable; return out; }
+        out.gpu_only = true;
+        return out;
+    }
+    const auto* table = s.data.pascal_clocks.get();
+    if (table && table->ok) for (const auto& field : table->fields)
+        if (field.board && field.domain == PascalClockDomain::power_limit && field.kind == PascalClockKind::state && field.current > 0) {
+            out.rated_w = field.current / 1000.0;
+            out.watts = *out.percent * *out.rated_w / 100;
+            out.estimated = true;
+        }
+    return out;
+}
+RealClock real_clock(const SessionSnapshot& s, std::initializer_list<const char*> names) {
+    const auto* monitor = s.data.clock_monitor.get();
+    if (!monitor || !monitor->available) return {};
+    for (const char* name : names) for (const auto& row : monitor->rows) {
+        if (std::string(row.raw.name) != name || !row.raw.has_prog_mhz || !(row.raw.prog_mhz > 0)) continue;
+        RealClock out;
+        out.mhz = row.raw.prog_mhz / std::max(row.raw.scale, 1u);
+        out.freshness = s.paused || monitor->stale || !s.data.telemetry_valid || (s.telemetry_stale_mask & DC_T_PRIV_CLOCKS) ?
+            MonitorFreshness::stale : MonitorFreshness::current;
+        return out;
+    }
+    return {};
 }
 namespace {
 std::string number(double value, int decimals) {
@@ -106,6 +151,13 @@ MonitorModel build_monitor_model(const SessionSnapshot& s, bool classic) {
         scalar(s,"VCORE",DC_T_VCORE_MV,t.vcore_mv,"mV",classic?0:2)};
     const char* keys[]={"core","xbar","mem","edge","hot","pwr","vcore"};
     for(size_t i=0;i<std::size(keys);++i)m.tiles[i].key=keys[i];
+    if(const auto power=board_power(s);power.percent){
+        auto& tile=m.tiles[5];
+        tile.freshness=power.freshness;
+        tile.text=number(power.watts?*power.watts:*power.percent,classic&&power.watts?0:1);
+        tile.unit=power.watts?"W estimate":"%";
+        tile.detail=power.watts?power.basis():power.gpu_only?tr("GPU power"):std::string();
+    }
     if (classic) {
         // Python refresh_monitor subtitles: XBAR "+1515 vs core" (both clocks non-zero,
         // else "--"); HOTSPOT "Δ 11 °C over edge" once a hotspot reading exists.
@@ -252,19 +304,19 @@ ClassicPowerTile classic_power_tile(const SessionSnapshot& s, const MonitorReadi
     char text[160]{};
     if (has_limit) std::snprintf(text, sizeof(text), tr("limit %.0f W"), limit);
     const std::string limit_text = has_limit ? text : tr("limit unavailable");
-    const bool draw = tile.freshness != MonitorFreshness::unavailable && std::isfinite(t.power_w);
-    if (draw && correction.valid && correction.active) {
-        const auto watts = correction.apply(t.power_w);
+    const auto draw = board_power(s);
+    if (tile.freshness != MonitorFreshness::unavailable && draw.watts && correction.valid && correction.active) {
+        const auto watts = correction.apply(*draw.watts);
         if (watts && std::isfinite(*watts)) {
             std::snprintf(text, sizeof(text), "%.0f", *watts); out.value = text;
-            std::snprintf(text, sizeof(text), tr("raw %.0f W x%.4g%s"), t.power_w, correction.factor, correction.exact ? "" : tr(" est"));
+            std::snprintf(text, sizeof(text), tr("raw %.0f W x%.4g%s"), *draw.watts, correction.factor, correction.exact ? "" : tr(" est"));
             out.subtitle = text; out.subtitle += "\n" + limit_text;
             if (has_limit) { std::snprintf(text, sizeof(text), tr(" = %.0f W real"), limit * correction.factor); out.subtitle += text; }
             out.exact = correction.exact;
             return out;
         }
     }
-    out.subtitle = limit_text;
+    out.subtitle = tile.detail.empty() ? limit_text : tile.detail;
     return out;
 }
 ClassicPcieSummary classic_pcie_summary(const SessionSnapshot& s) {

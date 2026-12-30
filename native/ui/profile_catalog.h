@@ -14,6 +14,8 @@ struct ProfileDescription {
     std::vector<std::string> targets;
     // What the capture could not read. The rest can be applied; nothing of it runs at sign-in.
     std::vector<std::string> incomplete;
+    // Its voltage controller is left at the board's own settings, so the profile also loads without a connection to it.
+    bool controller_optional=false;
 };
 struct ProfileComponent {std::string name;ProfileJson document;};
 const char* profile_scope_name(ProfileScope scope);

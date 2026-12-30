@@ -8,7 +8,7 @@
 #include <cstring>
 
 #include "backend/exports.h"
-#include "backend/gdi.h"
+#include "backend/rm_layouts.h"
 #include "backend/hook.h"
 #include "backend/rm_transport.h"
 #include "core/abi_internal.h"
@@ -88,13 +88,13 @@ DC_API dc_status DC_CALL dc_escape_capability_get(dc_escape_capability* out) {
     return DC_OK;
 }
 
-DC_API dc_status DC_CALL dc_rm_escape_raw(dc_gpu* handle, uint8_t* packet, size_t size, const dc_escape_fields* fields,
-                                          int32_t* ntstatus, dc_error* error) {
+static dc_status issue_escape(decltype(&druta::backend::escape_raw) send, dc_gpu* handle, uint8_t* packet, size_t size,
+                              const dc_escape_fields* fields, int32_t* ntstatus, dc_error* error) {
     if (!handle || !fields || !ntstatus || (!packet && size) || size > 0xFFFFFFFFu) return DC_E_ARGUMENT;
     if (error && error->size != sizeof(dc_error)) return DC_E_ARGUMENT;
     druta::LockGuard guard(handle->gpu.lock());
     druta::backend::EscapeFields f{fields->hAdapter, fields->hDevice, fields->Type, fields->Flags, fields->hContext};
-    druta::backend::EscapeResult r = druta::backend::escape_raw(handle->gpu, packet, static_cast<uint32_t>(size), f);
+    druta::backend::EscapeResult r = send(handle->gpu, packet, static_cast<uint32_t>(size), f, std::nullopt);
     if (r.outcome != druta::backend::EscapeOutcome::issued) {
         put_error(r.why, error);
         return DC_E_UNAVAILABLE;
@@ -103,7 +103,18 @@ DC_API dc_status DC_CALL dc_rm_escape_raw(dc_gpu* handle, uint8_t* packet, size_
     if (error) put_error(druta::backend::RmError{}, error);
     return DC_OK;
 }
-
+DC_API dc_status DC_CALL dc_rm_escape_raw(dc_gpu* handle, uint8_t* packet, size_t size, const dc_escape_fields* fields,
+                                          int32_t* ntstatus, dc_error* error) {
+    return issue_escape(druta::backend::escape_raw, handle, packet, size, fields, ntstatus, error);
+}
+DC_API dc_status DC_CALL dc_rm_escape_request(dc_gpu* handle, uint8_t* packet, size_t size,
+                                              const dc_escape_fields* fields, int32_t* ntstatus, dc_error* error) {
+    try {
+        return issue_escape(druta::backend::escape_request, handle, packet, size, fields, ntstatus, error);
+    } catch (...) {  // the older layouts need memory
+        return DC_E_FAILED;
+    }
+}
 
 // ---- layers 1 and 2: captures and the transport cache ------------------------------------------
 

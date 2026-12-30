@@ -64,6 +64,32 @@ void timing() {
           !plan_pascal_clocks(image,{edit},7).ok,"Only qualified Pascal P0 and representable field encodings proceed");
 }
 
+// The GTX 1080 BIOS has the same clock programs with rows that are eight bytes shorter.
+void short_program_rows() {
+    const auto image = test::pascal_clock_fixture();
+    auto small = image;
+    small[0x202] = 5;
+    std::fill(small.begin() + 0x208, small.begin() + 0x208 + 3 * 21, uint8_t(0));
+    for (size_t row = 0; row < 3; ++row) {
+        const auto from = image.begin() + 0x208 + row * 21;
+        std::copy(from, from + 5, small.begin() + 0x208 + row * 13);
+        std::copy(from + 13, from + 21, small.begin() + 0x208 + row * 13 + 5);
+    }
+    const auto a = inspect_pascal_clocks(image), b = inspect_pascal_clocks(small);
+    check(a.ok && b.ok && a.fields.size() == b.fields.size() && std::equal(a.fields.begin(), a.fields.end(), b.fields.begin(), [](const auto& x, const auto& y) {
+        return same_pascal_clock(x, y) && x.current == y.current && x.minimum == y.minimum && x.maximum == y.maximum; }), "Short clock program rows give the same clocks");
+    const auto* ratio = find(b, Domain::xbar, -1);
+    check(ratio != nullptr, "Short rows have the XBAR ratio");
+    if (ratio) {
+        const auto plan = plan_pascal_clocks(small, {{Domain::xbar, -1, ratio->current, ratio->current + 1}});
+        unsigned changed = 0;
+        for (size_t i = 0; plan.ok && i < small.size(); ++i) changed += i >= 0x200 && plan.image[i] != small[i];
+        check(plan.ok && changed == 1 && inspect_pascal_clocks(plan.image).ok, "Only the ratio byte changes");
+    }
+    small[0x202] = 9;
+    check(!inspect_pascal_clocks(small).ok, "An unknown row size is refused");
+}
+
 void all_timing_fields() {
     const auto image=test::pascal_timing_fixture();
     const auto sample=test::pascal_full_timing_sample();
@@ -287,6 +313,15 @@ void run_legacy_limits() {
         partial = inspect_pascal_clocks(damaged, architecture);
         rel = find(partial, Domain::volt_rel, 0, Kind::maximum);
         check(rel && rel->minimum == 1137500 && rel->maximum == 1212500, "Without a regulator range the voltages stay inside the BIOS's own values");
+
+        // The end of the driver's own list of voltages: only for a full header and the kinds that end at its maximum.
+        check(table.regulator_top == 0 && partial.regulator_top == 0, "A short or unknown regulator table names no highest voltage");
+        for (const auto& [kind, top] : {std::pair{2, 1250000}, {3, 1250000}, {0, 0}, {1, 0}}) {
+            auto regulator = rom;
+            regulator[0xc81] = 29;
+            regulator[0xc84] = static_cast<uint8_t>(kind | 0x30);
+            check(inspect_pascal_clocks(regulator, architecture).regulator_top == top, "The highest voltage that the driver can request");
+        }
     }
 }
 void run_legacy_steps() {
@@ -350,6 +385,66 @@ void run_legacy_steps() {
         check(steps(missing) == 4 && !find(missing, Domain::volt_step, 2, Kind::maximum), "A step whose voltage row is missing is left out alone");
     }
 }
+void run_legacy_states() {
+    using Kind = PascalClockKind;
+    for (uint32_t architecture : {2u, 3u}) {
+        const auto fixture = [&](unsigned p0, unsigned p8) {
+            auto rom = test::legacy_step_fixture(architecture);
+            const size_t stride = rom[0x302] + rom[0x303] * rom[0x304];
+            for (unsigned i = 0; i < rom[0x305]; ++i) {
+                const size_t row = 0x300 + rom[0x301] + i * stride;
+                rom[row + 2] = static_cast<uint8_t>(rom[row] == 15 ? p0 : p8);
+            }
+            rom[test::legacy_voltage_at + 3] = 11;
+            const auto voltage = [&](size_t row, unsigned link, uint32_t low, uint32_t high) {
+                rom[test::legacy_voltage_row(row) + 1] = static_cast<uint8_t>(link);
+                for (unsigned i = 0; i < 4; ++i) {
+                    rom[test::legacy_voltage_row(row) + 2 + i] = static_cast<uint8_t>((low | 0xa4c00000u) >> (i * 8));
+                    rom[test::legacy_voltage_row(row) + 6 + i] = static_cast<uint8_t>((high | 0x5a400000u) >> (i * 8));
+                }
+            };
+            voltage(8, 10, 856250, 856250);
+            voltage(9, 255, 887500, 1300000);
+            voltage(10, 255, 0, 62500);
+            return rom;
+        };
+        const auto rom = fixture(8, 9);
+        const auto table = inspect_pascal_clocks(rom, architecture);
+        const auto* low = find(table, Domain::volt_state, 0, Kind::minimum);
+        const auto* high = find(table, Domain::volt_state, 0, Kind::maximum);
+        const auto* idle = find(table, Domain::volt_state, 8, Kind::maximum);
+        check(low && low->current == 856250 && low->minimum == 825000 && low->maximum == 1187500 && low->added_low == 0 &&
+              low->added_high == 62500 && low->states == 1, "A state voltage stops where its linked rows reach the regulator's top");
+        check(idle && idle->current == 1300000 && idle->maximum == 1300000 && idle->added_high == 0,
+              "A state voltage above the regulator's range stays readable and does not move the others");
+        if (!low || !high) continue;
+        const std::vector<PascalClockEdit> edits{{Domain::volt_state, 0, 856250, 1125000, {}, Kind::minimum},
+                                                 {Domain::volt_state, 0, 856250, 1125000, {}, Kind::maximum}};
+        const auto plan = plan_pascal_clocks(rom, edits, architecture);
+        auto expected = rom;
+        for (const auto& [offset, value] : {std::pair{2u, 1125000u | 0xa4c00000u}, {6u, 1125000u | 0x5a400000u}})
+            for (unsigned i = 0; i < 4; ++i) expected[test::legacy_voltage_row(8) + offset + i] = static_cast<uint8_t>(value >> (i * 8));
+        check(plan.ok && plan.image == expected, "A state edit changes only the voltage bits of its own row");
+        auto reverse = edits;
+        for (auto& edit : reverse) std::swap(edit.expected, edit.value);
+        check(plan.ok && plan_pascal_clocks(plan.image, reverse, architecture, &table).image == rom, "Undoing a state edit restores the exact image");
+        check(!plan_pascal_clocks(rom, {{Domain::volt_state, 0, 856250, 1193750, {}, Kind::maximum}}, architecture).ok,
+              "A state voltage whose total passes the regulator's top is refused");
+
+        const auto same = inspect_pascal_clocks(fixture(8, 8), architecture);
+        const auto* both = find(same, Domain::volt_state, 0, Kind::minimum);
+        check(both && (both->states & 1) && (both->states & (1u << 8)) && !find(same, Domain::volt_state, 8, Kind::minimum),
+              "States that share a row are one entry");
+        const auto listed = inspect_pascal_clocks(fixture(5, 2), architecture);
+        check(listed.ok && find(listed, Domain::volt_step, 2, Kind::minimum) && !find(listed, Domain::volt_state, 0, Kind::minimum) &&
+              !find(listed, Domain::volt_state, 8, Kind::minimum), "A state on the row of a clock step or a limit is not listed twice");
+        auto damaged = rom;
+        damaged[test::legacy_voltage_row(10) + 1] = 8;
+        const auto loop = inspect_pascal_clocks(damaged, architecture);
+        check(loop.ok && !find(loop, Domain::volt_state, 0, Kind::minimum) && find(loop, Domain::volt_state, 8, Kind::minimum),
+              "Rows that link in a circle leave out that state alone");
+    }
+}
 // One edit changes one word of the image, its undo restores the image, and the ranges stay the original ones.
 bool round_trip(const std::vector<uint8_t>& rom, uint32_t architecture, Domain domain, size_t at) {
     const auto table = inspect_pascal_clocks(rom, architecture);
@@ -410,6 +505,61 @@ void run_fermi_and_tesla() {
     check(!inspect_pascal_clocks(early, DC_ARCH_TESLA).ok && !inspect_pascal_clocks(tesla, DC_ARCH_FERMI).ok &&
           !inspect_pascal_clocks(tesla, DC_ARCH_KEPLER).ok && !inspect_pascal_clocks(fermi, DC_ARCH_KEPLER).ok,
           "Other table versions and generations are refused");
+
+    // The voltage of each state, and the memory timings behind the states.
+    const auto bios = tesla_bios_fixture();
+    table = inspect_pascal_clocks(bios, DC_ARCH_TESLA);
+    const auto* volts = find(table, Domain::volt_state, 8);
+    const auto* top = find(table, Domain::volt_state, 0);
+    check(table.ok && table.fields.size() == 11 + 2 + 3 * 10 && volts && volts->current == 1100000 && top && top->current == 1150000 &&
+          top->choices == std::vector<int>{1050000, 1150000, 1180000} && volts->choices == std::vector<int>{1050000, 1100000, 1150000, 1180000},
+          "A Tesla state offers the voltages that the BIOS table counts, and the one it has");
+    const auto* cl = find(table, Domain::mem_cl, 1);
+    const auto* rcdrd = find(table, Domain::mem_rcdrd, 3);
+    check(cl && cl->current == 11 && cl->states == 1 && cl->choices == std::vector<int>{7, 11, 15} && find(table, Domain::mem_cl, 0)->states == 256 &&
+          find(table, Domain::mem_rfc, 1)->current == 56 && find(table, Domain::mem_ras, 1)->current == 30 && find(table, Domain::mem_rc, 1)->maximum == 127 &&
+          rcdrd && rcdrd->current == 40 && rcdrd->maximum == 40 && find(table, Domain::mem_rcdrd, 1)->maximum == 31 &&
+          !find(table, Domain::mem_cl, 2) && !find(table, Domain::mem_cl, 4),
+          "Tesla timings come from the rows that a state uses");
+    const std::vector<PascalClockEdit> edits{{Domain::volt_state, 0, 1150000, 1180000}, {Domain::mem_cl, 1, 11, 7}, {Domain::mem_rfc, 1, 56, 50}, {Domain::core, 0, 602, 700}};
+    auto wanted = bios;
+    wanted[tesla_p0 + 7] = 118;
+    wanted[tesla_timing_row(1) + 2] = 7;
+    wanted[tesla_timing_row(1) + 5] = 50;
+    wanted[tesla_p0 + 8] = 0xbc;
+    wanted[tesla_p0 + 9] = 2;
+    auto plan = plan_pascal_clocks(bios, edits, DC_ARCH_TESLA);
+    check(plan.ok && plan.image == wanted, "Voltage, timing and clock edits change their own bytes together");
+    // Row 1 no longer has 11 for CL, but a second change can still go back to it.
+    plan = plan_pascal_clocks(plan.image, {{Domain::volt_state, 0, 1180000, 1150000}, {Domain::mem_cl, 1, 7, 11}, {Domain::mem_rfc, 1, 50, 56}, {Domain::core, 0, 700, 602}},
+                              DC_ARCH_TESLA, &table);
+    check(plan.ok && plan.image == bios, "The original values stay available after an edit");
+    check(!plan_pascal_clocks(bios, {{Domain::volt_state, 0, 1150000, 1100000}}, DC_ARCH_TESLA).ok &&
+          !plan_pascal_clocks(bios, {{Domain::mem_cl, 1, 11, 12}}, DC_ARCH_TESLA).ok && !plan_pascal_clocks(bios, {{Domain::mem_rfc, 1, 56, 128}}, DC_ARCH_TESLA).ok &&
+          !plan_pascal_clocks(bios, {{Domain::mem_rfc, 1, 56, 0}}, DC_ARCH_TESLA).ok, "Values that the table or the registers do not have are refused");
+    const auto count = [&](size_t at, uint8_t value, Domain domain) {
+        auto changed = bios;
+        changed[at] = value;
+        const auto result = inspect_pascal_clocks(changed, DC_ARCH_TESLA);
+        check(result.ok && find(result, Domain::core, 0), "An unknown table leaves the clocks editable");
+        return std::count_if(result.fields.begin(), result.fields.end(), [&](const auto& field) { return field.domain == domain; });
+    };
+    check(!count(tesla_volts_at, 0x40, Domain::volt_state) && count(tesla_volts_at, 0x40, Domain::mem_cl) == 3 &&
+          !count(tesla_timings_at, 0x20, Domain::mem_cl) && count(tesla_timings_at, 0x20, Domain::volt_state) == 2 &&
+          !count(tesla_timings_at + 3, 17, Domain::mem_cl) && !count(147, 2, Domain::volt_state) && !count(147, 2, Domain::mem_cl) &&
+          !count(0x611, 0x7f, Domain::volt_state), "A table with another version or place is left out alone");
+    auto other = bios;  // version 0x30: the voltage has ten bits
+    const uint8_t words[]{0x30, 6, 2, 2, 0, 3, 105, 1 << 2, 118, 0};
+    std::copy(std::begin(words), std::end(words), other.begin() + tesla_volts_at);
+    table = inspect_pascal_clocks(other, DC_ARCH_TESLA);
+    check(find(table, Domain::volt_state, 0)->choices == std::vector<int>{1050000, 1150000, 1180000}, "The later voltage table decodes");
+    other[tesla_volts_at + 4] = 0x40;
+    check(!find(inspect_pascal_clocks(other, DC_ARCH_TESLA), Domain::volt_state, 0), "A table in steps of 1 mV is left out");
+    other = bios;  // the older performance table keeps the voltage in another byte
+    other[tesla_perf_at] = 0x25;
+    for (const size_t row : {tesla_perf_at + tesla_header, tesla_p0}) { other[row + 5] = 105; other[row + 6] = 0x58; other[row + 7] = 2; }
+    table = inspect_pascal_clocks(other, DC_ARCH_TESLA);
+    check(find(table, Domain::volt_state, 0)->current == 1050000 && find(table, Domain::mem_cl, 1), "The older performance table has voltages and timings too");
 
     // GeForce 200 and 300 chips of the last Tesla kind use the column table with two lists of their own.
     const std::vector<unsigned> p0{589, 1402, 790, 540, 540, 277, 405, 405, 810}, p8{405, 810, 324, 405, 405, 277, 405, 405, 810};
@@ -487,20 +637,63 @@ void run_clock_previews() {
           near(pascal_clock_preview(independent, independent_drafts, Domain::xbar, 8).nominal_mhz, 450),
           "A legacy draft leaves peer domains and other states at their programmed targets");
 }
+// XBAR and SYS have a second maximum in their clock programs, above every state's own.
+void run_program_maxima() {
+    using Kind = PascalClockKind;
+    const auto rom = test::pascal_clock_fixture();
+    const auto table = inspect_pascal_clocks(rom);
+    const auto* xbar = find(table, Domain::xbar, -1, Kind::maximum);
+    check(xbar && xbar->current == 3700 && xbar->minimum == 3700 && xbar->maximum == 7400 &&
+          find(table, Domain::sys, -1, Kind::maximum) && !find(table, Domain::gpc, -1, Kind::maximum),
+          "XBAR and SYS list the maximum of their program, up to 200 percent");
+
+    // At a 1950 MHz peak and 100 percent, first the P0 maximum of 1800 MHz holds XBAR, then the program's 1850 MHz.
+    std::vector<PascalClockEdit> edits{{Domain::xbar, -1, 95, 100}};
+    auto hold = pascal_clock_hold(table, edits, Domain::xbar, 1950);
+    check(hold && !hold->all_states && near(hold->mhz, 1800), "The P0 maximum is named first");
+    edits.push_back({Domain::xbar, 0, 3600, 4000});
+    hold = pascal_clock_hold(table, edits, Domain::xbar, 1950);
+    check(hold && hold->all_states && near(hold->mhz, 1850), "Then the program's maximum is named");
+    edits.push_back({Domain::xbar, -1, 3700, 4000, {}, Kind::maximum});
+    check(!pascal_clock_hold(table, edits, Domain::xbar, 1950) && !pascal_clock_hold(table, edits, Domain::xbar, {}),
+          "Nothing holds XBAR once both are above the ratio, and nothing is claimed without a peak");
+
+    constexpr size_t program = 0x200 + 8 + 2 * 21 + 1;
+    auto flagged = rom;
+    flagged[program + 1] |= 0x40;  // a bit above the frequency stays
+    const auto original = inspect_pascal_clocks(flagged);
+    check(!find(original, Domain::xbar, -1, Kind::maximum), "A maximum outside the known 14 bits is not offered");
+    const auto plan = plan_pascal_clocks(rom, {{Domain::xbar, -1, 3700, 4000, {}, Kind::maximum}});
+    auto expected = rom;
+    expected[program] = 4000 & 0xff; expected[program + 1] = 4000 >> 8;
+    check(plan.ok && plan.image == expected, "Raising it changes only its own word");
+    const auto both = plan_pascal_clocks(rom, edits);
+    const auto running = inspect_pascal_clocks(both.image, 4, &table);
+    const auto* raised = find(running, Domain::xbar, -1, Kind::maximum);
+    check(both.ok && raised && raised->current == 4000 && raised->minimum == 3700 && raised->maximum == 7400 &&
+          find(running, Domain::xbar, 0)->current == 4000, "The running table keeps the original range");
+    std::vector<PascalClockEdit> undo;
+    for (const auto& edit : edits) undo.push_back({edit.domain, edit.pstate, edit.value, edit.expected, {}, edit.kind});
+    check(both.ok && plan_pascal_clocks(both.image, undo, 4, &table).image == rom, "All three go back exactly");
+    check(!plan_pascal_clocks(rom, {{Domain::xbar, -1, 3700, 3699, {}, Kind::maximum}}).ok &&
+          !plan_pascal_clocks(rom, {{Domain::xbar, -1, 3700, 7401, {}, Kind::maximum}}).ok, "Only values inside the range are taken");
+}
 void run() {
     run_clock_previews();
+    run_program_maxima();
     run_legacy_targets();
     run_legacy_boost();
     run_legacy_limits();
     run_legacy_steps();
+    run_legacy_states();
     run_fermi_and_tesla();
     constexpr int ratio_max = 200;
     constexpr size_t sys_ratio_byte = 0x200 + 8 + 21 + 14, xbar_ratio_byte = sys_ratio_byte + 3;
     const auto rom = test::pascal_clock_fixture();
     const auto t = inspect_pascal_clocks(rom);
-    check(t.ok && t.fields.size() == 11 && t.device_id == 0x1bbc &&
+    check(t.ok && t.fields.size() == 13 && t.device_id == 0x1bbc &&
           t.selector_version == 0x86070102 && t.selector_oem == 0x22,
-          "Three independent domains across three states and two shared ratios");
+          "Three independent domains across three states, two shared ratios and two program maxima");
     const auto sys = find(t, Domain::sys, 0);
     check(sys && sys->minimum == 1250 && sys->current == 3400 && sys->maximum == 7000,
           "State nominal and 200 percent program ceiling use the selected card");
@@ -572,8 +765,8 @@ void run() {
     const auto changed = inspect_pascal_clocks(combined.image);
     bool values_match = combined.ok && changed.fields.size() == t.fields.size();
     for (const auto& f : t.fields) {
-        const auto after = find(changed, f.domain, f.pstate);
-        const int expected = f.pstate == 5 && f.domain == Domain::gpc ? 1349 :
+        const auto after = find(changed, f.domain, f.pstate, f.kind);
+        const int expected = f.kind != PascalClockKind::state ? f.current : f.pstate == 5 && f.domain == Domain::gpc ? 1349 :
                              f.pstate == 8 && f.domain == Domain::xbar ? 1167 :
                              f.pstate == -1 && f.domain == Domain::sys ? 89 : f.current;
         values_match &= after && after->current == expected;
@@ -647,8 +840,8 @@ void run() {
     b = rom;
     b[0x300] = 0x40;
     partial = inspect_pascal_clocks(b);
-    check(partial.ok && partial.fields.size() == 2 && find(partial, Domain::sys, -1),
-          "Unrecognized separate performance layout retains qualified shared ratios");
+    check(partial.ok && partial.fields.size() == 4 && find(partial, Domain::sys, -1),
+          "Unrecognized separate performance layout retains qualified shared ratios and program maxima");
     b = rom;
     b[0x300 + 10 + 2 * 57 + 3 + 3 * 6 + 1] = 0xde; // oversized SYS P0 nominal
     partial = inspect_pascal_clocks(b);
@@ -677,6 +870,7 @@ void run() {
 
 int main(int argc, char** argv) {
     timing();
+    short_program_rows();
     all_timing_fields();
     run();
     // Validate saved effective images with previously recorded hardware samples.

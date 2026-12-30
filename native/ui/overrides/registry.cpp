@@ -133,6 +133,14 @@ Json append_records(const Bytes& image, const Json& plan, const Json& state, std
             "The existing overrides leave insufficient record slots; restore previous changes first");
     require(plan.at("expected_sha256") == sha256(expected), "Patch result differs from the planner's expected image");
     Json desired = state;
+    // A complete BIOS file in the registry is edited itself.
+    if (const std::string whole = existing_name(state, "vbios"); state.contains(whole) && !next) {
+        Bytes file = binary(state.at(whole));
+        require(file.size() >= image.size(), "The existing vbios override does not match the captured image extent");
+        std::copy(expected.begin(), expected.end(), file.begin());
+        desired[whole] = {{"type", kBinary}, {"value", hex(file)}};
+        return desired;
+    }
     for (const Bytes& payload : payloads) {
         char name[16];
         std::snprintf(name, sizeof(name), "romOverride%02X", static_cast<unsigned>(next++) & 0xFF);
@@ -151,7 +159,8 @@ void validate_records(const Json& state, const Bytes& image, std::int64_t versio
     if (!whole.is_null()) {
         require(member(whole, "type") == kBinary, "The existing vbios override format is not understood");
         expected = binary(whole);
-        require(expected.size() == image.size(), "The existing vbios override does not match the captured image extent");
+        // The driver reports the start of a complete BIOS file.
+        require(expected.size() >= image.size(), "The existing vbios override does not match the captured image extent");
     }
     for (const auto& [index, name] : indices) {
         const Bytes raw = binary(state.at(name));
@@ -164,6 +173,7 @@ void validate_records(const Json& state, const Bytes& image, std::int64_t versio
                 "Existing BIOS patch extends beyond the captured image");
         std::copy(raw.begin() + kRecordHeader, raw.end(), expected.begin() + static_cast<std::ptrdiff_t>(offset));
     }
+    expected.resize(image.size());
     require(expected == image,
             "Existing registry BIOS overrides differ from the running image; reconcile pending settings first");
 }

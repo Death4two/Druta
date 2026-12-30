@@ -75,4 +75,30 @@ ProfileJson python_i2c_profile_identity(I2cFamily family,I2cRoute route,int page
  }else throw std::runtime_error("No released generic profile recipe for selected controller");
  return {{"profile",label},{"sha256",digest(recipe)},{"port",route.port},{"addr7",route.addr7},{"rail",rail},{"display_name",label}};
 }
+namespace {
+constexpr std::pair<I2cFamily,const char*> board_layouts[]={{I2cFamily::mp29816,"mp29816"},{I2cFamily::evga_classified,"evga-classified"},{I2cFamily::galax_hof,"galax-hof"},
+ {I2cFamily::chl8318,"chl8318"},{I2cFamily::vt1165,"vt1165"},{I2cFamily::evga_kingpin,"evga-kingpin-tu102"},{I2cFamily::asus_rog,"asus-rog"}};
+}
+bool BoardVoltageProfile::board_settings_only() const{for(const auto& entry:values)if(entry.second)return false;return true;}
+bool is_board_voltage_profile(const ProfileJson& j){return j.is_object()&&j.value("format",ProfileJson())=="i2c.board_voltage";}
+ProfileJson board_voltage_profile(const BoardVoltageProfile& p){
+ const char* layout=nullptr;for(const auto& known:board_layouts)if(known.first==p.family)layout=known.second;require(layout,"Unknown board voltage layout");
+ auto values=ProfileJson::object();for(const auto& entry:p.values)values[entry.first]=entry.second?ProfileJson(*entry.second):ProfileJson();
+ return {{"profile",p.name},{"port",p.route.port},{"addr7",p.route.addr7},{"rail","Board voltages"},{"format","i2c.board_voltage"},{"display_name",p.name},
+  {"control",{{"kind","board-voltage-v1"},{"layout",layout},{"values",std::move(values)}}}};
+}
+BoardVoltageProfile parse_board_voltage_profile(const ProfileJson& j){
+ keys(j,{"profile","port","addr7","rail","format","display_name","control"});require(is_board_voltage_profile(j),"Unsupported board voltage profile format");
+ BoardVoltageProfile p;p.name=text(j["profile"]);(void)text(j["rail"]);(void)text(j["display_name"]);
+ p.route.port=byte(j["port"],7);p.route.addr7=byte(j["addr7"],0x77);require(p.route.addr7>=8,"Unsupported controller address");
+ const auto& control=j["control"];keys(control,{"kind","layout","values"});require(text(control["kind"])=="board-voltage-v1","Unsupported board voltage profile version");
+ for(const auto& known:board_layouts)if(control["layout"]==known.second)p.family=known.first;
+ require(p.family!=I2cFamily::unknown,"Unknown board voltage layout");
+ const auto& values=control["values"];require(values.is_object()&&!values.empty()&&values.size()<=16,"Invalid board voltage values");
+ for(auto entry=values.begin();entry!=values.end();++entry){
+  require(!entry.key().empty()&&entry.key().size()<=32&&(entry->is_null()||(entry->is_number()&&std::isfinite(entry->get<double>())&&std::abs(entry->get<double>())<=10000)),"Invalid board voltage value");
+  p.values.emplace_back(entry.key(),entry->is_null()?std::optional<double>{}:entry->get<double>());
+ }
+ return p;
+}
 }

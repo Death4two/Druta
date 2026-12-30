@@ -45,6 +45,26 @@ std::string_view trim(std::string_view s) {
     if (start == s.npos) return {};
     return s.substr(start, s.find_last_not_of(" \t") - start + 1);
 }
+
+constexpr char neon_source[] = R"(name = Neon
+background = #000002
+panel = #000002
+text = #F4F7FA
+muted = #78879A
+border = #1B2931
+title = #00070C
+title_active = #0E1B21
+menu = #00070C
+field = #0B151B
+button = #0E1B21
+header = #0E1722
+tab = #0A1318
+tab_selected = #201B3A
+hover = #1A2A33
+pressed = #2C2550
+accent = #B47FFF
+)";
+bool read_custom_skin(std::string_view remaining, CustomSkin& out, std::string& error);
 }
 
 bool load_custom_skin(const std::filesystem::path& path, CustomSkin& out, std::string& error) {
@@ -66,7 +86,32 @@ bool load_custom_skin(const std::filesystem::path& path, CustomSkin& out, std::s
         error = "Save the skin file as UTF-8.";
         return false;
     }
-    std::string_view remaining(source);
+    return read_custom_skin(source, out, error);
+}
+
+const CustomSkin& neon_skin() {
+    static const CustomSkin skin = [] {
+        CustomSkin neon;
+        std::string error;
+        read_custom_skin(neon_source, neon, error);
+        const std::pair<ImGuiCol, unsigned> more[]{
+            {ImGuiCol_PopupBg, IM_COL32(4, 11, 16, 255)},
+            {ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0)},
+            {ImGuiCol_ScrollbarGrab, IM_COL32(27, 41, 49, 255)},
+            {ImGuiCol_SliderGrabActive, IM_COL32(94, 240, 255, 255)},
+            {ImGuiCol_CheckboxSelectedBg, IM_COL32(32, 27, 58, 255)},
+            {ImGuiCol_PlotHistogram, IM_COL32(180, 127, 255, 255)},
+            {ImGuiCol_TableRowBgAlt, IM_COL32(255, 255, 255, 7)},
+            {ImGuiCol_TextSelectedBg, IM_COL32(180, 127, 255, 90)},
+        };
+        for (const auto& [id, color] : more) neon.colors.emplace_back(id, color);
+        return neon;
+    }();
+    return skin;
+}
+
+namespace {
+bool read_custom_skin(std::string_view remaining, CustomSkin& out, std::string& error) {
     if (remaining.substr(0, 3) == "\xEF\xBB\xBF") remaining.remove_prefix(3);
     CustomSkin candidate;
     std::set<std::string_view> seen;
@@ -111,6 +156,7 @@ bool load_custom_skin(const std::filesystem::path& path, CustomSkin& out, std::s
     out = std::move(candidate);
     error.clear();
     return true;
+}
 }
 
 unsigned push_custom_skin(const CustomSkin& skin) {

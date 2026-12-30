@@ -125,10 +125,11 @@ private:
 //
 // base is the offset of equation 0 and count the number of equations.
 
-// Offsets in a 65-byte rail row: words that select an equation, and bytes that
-// may do so (their meaning is not established; treat a match as a dependency).
+// Offsets in a 65-byte rail row: words that select an equation, and a byte that
+// may do so (its meaning is not established; treat a match as a dependency). The
+// byte at 21 is an index into the power equations, not into these.
 inline constexpr std::uint8_t kRailEquationWords[] = {13, 15, 17, 19, 33, 35};
-inline constexpr std::uint8_t kRailPossibleEquationBytes[] = {21, 23};
+inline constexpr std::uint8_t kRailPossibleEquationBytes[] = {23};
 
 // For each equation that others use, the sorted equations using it. Throws when
 // any active equation, polynomial term or link is not understood, or on a cycle.

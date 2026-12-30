@@ -218,6 +218,7 @@ struct RailWriteOutcome {
     // Python's TypeError at `rail_mask = sum(1 << rail ...)`: a no_shift key reached it. The sequence
     // stops there (ok false, status nullopt, attributes untouched); the binding raises.
     bool type_error = false;
+    std::string settle_error;               // why an accepted first write could not be settled
     RailWriteResult result;
 };
 

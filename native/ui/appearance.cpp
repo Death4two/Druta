@@ -9,9 +9,11 @@
 
 namespace druta::ui {
 namespace {
+constexpr char neon_id[] = "builtin:neon"; // a colon cannot be in a file name, so no path reads like this
 std::map<std::string, std::string> choices(const Appearance& prefs) {
     std::map<std::string, std::string> values{{"language", languages[static_cast<unsigned>(prefs.language)].code},
-                                              {"theme", prefs.skin_path.u8string()}};
+                                              {"theme", prefs.neon ? neon_id : prefs.skin_path.u8string()},
+                                              {"i2c_auto_connect", prefs.i2c_auto_connect ? "on" : "off"}};
     if (prefs.focused) values["layout"] = *prefs.focused ? "focused" : "classic";
     return values;
 }
@@ -19,7 +21,19 @@ std::map<std::string, std::string> choices(const Appearance& prefs) {
 bool Appearance::load(const std::filesystem::path& path) {
     if (!load_custom_skin(path, skin, error)) return false;
     skin_path = path;
+    neon = false;
     return true;
+}
+void Appearance::use_default() {
+    skin = {};
+    skin_path.clear();
+    neon = false;
+    error.clear();
+}
+void Appearance::use_neon() {
+    use_default();
+    skin = neon_skin();
+    neon = true;
 }
 
 void Appearance::restore(const std::filesystem::path& preferences) {
@@ -28,8 +42,10 @@ void Appearance::restore(const std::filesystem::path& preferences) {
     const auto document = read_profile(preferences.wstring());
     language = language_from_code(document.value("language", ""));
     if (const auto layout = document.value("layout", ""); !layout.empty()) focused = layout == "focused";
+    i2c_auto_connect = document.value("i2c_auto_connect", "") == "on";
     const auto path = document.value("theme", "");
-    if (!path.empty()) {
+    if (path == neon_id) use_neon();
+    else if (!path.empty()) {
         skin_path = std::filesystem::u8path(path);
         load_custom_skin(skin_path, skin, error);
     }
@@ -66,11 +82,13 @@ void skin_picker(ViewState& state, float width) {
     if (ImGui::Selectable(tr("Verbose (Classic)"), classic)) choose(Presentation::classic);
     if (ImGui::Selectable(tr("Focused"), !classic)) choose(Presentation::focused);
     ImGui::Separator();
-    if (!prefs.skin.name.empty()) ImGui::TextDisabled("%s", prefs.skin.name.c_str());
-    if (ImGui::Selectable(tr("Default colors"), prefs.skin_path.empty())) {
-        prefs.skin = {};
-        prefs.skin_path.clear();
-        prefs.error.clear();
+    if (!prefs.neon && !prefs.skin.name.empty()) ImGui::TextDisabled("%s", prefs.skin.name.c_str());
+    if (ImGui::Selectable(tr("Default colors"), prefs.skin_path.empty() && !prefs.neon)) {
+        prefs.use_default();
+        prefs.changed = true;
+    }
+    if (ImGui::Selectable(tr("Neon"), prefs.neon)) {
+        prefs.use_neon();
         prefs.changed = true;
     }
     if (ImGui::Selectable(tr("Load custom skin..."))) prefs.choose_skin = true;

@@ -393,7 +393,9 @@ TEST(imports_legacy_package_checks_every_target_map) {
     };
     folder.write("5.2.3790.txt", "\xef\xbb\xbf" + inventory("GetDC"));
     folder.write("6.0.6000.txt", inventory("SetProcessDPIAware"));
-    folder.write("6.1.7600.txt", inventory("SetProcessDPIAware"));
+    for (const char* build : {"6.1.7600.txt", "6.2.9200.txt", "6.3.9600.txt", "10.0.10240.txt"})
+        folder.write(build, inventory("SetProcessDPIAware"));
+    folder.write("10.0.10240.txt", inventory("SetProcessDPIAware") + "[ApiSet]\napi-ms-win-x-l1-1-0.dll=user32.dll\n");
     const std::vector<ExportMap> maps = read_legacy_exports(folder.path);
     Pe image = desktop();
     CHECK(mentions(ui(image.build(), false, &maps), "exceeds Windows 5.2"));

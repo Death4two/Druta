@@ -115,6 +115,20 @@ TEST(client_power_reads_the_bound_request_on_every_layout) {
     }
 }
 
+TEST(client_power_ignores_the_driver_wide_control_header) {
+    for (const ClientCard& kind : {ClientCard{"ampere", 10, 30, 1, 0x40}, ClientCard{"modern", 10, 63, 29, 0x30}}) {
+        ClientBench bench(kind);
+        bench.driver.control_header = {0x1234, 0x56, 1, 0x103};
+        bench.driver.faults[{kControl, 2}].change = [&] { bench.driver.control_header[0] = 0x9999; };
+        dc_gpu* gpu = bench.card.open();
+        CHECK_EQ(observe(gpu).text(), "");
+        bench.driver.faults[{kClientSet, 1}].change = [&] { bench.driver.control_header[3] = 255; };
+        const Written out = request(gpu, 400000);
+        CHECK_EQ(out.text(), "");
+        CHECK(out.status == DC_OK && bench.driver.request(kind.board) == 400000);
+    }
+}
+
 TEST(client_power_a_reading_is_two_equal_captures) {
     ClientBench bench;
     dc_gpu* gpu = bench.card.open();
@@ -204,7 +218,6 @@ TEST(client_power_inconsistent_definitions_are_refused_before_any_write) {
         {"two policies match the role", kInfo, [=](u32* p) { std::copy(p + kNative, p + kNative + 65, p + kPeer); },
          DC_ERR_MALFORMED},
         {"native mask", kControl, [=](u32* p) { p[kBody + 4] = 0; }, DC_ERR_MALFORMED},
-        {"native header", kControl, [=](u32* p) { p[kBody + 3] = 254; }, DC_ERR_MALFORMED},
         {"native record type", kControl, [=](u32* p) { p[kPolicy] = 11; }, DC_ERR_MALFORMED},
         {"native request", kControl, [=](u32* p) { p[kPolicy + 1] = 321001; }, DC_ERR_UNSTABLE},
         {"reply size word", kInfo, [=](u32* p) { p[15] = 4; }, DC_ERR_MALFORMED},

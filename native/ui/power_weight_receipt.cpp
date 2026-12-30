@@ -99,31 +99,14 @@ PowerWeightReceipt captured_receipt(const PowerWeightCapture& c) {
  return r;
 }
 // Up to 16 performance states for each clock (Fermi has 11), the Kepler and Maxwell boost minimum, maximum and
-// ratio in each state and for all states, three values for each of 32 power limits, two for each of four voltages
-// and 255 clock steps, and the timing fields recognized in this build.
-size_t maximum_clock_edits() { return 16*11 + 17*9*3 + 32*3 + (4+255)*2 + pascal_timing_fields().size(); }
-constexpr std::pair<PascalClockDomain,const char*> clock_domain_names[]{
- {PascalClockDomain::gpc,"gpc"},{PascalClockDomain::xbar,"xbar"},{PascalClockDomain::sys,"sys"},
- {PascalClockDomain::l2,"l2"},{PascalClockDomain::memory,"memory"},{PascalClockDomain::hub,"hub"},
- {PascalClockDomain::video,"video"},{PascalClockDomain::pwr,"pwr"},{PascalClockDomain::display,"display"},
- {PascalClockDomain::core,"core"},{PascalClockDomain::shader,"shader"},{PascalClockDomain::host,"host"},
- {PascalClockDomain::leg,"leg"},{PascalClockDomain::vps,"vps"},{PascalClockDomain::gpu_cache,"gpu_cache"},
- {PascalClockDomain::power_limit,"power_limit"},{PascalClockDomain::current_limit,"current_limit"},
- {PascalClockDomain::volt_rel,"volt_rel"},{PascalClockDomain::volt_alt,"volt_alt"},
- {PascalClockDomain::volt_ov,"volt_ov"},{PascalClockDomain::volt_min,"volt_min"},
- {PascalClockDomain::volt_step,"volt_step"}};
-constexpr std::pair<PascalClockKind,const char*> clock_kind_names[]{
- {PascalClockKind::minimum,"minimum"},{PascalClockKind::maximum,"maximum"},{PascalClockKind::ratio,"ratio"}};
-const char* domain_name(PascalClockDomain domain) {
- if(const auto* timing=pascal_timing_field(domain))return timing->key;
- for(const auto& [value,name]:clock_domain_names)if(value==domain)return name;
- throw std::runtime_error("Unknown Pascal clock domain");
-}
+// ratio in each state and for all states, three values for each of 32 power limits, two for each of four voltage
+// limits, 255 clock steps and 16 performance states, ten timings in each of 128 Tesla rows, and the timing
+// fields recognized in this build.
+size_t maximum_clock_edits() { return 16*11 + 17*9*3 + 32*3 + (4+255+16)*2 + 128*10 + pascal_timing_fields().size(); }
 PascalClockDomain domain_value(const Json& value) {
- const auto name=string(value,24);
- for(const auto& [domain,key]:clock_domain_names)if(name==key)return domain;
- for(const auto& field:pascal_timing_fields())if(name==field.key&&field.writable)return field.domain;
- throw std::runtime_error("Unknown or read-only Pascal clock or timing field");
+ const auto domain=pascal_clock_domain(string(value,24));
+ require(domain.has_value(),"Unknown or read-only Pascal clock or timing field");
+ return *domain;
 }
 
 constexpr const char* timing_word_keys[]{"config0","config1","config2","config3","config4","config5"};
@@ -169,8 +152,8 @@ bool revisable(const PowerWeightReceipt& active) {
 Json encode_clock_edits(const std::vector<PascalClockEdit>& edits) {
  Json out=Json::array();
  for(const auto& q:edits) {
-  Json entry={{"domain",domain_name(q.domain)},{"pstate",q.pstate},{"before_raw",q.expected},{"after_raw",q.value}};
-  for(const auto& [kind,name]:clock_kind_names)if(kind==q.kind)entry["field"]=name;
+  Json entry={{"domain",pascal_clock_key(q.domain)},{"pstate",q.pstate},{"before_raw",q.expected},{"after_raw",q.value}};
+  if(const auto* field=pascal_clock_kind_key(q.kind))entry["field"]=field;
   if(q.timing_sample) {
    const auto& sample=*q.timing_sample;
    Json p0={{"memory_mhz",sample.memory_mhz}};
@@ -205,12 +188,12 @@ std::vector<PascalClockEdit> decode_clock_edits(const Json& rows) {
    timing=sample;
   } else if(q.contains("field")) {
    keys(q,{"domain","pstate","after_raw","before_raw","field"});
-   const auto name=string(q.at("field"),16);
-   for(const auto& [value,key]:clock_kind_names)if(name==key)kind=value;
-   require(kind!=PascalClockKind::state,"Unknown clock table field");
+   const auto found=pascal_clock_kind(string(q.at("field"),16));
+   require(found.has_value(),"Unknown clock table field");
+   kind=*found;
   } else keys(q,{"domain","pstate","after_raw","before_raw"});
   const bool limit=firmware_group(domain)!=FirmwareGroup::clocks;
-  const uint32_t last_row=domain==PascalClockDomain::volt_step?254:limit?31:15;
+  const uint32_t last_row=domain==PascalClockDomain::volt_step||firmware_group(domain)==FirmwareGroup::timings?254:domain==PascalClockDomain::volt_state||!limit?15:31;
   const int pstate=!limit&&q["pstate"].is_number_integer()&&q["pstate"]==-1?-1:static_cast<int>(number(q["pstate"],last_row));
   const uint32_t bound=timing||limit?INT32_MAX:16383;
   out.push_back({domain,pstate,static_cast<int>(number(q["before_raw"],bound)),

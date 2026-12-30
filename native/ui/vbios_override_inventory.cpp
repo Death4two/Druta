@@ -78,7 +78,8 @@ class InventoryReader : public VbiosRomReader {
                 if (firmware_group(field.domain) != FirmwareGroup::clocks) continue;
                 ++clock_fields;
                 if (field.pstate >= 0) states.insert(field.pstate);
-                else if (field.domain == PascalClockDomain::xbar || field.domain == PascalClockDomain::sys)
+                else if (pascal_clock_percent(field.pstate, field.kind) &&
+                         (field.domain == PascalClockDomain::xbar || field.domain == PascalClockDomain::sys))
                     ratios << ". " << (field.domain == PascalClockDomain::xbar ? "XBAR" : "SYS / Video") << " ratio " << field.current << "%";
             }
             require(clock_fields, "No identified P-state clock fields");

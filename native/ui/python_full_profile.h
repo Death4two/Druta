@@ -3,6 +3,8 @@
 #pragma once
 #include "profile_catalog.h"
 namespace druta::ui {
+// The power limit in percent. Not "power:...", which the watt limit and the policies share.
+inline constexpr const char* power_target_name = "power-target:percent";
 bool is_python_full_profile(const ProfileJson&);
 ProfileDescription describe_python_full_profile(const ProfileJson&);
 const ProfileJson& python_full_source(const ProfileJson&);

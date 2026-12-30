@@ -320,7 +320,7 @@ void reopen(const Json& receipt, std::vector<std::wstring> arguments) {
 }
 
 // slot is the GPU the caller means; the receipt has to name the same one.
-int helper(Host& host, const std::wstring& path, bool restore, const std::string& slot,
+int helper(Host& host, const std::wstring& path, HelperAction action, const std::string& slot,
            const std::vector<std::wstring>& relaunch) {
     Json receipt = {{"path", narrow(path)}, {"target", target_json({slot, "unknown", "unknown"})}};
     try {
@@ -328,7 +328,8 @@ int helper(Host& host, const std::wstring& path, bool restore, const std::string
         require(target_of(loaded).slot == slot, "The receipt belongs to another GPU", Fault::identity);
         receipt = std::move(loaded);
         const AdapterLock lock(target_of(receipt));
-        receipt = execute(receipt, restore, host);
+        receipt = action == HelperAction::restore_all ? restore_all(receipt, host)
+                                                      : execute(receipt, action == HelperAction::restore, host);
     } catch (const std::exception& error) {
         receipt["ok"] = receipt["reboot_required"] = false;
         receipt["message"] = "Override helper failed: " + readable(error);
@@ -517,17 +518,20 @@ void WindowsHost::pause(unsigned milliseconds) { Sleep(milliseconds); }
 
 // ---- entry points -------------------------------------------------------------------------------------------
 
-void launch_helper(const Json& receipt, bool restore, const std::vector<std::wstring>& relaunch) {
+void launch_helper(const Json& receipt, HelperAction action, const std::vector<std::wstring>& relaunch) {
     WindowsHost host;
     std::string conflict;
     try {
-        conflict = order_conflict(receipt, restore, host);
+        conflict = order_conflict(receipt, action != HelperAction::apply, host);
     } catch (const std::exception&) {
         // The helper reads this again and reports what it cannot read.
     }
     if (!conflict.empty()) fail(conflict);
     std::vector<std::wstring> arguments{L"--registry-overrides", wide(member(receipt, "path").get<std::string>()),
-                                        restore ? L"restore" : L"apply", wide(target_of(receipt).slot),
+                                        action == HelperAction::apply     ? L"apply"
+                                        : action == HelperAction::restore ? L"restore"
+                                                                          : L"restore-all",
+                                        wide(target_of(receipt).slot),
                                         std::to_wstring(GetCurrentProcessId())};
     if (!relaunch.empty()) {
         arguments.push_back(L"--relaunch");
@@ -548,21 +552,24 @@ bool dispatch(int argc, wchar_t** argv, int& exit_code, bool administrator) {
         if (transaction) {
             require(arguments.size() == 5 || (arguments.size() > 5 && arguments[5] == L"--relaunch"),
                     "Invalid registry helper arguments");
-            const bool restore = arguments[2] == L"restore";
-            require(restore || arguments[2] == L"apply", "Invalid registry helper action");
+            const HelperAction action = arguments[2] == L"restore"       ? HelperAction::restore
+                                        : arguments[2] == L"restore-all" ? HelperAction::restore_all
+                                                                         : HelperAction::apply;
+            require(action != HelperAction::apply || arguments[2] == L"apply", "Invalid registry helper action");
             require(wait_for_exit(arguments[4]),
                     "The original Druta process is still running; no setting was changed");
             const std::size_t first = std::min<std::size_t>(arguments.size(), 6);
-            exit_code = helper(host, arguments[1], restore, narrow(arguments[3]),
+            exit_code = helper(host, arguments[1], action, narrow(arguments[3]),
                                {arguments.begin() + static_cast<std::ptrdiff_t>(first), arguments.end()});
         } else if (recovery) {
             require(arguments.size() == 2, "Usage: --registry-recover PCI_SLOT");
             require(administrator, "Restoring the saved settings needs administrator rights. Nothing was changed. "
                                    "Run this again from an elevated command prompt.");
             const std::string slot = narrow(arguments[1]);
-            const Json receipt = recovery_receipt(host, slot);
+            Json receipt = recovery_receipt(host, slot);
             require(!receipt.is_null(), "No saved registry transaction for this PCI slot");
-            exit_code = helper(host, wide(receipt["path"].get<std::string>()), true, slot, {});
+            receipt = without_one_start(std::move(receipt), host);
+            exit_code = helper(host, wide(receipt["path"].get<std::string>()), HelperAction::restore, slot, {});
         } else if (mode == L"--registry-snapshot") {
             require(arguments.size() == 5, "Invalid snapshot arguments");
             exit_code = snapshot_child(host, narrow(arguments[1]), arguments[2], arguments[3], narrow(arguments[4]));

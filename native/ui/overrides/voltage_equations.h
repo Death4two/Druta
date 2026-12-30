@@ -36,6 +36,12 @@ Json two_samples(const std::function<Json()>& once, const char* changed, Json (*
 Json read_equations(dc_gpu* gpu);
 void check_equations(const Json& observation);
 
+// {"info", "control"}: digests of all definitions but the constants, which live voltage offsets change.
+Json equation_digest(const Json& observation);
+// observation with other variables read: inputs is [{"equation", "term", "variable", "locked"}], where term
+// counts the terms of a polynomial and -1 is the equation's own variable. variable becomes locked.
+Json move_equation_inputs(const Json& observation, const Json& inputs);
+
 // The typed definition of one loaded row, which must be a present and understood row of this kind.
 Json equation_row(EquationEdit edit, const Json& observation, const Json& index);
 // observation with the selected floats replaced, once every selected row matched its captured binding.

@@ -81,4 +81,26 @@ DC_API dc_status DC_CALL dc_legacy_p0_request(dc_gpu* handle, int32_t* acquired,
     });
 }
 
+DC_API dc_status DC_CALL dc_adaptive_clocking_get(dc_gpu* handle, int32_t* out) {
+    if (!handle || !out) return DC_E_ARGUMENT;
+    return guarded([&]() -> dc_status {
+        using State = druta::backend::AdaptiveClocking::State;
+        druta::LockGuard guard(handle->gpu.lock());
+        const State state = handle->adaptive.read();
+        if (state == State::unavailable) return DC_E_UNAVAILABLE;
+        if (state == State::unreadable) return DC_E_FAILED;
+        *out = state == State::on ? 1 : 0;
+        return DC_OK;
+    });
+}
+
+DC_API dc_status DC_CALL dc_adaptive_clocking_set(dc_gpu* handle, int32_t on, dc_outcome* out) {
+    if (!handle || !out || (on != 0 && on != 1)) return DC_E_ARGUMENT;
+    return guarded([&]() -> dc_status {
+        druta::LockGuard guard(handle->gpu.lock());
+        druta::abi::put_outcome(handle->adaptive.set(on == 1), out);
+        return DC_OK;
+    });
+}
+
 }  // extern "C"

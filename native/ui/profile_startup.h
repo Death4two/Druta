@@ -11,6 +11,7 @@ struct StartupProfile {
     std::string id, name, uuid, slot;
     ProfileJson document;
     bool xoc = false;  // turn XOC on before loading
+    bool after_restart = false;  // not a sign-in profile: the settings from before a GPU restart that Druta made
 };
 struct ProfileDescription;
 struct SessionSnapshot;
@@ -52,6 +53,9 @@ public:
     static void resume(Session&);
 };
 struct StartupBoot { std::string id; bool clean = false; };
+struct EventStamp { std::uint64_t record = 0, time = 0; };
+// Without Windows' own verdict: the session before this boot shut down in order when a shutdown was logged after its start.
+bool shut_down_in_order(const std::optional<EventStamp>& previous_start, const std::optional<EventStamp>& last_shutdown);
 // Record an attempt before opening the GPU. The mutable boot journal never
 // supplies a profile, a path to execute, or any tuning values.
 std::string windows_boot_id();

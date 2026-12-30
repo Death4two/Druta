@@ -58,7 +58,6 @@ bool i2c_controller_payload(std::uint32_t family, std::uint32_t reg, const std::
         }
         return false;
     case 5: return (reg == 0x23 || reg == 0x21 || reg == 0xe1) && n == 2;
-    case 6: return reg == 0x22 && n == 2;
     default: return false;
     }
 }
@@ -70,13 +69,15 @@ bool i2c_board_payload(std::uint32_t family, std::uint32_t address, std::uint32_
     };
     const auto mps = [&](bool limit) { return n == 2 && (reg == 0x21 || reg == 0xe1 || (limit && (reg == 0x24 || reg == 0x2a))); };
     switch (family) {
+    case 6: // MP29816 boards: the MP2988 beside it. The MP29816 itself is written through its pages.
+        return address == 0x22 && ((reg == 0x41 && n == 2) || (reg == 0x43 && n == 1));
     case 7: // EVGA Classified and K|NGP|N, Fermi to Maxwell
         if (address == 0x08) return (reg == 0x79 || reg == 0x7a) && n == 1;
         if (address == 0x0a) return (reg == 0x8d || reg == 0x6a) && n == 1;
         if (address >= 0x31 && address <= 0x33) return reg == 0x01 && (n == 2 || (address == 0x31 && n == 1));
         return chl8318(0x30);
     case 8: // Galax and KFA2 HOF, Kepler to Ampere
-        if (address == 0x08) return (reg == 0x6e || reg == 0x6f || reg == 0x7a) && n == 1;
+        if (address == 0x08) return (reg == 0x2b || reg == 0x6e || reg == 0x6f || reg == 0x73 || reg == 0x7a || reg == 0x7d) && n == 1;
         if (address == 0x30) return reg == 0x01 && n == 1;
         if (address == 0x21 || address == 0x27) return mps(true);
         return chl8318(0x30);
@@ -88,9 +89,9 @@ bool i2c_board_payload(std::uint32_t family, std::uint32_t address, std::uint32_
         return address == 0x70 && reg >= 0x15 && reg <= 0x18 && n == 1 && d[0] <= 0x7f;
     case 11: // EVGA K|NGP|N RTX 2080 Ti
         return (address == 0x20 && mps(true)) || (address == 0x22 && mps(false));
-    case 12: // ASUS ROG monitor chip, uP9505, IR35217
+    case 12: // ASUS ROG monitor chip, uP9505, IR35217; uP6208 and the memory's offset chip of the MATRIX GTX 285
         return n == 1 && ((address == 0x2c && reg >= 0x3b && reg <= 0x3e) || (address == 0x44 && reg == 0x0c) ||
-            (address == 0x30 && reg == 0xe1));
+            (address == 0x46 && reg >= 0x04 && reg <= 0x07) || (address == 0x30 && (reg == 0xe1 || reg == 0x02)));
     default: return false;
     }
 }
@@ -120,9 +121,9 @@ I2cResult i2c_exchange_index(I2cExFn write, I2cExFn read, void* handle, std::uin
     return out;
 }
 I2cResult i2c_exchange_bytes(I2cExFn fn, void* handle, std::uint32_t port, std::uint32_t address,
-    std::uint32_t reg, std::uint8_t* data, std::uint32_t count, bool write, bool indexed, bool check_extra) {
+    std::uint32_t reg, std::uint8_t* data, std::uint32_t count, bool write, bool indexed, bool check_extra, bool ddc) {
     I2cResult out{};
-    if (!fn || !handle || !data || port > 255 || address > 127 || reg > 255 || count < 1 || count > 32 || (indexed && (!write || count != 1))) return out;
+    if (!fn || !handle || !data || port > 255 || address > 127 || reg > 255 || count < 1 || count > 32 || (indexed && (!write || count != 1)) || (ddc && port > 2)) return out;
     // A successful status is not proof that the driver filled the read buffer.
     // Challenge an untouched A5 response once with 5A; a genuine A5 payload
     // then differs from the second seed. Never repeat any write-direction or
@@ -137,7 +138,9 @@ I2cResult i2c_exchange_bytes(I2cExFn fn, void* handle, std::uint32_t port, std::
         const auto original = bytes;
         I2cInfoV3 packet{}; packet.version = static_cast<std::uint32_t>(sizeof(packet)) | (3u << 16);
         packet.address = static_cast<std::uint8_t>(address << 1); packet.reg = prefix.data(); packet.reg_size = indexed ? 2 : 1;
-        packet.data = bytes.data(); packet.data_size = count; packet.speed = 0xffffu; packet.port = static_cast<std::uint8_t>(port); packet.port_set = 1;
+        packet.data = bytes.data(); packet.data_size = count; packet.speed = 0xffffu;
+        if (ddc) { packet.is_ddc_port = 1; packet.display_mask = 1u << port; }
+        else { packet.port = static_cast<std::uint8_t>(port); packet.port_set = 1; }
         const auto expected = packet; std::uint32_t extra[2]{};
         out.status = fn(handle, &packet, extra);
         out.geometry_ok = packet.version == expected.version && packet.display_mask == expected.display_mask && packet.is_ddc_port == expected.is_ddc_port &&
@@ -160,5 +163,33 @@ I2cResult i2c_exchange_bytes(I2cExFn fn, void* handle, std::uint32_t port, std::
     }
     return out;
 }
-
+I2cWriteResult i2c_write_checked(I2cExFn write, I2cExFn read, void* handle, std::uint32_t port, std::uint32_t address,
+    std::uint32_t reg, const std::uint8_t* data, std::uint32_t count) {
+    I2cWriteResult out{};
+    std::array<std::uint8_t, 32> before{}, now{};
+    if (!write || !read || !data || count < 1 || count > 32 || i2c_forbidden_write(reg)) return out;
+    const auto holds = [&](std::array<std::uint8_t, 32>& bytes) {
+        for (int i = 0; i < 3; ++i) {
+            const auto r = i2c_exchange_bytes(read, handle, port, address, reg, bytes.data(), count, false);
+            if (r.geometry_ok && r.status == 0) return true;
+        }
+        return false;
+    };
+    if (!holds(before)) return out;
+    if (std::memcmp(before.data(), data, count) == 0) { out.status = 0; return out; }
+    // The second form names the port as a display port. It is only sent after the driver refused the first one and the
+    // register still shows its old value.
+    for (const bool ddc : {false, true}) {
+        if (ddc && port > 2) break;
+        auto bytes = now; std::memcpy(bytes.data(), data, count);
+        const auto sent = i2c_exchange_bytes(write, handle, port, address, reg, bytes.data(), count, true, false, false, ddc);
+        if (!sent.geometry_ok) { out.geometry_ok = out.unchanged = false; return out; }
+        if (!holds(now)) { out.status = sent.status ? sent.status : -1; out.unchanged = false; return out; }
+        if (std::memcmp(now.data(), data, count) == 0) { out.status = 0; out.unchanged = false; return out; }
+        out.status = sent.status ? sent.status : 1;
+        if (std::memcmp(now.data(), before.data(), count) != 0) { out.unchanged = false; return out; }
+        if (!sent.status) return out;
+    }
+    return out;
+}
 }

@@ -46,7 +46,8 @@ public:
     Outcome release_all();
 
 private:
-    struct Request { std::uint32_t original, stored; };
+    // stored 0: asked was sent, but not read back yet; the clock read before then.
+    struct Request { std::uint32_t original, stored, asked, before; };
     std::string unavailable();
     int send(std::uint32_t slot, std::uint32_t khz);
 

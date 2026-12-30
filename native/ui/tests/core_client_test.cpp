@@ -1,5 +1,6 @@
 /* Druta - Copyright (C) 2026 Thermetery Technology Co Limited
  * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "profile_catalog.h"
 #include "core_client.h"
 #include "profile_io.h"
 #include "scoped_profile.h"
@@ -53,14 +54,15 @@ dc_status DC_CALL clock_pairing(dc_gpu*, int32_t has_rows, const uint32_t* live,
     if (capacity < 1) return DC_E_BUFFER; pairs[0] = {3, 0}; return DC_OK;
 }
 int32_t DC_CALL clock_blackwell(dc_gpu*) { ++blackwell_calls; return requests_only; }
-dc_status DC_CALL scale(dc_gpu*, dc_mem_offset_scale* out) { out->scale = 2; std::memcpy(out->unit, "MHz eff", sizeof("MHz eff")); return DC_OK; }
+uint32_t memory_scale = 2;
+dc_status DC_CALL scale(dc_gpu*, dc_mem_offset_scale* out) { out->scale = memory_scale; std::memcpy(out->unit, "MHz eff", sizeof("MHz eff")); return DC_OK; }
 uint32_t DC_CALL step(dc_gpu*) { return 2; }
 dc_status DC_CALL setter(dc_gpu*, uint32_t type, double value, int32_t preserve, dc_outcome* out) {
     CHECK(preserve == 0 || preserve == 1); ++writes;
     if (type == 0) { last_core_preserve = preserve; core_value = static_cast<int>(value); delta = 999; out->ok = 1; return DC_OK; }
-    if (mode == 1) { current = static_cast<int>(value * 2) - 2; out->ok = 1; }
+    if (mode == 1) { current = static_cast<int>(value * memory_scale) - 2; out->ok = 1; }
     else if (mode == 2) { out->ok = 0; }
-    else { current = static_cast<int>(value * 2); out->ok = 1; }
+    else { current = static_cast<int>(value * memory_scale); out->ok = 1; }
     if (mode == 3) range_fail = 2;
     return DC_OK;
 }
@@ -78,7 +80,7 @@ dc_status DC_CALL fan_reset(dc_gpu*, dc_outcome* o) { fan_level = 20; fan_auto =
 dc_status DC_CALL fan_restore(dc_gpu*, const dc_fan_snapshot* s, dc_outcome* o) { if (fan_denied) { o->ok = 0; return DC_OK; } CHECK(s->count == 2); fan_level = s->fans[0].level; fan_mode = s->fans[1].level != s->fans[0].level ? 1 : 0; fan_auto = !s->fans[0].manual; o->ok = 1; return DC_OK; }
 dc_status DC_CALL boost_get(dc_gpu*, int32_t* v) { *v = boost_value; return DC_OK; }
 dc_status DC_CALL boost_set(dc_gpu*, int64_t v, dc_outcome* o) { ++boost_writes; boost_value = static_cast<int>(v); o->ok = 1; return DC_OK; }
-uint32_t board = 200000; int64_t peer = 100, pinned_value = 100; bool table_fail = false, board_mismatch = false, peer_fail = false, geometry_change = false, xoc_live = false; bool pin_present = true; int power_writes = 0, policy_writes = 0, policy_reads = 0, pin_writes = 0; bool policy_external_test = false, policy_change_board = false, policy_drop_pin = false;
+uint32_t board = 200000; int64_t peer = 100, pinned_value = 100; bool table_fail = false, board_mismatch = false, peer_fail = false, geometry_change = false, xoc_live = false; bool pin_present = true; int power_writes = 0, policy_writes = 0, policy_reads = 0, pin_writes = 0; bool policy_external_test = false, policy_change_board = false, policy_drop_pin = false, policy_breaks_table = false;
 bool derived_test = false, callback_matches = true, callback_answer = false, mutable_bounds = false, power_throw = false;
 // core_semantics: the derived row and board SET behave as the core's do. A row named once stays
 // named for the handle, a named row is never writable, and a board SET re-applies pins (failing,
@@ -88,7 +90,7 @@ bool core_semantics = false, derived_established = false, pin_reapply_fails = fa
 // its maximum on a board request.
 bool alternate_peer = false; int64_t alternate_peer_ma = 120000;
 bool power_bounds_failed = false, power_bounds_unsupported = false, power_set_unverified = false;
-int power_post_read_failures = 0, power_reads_remaining_to_fail = 0;
+int power_post_read_failures = 0, power_reads_remaining_to_fail = 0, power_reads_before_failure = 0;
 int mutate_power_at_policy_read = 0;
 dc_status DC_CALL cached_power_error(dc_gpu*, dc_cpc_live_state* out) {
     CHECK(out->size == sizeof(*out) && out->last.size == sizeof(out->last)
@@ -107,7 +109,8 @@ dc_status DC_CALL memory_capabilities(dc_gpu* gpu, dc_capabilities* c) {
     capabilities(gpu, c); c->present |= DC_C_MEM_DIV; c->mem_div = 4; std::memcpy(c->mem_type, "GDDR6", sizeof("GDDR6")); return DC_OK;
 }
 dc_status DC_CALL power_read(dc_gpu*, dc_cl_statics*, int32_t* has, uint32_t* value, dc_error*) {
-    if (power_reads_remaining_to_fail > 0) { --power_reads_remaining_to_fail; *has = 0; return DC_OK; }
+    if (power_reads_before_failure > 0) --power_reads_before_failure;
+    else if (power_reads_remaining_to_fail > 0) { --power_reads_remaining_to_fail; *has = 0; return DC_OK; }
     *has = 1; *value = board; return DC_OK;
 }
 dc_status DC_CALL bounds(dc_gpu*, dc_cl_statics*, int32_t xoc, int64_t* low, int64_t* high, dc_error* error) {
@@ -157,7 +160,7 @@ dc_status DC_CALL derived_currents(dc_gpu*, dc_cl_confirm_fn confirm, void* cont
     rows[0].limit_ma = rows[0].value_ma = peer > 500 ? 500u : static_cast<uint32_t>(peer); std::memcpy(rows[0].label, "Core current", sizeof("Core current")); return DC_OK;
 }
 dc_status DC_CALL policy_set(dc_gpu*, dc_cl_confirm_fn confirm, void*, dc_cl_policy_inputs_fn, void*, int64_t id, int32_t whole, int64_t value, int32_t pin, int32_t, int32_t* ok, char*, size_t, size_t* needed) {
-    CHECK(confirm && id == derived_index && whole && (policy_external_test || !pin_present)); ++policy_writes; *ok = !peer_fail; if (!peer_fail) { peer = value; if (pin) { pin_present = true; pinned_value = value; } if (policy_change_board) board += 1000; if (policy_drop_pin) pin_present = false; } *needed = 1; return DC_OK;
+    CHECK(confirm && id == derived_index && whole && (policy_external_test || !pin_present)); ++policy_writes; *ok = !peer_fail; if (!peer_fail) { peer = value; if (pin) { pin_present = true; pinned_value = value; } if (policy_change_board) board += 1000; if (policy_drop_pin) pin_present = false; if (policy_breaks_table) table_fail = true; } *needed = 1; return DC_OK;
 }
 int domain_raw[32]{}, rail_raw[2]{}, advanced_writes = 0, xoc_flag = 0, advanced_fail_reads = 0, layout_version = 4; bool has_msvdd = false, advanced_refuse = false, flags_fail = false;
 int fixture_clock_mode = 0;
@@ -316,7 +319,6 @@ dc_status DC_CALL freq_arch(dc_gpu*,uint32_t* value) {*value=7;return DC_OK;}
 uint32_t legacy_test_arch = 3;
 dc_status DC_CALL legacy_arch(dc_gpu*,uint32_t* value) {*value=legacy_test_arch;return DC_OK;}
 dc_status DC_CALL freq_export(const char*,const char*,void** out) {*out=reinterpret_cast<void*>(1);return DC_OK;}
-dc_status DC_CALL freq_caps(dc_gpu*,dc_capabilities* c) {c->present=DC_C_GFX_MIN|DC_C_GFX_MAX;c->gfx_min=300;c->gfx_max=900;return DC_OK;}
 dc_status DC_CALL freq_table(dc_gpu*,dc_clock_row* rows,size_t capacity,size_t* count) {
     *count=1; if(!rows || capacity==0)return DC_OK;
     rows[0].mem_mhz=7000;rows[0].count=3;rows[0].graphics[0]=300;rows[0].graphics[1]=600;rows[0].graphics[2]=900;return DC_OK;
@@ -351,7 +353,7 @@ TEST_NOINLINE void perf_frequency_integration_tests() {
     integration_api.tuning.headroom_record=tuning_record;
     integration_api.frequency.lock=lock_gpu;integration_api.frequency.unlock=unlock_gpu;integration_api.frequency.identity=identity;
     integration_api.frequency.architecture=freq_arch;integration_api.frequency.export_address=freq_export;
-    integration_api.frequency.capabilities=freq_caps;integration_api.frequency.lockable_clocks=freq_table;
+    integration_api.frequency.lockable_clocks=freq_table;
     integration_api.frequency.clock_status=freq_status;integration_api.frequency.clocks_lock=freq_set;
     integration_api.frequency.last_lock=freq_last;integration_api.frequency.clocks_reset=freq_reset;
     auto integrated=create_core_backend_for_test(integration_api);CHECK(integrated->open("0000:02:00.0",error));
@@ -503,6 +505,15 @@ TEST_NOINLINE void rail_readout_tests(const CoreApi& rail_api) {
         cache->diagnostics[DC_RAILS_CONTROL][0] = {1, DC_RAILS_CONTROL_VERSION, 0, 1, 1};
         return DC_OK;
     };
+    static double shown_boost = 0;
+    static bool limits_fail = false;
+    with_state.rails.limits = [](dc_gpu* gpu, dc_rails_limit_set* out) -> dc_status {
+        if (limits_fail) return DC_OK; // as the core does: an empty list
+        const auto status = rail_limits(gpu, out);
+        for (auto& rail : out->rails) rail.absolute_ok = 1;
+        out->rails[0].boost_mv = shown_boost;
+        return status;
+    };
     auto client = create_core_backend_for_test(with_state); CHECK(client->open("0000:02:00.0", error));
     rail_live_mv = 920; rail_effective_mv = 1080; rail_state_fail = false;
     // Focused (the default) never shows them: no rail-state read on any poll.
@@ -544,10 +555,29 @@ TEST_NOINLINE void rail_readout_tests(const CoreApi& rail_api) {
     CHECK(view.rail_readouts && (*view.rail_readouts)[0].stale && (*view.rail_readouts)[0].state && (*view.rail_readouts)[0].state->live == 905.5);
     CHECK(view.rail_controls.size() == 8);
     view = client->read(false); CHECK(view.rail_readouts && !(*view.rail_readouts)[0].stale);
-    client->set_live_readouts(false); const int hidden_calls = rail_state_calls; view = client->read(false); view = client->read(true);
+    CHECK((*view.rail_readouts)[0].boost_mv == 0.0);
+    client->set_live_readouts(false); shown_boost = 25; // the voltage boost is changed on another page
+    const int hidden_calls = rail_state_calls; view = client->read(false); view = client->read(true);
     CHECK(rail_state_calls == hidden_calls);
     // The kept reading is not presented as live once Classic shows it again before its next read.
     CHECK(view.rail_readouts && (*view.rail_readouts)[0].stale && (*view.rail_readouts)[0].state && (*view.rail_readouts)[0].state->live == 905.5);
+    CHECK((*view.rail_readouts)[0].skipped); // and it is not called a failed read
+    client->set_rail_readouts(true); view = client->read(false); // Focused's rail panel reads the rails alone
+    CHECK(rail_state_calls > hidden_calls && view.rail_readouts && !(*view.rail_readouts)[0].stale);
+    CHECK((*view.rail_readouts)[0].boost_mv == 25.0); // the estimated cap uses the new boost
+    client->set_rail_readouts(false); view = client->read(false); CHECK((*view.rail_readouts)[0].stale);
+    // When the limits cannot be read just then, there is no boost and so no cap, instead of the old one; the next read tries again.
+    client->set_rail_readouts(true); limits_fail = true; view = client->read(false);
+    CHECK(!(*view.rail_readouts)[0].boost_mv);
+    limits_fail = false; view = client->read(false);
+    CHECK(!(*view.rail_readouts)[0].stale && (*view.rail_readouts)[0].boost_mv == 25.0);
+    // Limits that keep failing do not hold back the live reading for good.
+    shown_boost = 30; limits_fail = true; client->set_rail_readouts(false); view = client->read(false); client->set_rail_readouts(true);
+    for (int i = 0; i < 4; ++i) view = client->read(false);
+    limits_fail = false; view = client->read(false);
+    CHECK(!(*view.rail_readouts)[0].stale && !(*view.rail_readouts)[0].boost_mv); // the tries are used up until the next full read
+    view = client->read(true); CHECK((*view.rail_readouts)[0].boost_mv == 30.0);
+    client->set_rail_readouts(false); view = client->read(false);
     client->set_live_readouts(true); view = client->read(false);
     CHECK(rail_state_calls > hidden_calls && view.rail_readouts && !(*view.rail_readouts)[0].stale);
     auto without = create_core_backend_for_test(rail_api); CHECK(without->open("0000:02:00.0", error));
@@ -638,6 +668,16 @@ TEST_NOINLINE void scoped_client_tests(const CoreApi& rail_api, const wchar_t* d
     CHECK(!guarded_undo.ok && scoped_client->read(false).undo_available && pin_writes==prior_guard_pins
         && power_writes==prior_guard_board && board==250000 && pinned_value==111);
     pinned_value=100; CHECK(scoped_client->execute(undo).ok && board==200000 && pin_present && pinned_value==100);
+    // An Undo that fails after it took the user's pin away can be run again, and puts the pin back. A pin set from
+    // outside in between is still respected.
+    for (const int broken : {0, 1, 2}) {
+        apply_scoped.scoped_profile=document(board_only); CHECK(scoped_client->execute(apply_scoped).ok && board==250000);
+        peer_fail=broken!=1; policy_breaks_table=broken==1;
+        CHECK(!scoped_client->execute(undo).ok && !pin_present && board==200000);
+        peer_fail=policy_breaks_table=table_fail=false; CHECK(scoped_client->read(false).undo_available);
+        if (broken==2) { pin_present=true; pinned_value=111; CHECK(!scoped_client->execute(undo).ok && pinned_value==111); pinned_value=100; }
+        CHECK(scoped_client->execute(undo).ok && board==200000 && peer==100 && pin_present && pinned_value==100);
+    }
     policy_external_test=false; CHECK(DeleteFileW(scoped_path)!=0);
     // The adapter-derived rail range includes existing requests outside the
     // ordinary 650..1200 mV bounds and the captured initial lower request.
@@ -1151,6 +1191,29 @@ dc_status DC_CALL nominal_nvml_set(dc_gpu*, dc_cl_statics*, int64_t mw, dc_outco
     board = static_cast<uint32_t>(mw) + (nominal_mismatch ? 1000 : 0);
     *has = 1; *got = board; out->ok = 1; return DC_OK;
 }
+// Before Pascal there is no curve and no policy table: nothing is missing from a full tune, and it loads at another limit.
+TEST_NOINLINE void nominal_full_tune_tests(const CoreApi& pa) {
+    const auto previous = board; const bool previous_pin = pin_present; const auto prior_arch = legacy_test_arch;
+    auto a = pa; a.policy_read = no_private_table; a.power_set_nvml = nominal_nvml_set; a.power_nvml_bounds = direct_nvml_bounds; a.power_read_nvml = direct_nvml_read;
+    a.frequency.architecture = legacy_arch; a.i2c.architecture = legacy_arch;
+    a.current_limits = [](dc_gpu*, dc_cl_confirm_fn, void*, dc_current_row*, uint32_t, uint32_t* count) -> dc_status { *count = 0; return DC_OK; };
+    a.current_limit_error = [](dc_gpu*, int32_t, char* out, size_t, size_t* needed) -> dc_status { std::strcpy(out, "GPU generation unsupported"); *needed = std::strlen(out) + 1; return DC_OK; };
+    for (const uint32_t arch : {2u, 3u, 4u}) {
+        legacy_test_arch = arch; pin_present = false; board = 250000;
+        auto client = create_core_backend_for_test(a); std::string error; CHECK(client->open("0000:02:00.0", error));
+        Command save; save.operation = Command::Operation::save_full_profile; save.return_captured_profile = true;
+        const auto saved = client->execute(save); CHECK(saved.ok && saved.captured_profile); if (!saved.captured_profile) continue;
+        const auto text = (*saved.captured_profile)["incomplete"].dump();
+        if (arch < 4) CHECK(text.find("Current limits") == std::string::npos && text.find("Power policies") == std::string::npos && text.find("V/F") == std::string::npos);
+        const auto power_part = select_profile_targets(*saved.captured_profile, {"power:*"});
+        board = 200000; Command load; load.operation = Command::Operation::apply_catalog_profile; load.catalog_profile = std::make_shared<const ProfileJson>(power_part);
+        const auto loaded = client->execute(load); if (!loaded.ok) std::fprintf(stderr, "nominal full tune %u: %s\n", arch, loaded.message.c_str());
+        CHECK(loaded.ok && board == 250000);
+        Command undo; undo.operation = Command::Operation::undo; CHECK(client->execute(undo).ok && board == 200000);
+        client->close();
+    }
+    board = previous; pin_present = previous_pin; legacy_test_arch = prior_arch;
+}
 TEST_NOINLINE void nominal_board_only_tests(const CoreApi& pa) {
     const auto previous = board;
     const bool previous_pin = pin_present;
@@ -1389,6 +1452,8 @@ dc_status DC_CALL refresh_policies(dc_gpu* gpu, dc_cl_confirm_fn confirm, void* 
     return watt_policies(gpu, confirm, context, inputs, input_context, rows, capacity, n, error);
 }
 dc_status DC_CALL one_pin(dc_gpu*, uint32_t* ids, int64_t* values, uint32_t, uint32_t* n) { *n = 1; ids[0] = 3; values[0] = 450000; return DC_OK; }
+int range_reads = 0;
+dc_status DC_CALL no_range(dc_gpu*, dc_cpc_metadata*, dc_error*) { ++range_reads; return DC_E_FAILED; }
 TEST_NOINLINE void policy_refresh_tests(const CoreApi& pa) {
     std::string error; CoreApi refresh_api = pa; refresh_api.policy_read = refresh_policies; refresh_api.pins_get = one_pin;
     auto client = create_core_backend_for_test(refresh_api); CHECK(client->open("0000:02:00.0", error)); board = 200000;
@@ -1413,6 +1478,34 @@ TEST_NOINLINE void policy_refresh_tests(const CoreApi& pa) {
     CHECK(view.power_policies.size() == 2 && view.power_policies[1].state.availability == Availability::transient && view.power_policies[1].state.current == 450.0);
     CHECK(view.controls[static_cast<size_t>(ControlId::power)].availability == Availability::available);
     refresh_table_fails = false; watt_row_value = 312250;
+    // A board request that is busy while the card opens: the capture follows once it answers, and only once.
+    client = create_core_backend_for_test(refresh_api); CHECK(client->open("0000:02:00.0", error));
+    power_reads_remaining_to_fail = 2; view = client->read(true); const auto power_row = static_cast<size_t>(ControlId::power);
+    CHECK(view.controls[power_row].availability == Availability::transient && !view.controls[power_row].writable && view.power_policies.empty());
+    reads = watt_table_reads; view = client->read(false); CHECK(watt_table_reads == reads);
+    Sleep(1050); view = client->read(false);
+    CHECK(view.controls[power_row].availability == Availability::available && view.controls[power_row].writable && view.power_policies.size() == 2 && watt_table_reads == reads + 1);
+    Sleep(1050); view = client->read(false); CHECK(watt_table_reads == reads + 1);
+    // With the policies open an ordinary poll can make the capture before the retry is due. The original BIOS range
+    // that the busy read left out is then read with it, once.
+    CoreApi ranged = refresh_api; ranged.board_metadata = no_range;
+    client = create_core_backend_for_test(ranged); CHECK(client->open("0000:02:00.0", error));
+    client->set_live_readouts(true); client->set_policy_readouts(true);
+    view = client->read(true); CHECK(view.power_policies.size() == 2 && range_reads == 1);
+    Sleep(600); power_reads_remaining_to_fail = 2; view = client->read(true); CHECK(range_reads == 1);
+    Sleep(500); view = client->read(false); CHECK(range_reads == 2 && view.power_policies[1].state.availability == Availability::available);
+    Sleep(1050); view = client->read(false); CHECK(range_reads == 2);
+    client.reset();
+    // Busy one read later, inside the capture itself.
+    client = create_core_backend_for_test(refresh_api); CHECK(client->open("0000:02:00.0", error));
+    power_reads_before_failure = 1; power_reads_remaining_to_fail = 2; view = client->read(true);
+    CHECK(view.controls[power_row].availability == Availability::transient && view.power_policies.empty() && power_reads_remaining_to_fail == 0);
+    Sleep(1050); view = client->read(false);
+    CHECK(view.controls[power_row].availability == Availability::available && view.controls[power_row].writable && view.power_policies.size() == 2);
+    // The same with rows on screen: they become current again.
+    power_reads_remaining_to_fail = 2; view = client->read(true);
+    CHECK(view.power_policies.size() == 2 && view.power_policies[1].state.availability == Availability::transient);
+    Sleep(1050); view = client->read(false); CHECK(view.power_policies.size() == 2 && view.power_policies[1].state.availability == Availability::available);
     CHECK(power_writes == power_before && policy_writes == policy_before && pin_writes == pins_before); // read-only
 }
 // Kept out of main(): main's frame already holds dozens of LiveData values,
@@ -1583,7 +1676,7 @@ TEST_NOINLINE void clock_write_capability_tests(CoreApi api) {
     CHECK(no_export.current == 0 && !no_export.writable && !no_export.stock_writable);
 }
 TEST_NOINLINE void fixed_clock_tests(CoreApi api) {
-    enum class Table { zeros, unreadable, untyped, ranges };
+    enum class Table { zeros, unreadable, untyped, ranges, named, misnamed };
     static Table table;
     static int reads;
     static int32_t blackwell;
@@ -1596,7 +1689,9 @@ TEST_NOINLINE void fixed_clock_tests(CoreApi api) {
         for (const unsigned control : {1u, 2u, 5u}) {
             uint8_t* row = payload + DC_CLOCK_BIOS_INFO_HEADER + control * DC_CLOCK_BIOS_INFO_ROW;
             row[0] = row[1] = table == Table::untyped ? 9 : 16;
-            if (table == Table::ranges && control != 5) row[0x28] = 200;  // 0 to 200 MHz
+            if (table >= Table::ranges && control != 5) row[0x28] = 200;  // 0 to 200 MHz
+            if (table == Table::named || (table == Table::misnamed && control != 1)) row[4] = control == 1 ? 1 << 1 : 1 << 4;
+            if (table == Table::misnamed && control == 1) row[4] = 1 << 2;
         }
         return DC_OK;
     };
@@ -1622,6 +1717,68 @@ TEST_NOINLINE void fixed_clock_tests(CoreApi api) {
     domain_raw[5] = 15000;                                              // a stored request can still be taken back
     CHECK(shown(Table::ranges, 1) == all);
     domain_raw[5] = 0;
+    // XBAR needs no check where this card's driver names it so and gives it a range.
+    static int32_t writable; writable = 1;
+    api.clkdom_write_capability = [](dc_gpu*, uint32_t, int32_t, dc_outcome* out) -> dc_status { out->ok = writable; return DC_OK; };
+    effect_at_p0 = false;  // no check could pass
+    const auto offers = [&](Table answer, int32_t is_blackwell) {
+        table = answer; blackwell = is_blackwell; reads = 0;
+        auto client = create_core_backend_for_test(api);
+        std::string error;
+        CHECK(client->open("0000:02:00.0", error));
+        const auto data = client->read(true);
+        const auto found = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [](const auto& r) {
+            return r.id.kind == AdvancedKind::clock_domain && r.id.domain == 1; });
+        CHECK(found != data.advanced_controls.end());
+        Command set = effect_command(1); set.operation = Command::Operation::apply; set.value = 12;
+        const int before = advanced_writes;
+        const bool applied = client->execute(set).ok;
+        CHECK(applied == (domain_raw[1] == 12000) && applied == (advanced_writes != before));
+        CHECK(applied == found->driver_named && applied == found->state.writable && found->can_verify == (writable == 1) &&
+              applied == (found->clock_check == ClockCheck::known_pattern) && applied == found->tested_pattern);
+        if (applied) { Command undo; undo.operation = Command::Operation::undo; CHECK(client->execute(undo).ok && domain_raw[1] == 0); }
+        return applied;
+    };
+    CHECK(offers(Table::named, 1));
+    CHECK(!offers(Table::misnamed, 1) && !offers(Table::ranges, 1));  // another clock, or none, behind control 1
+    CHECK(!offers(Table::unreadable, 1) && !offers(Table::named, 0));
+    writable = 0;
+    CHECK(!offers(Table::named, 1));
+    writable = 1;
+    // The table as an RTX 5090 reports it: bit 20 is the video clock, 19 is PWR, and 21 a control without a range.
+    api.clkdom_controls = [](dc_gpu*, uint32_t* out, size_t capacity, size_t* count) -> dc_status {
+        *count = 9;
+        if (capacity < 9) return DC_E_BUFFER;
+        for (uint32_t i = 0; i < 9; ++i) out[i] = i;
+        return DC_OK;
+    };
+    api.clkdom_domains = api.clkdom_controls;
+    api.clkdom_offered = [](dc_gpu*, int64_t) -> int32_t { return 1; };
+    api.clkdom_requests = [](dc_gpu*, dc_clkdom_requests* out) -> dc_status {
+        out->count = 9;
+        for (uint32_t i = 0; i < 9; ++i) { out->rows[i].domain = i; out->rows[i].freq_khz = 0; out->rows[i].mode = fixture_clock_mode; }
+        return DC_OK;
+    };
+    api.clock_info = [](dc_gpu*, dc_target*, uint8_t* payload, uint32_t, dc_error*) -> dc_status {
+        const uint32_t bits[9]{0, 1, 4, 2, 20, 19, 21, 6, 3};
+        payload[4] = 0xFF; payload[5] = 1;
+        for (uint32_t i = 0; i < 9; ++i) {
+            uint8_t* row = payload + DC_CLOCK_BIOS_INFO_HEADER + i * DC_CLOCK_BIOS_INFO_ROW;
+            row[0] = row[1] = 16;
+            row[4 + bits[i] / 8] = static_cast<uint8_t>(1u << bits[i] % 8);
+            if (i < 5) { row[0x26] = 0x18; row[0x27] = 0xFC; row[0x28] = 0xE8; row[0x29] = 0x03; }  // -1000 to 1000 MHz
+        }
+        return DC_OK;
+    };
+    blackwell = 1;
+    auto client = create_core_backend_for_test(api);
+    std::string error;
+    CHECK(client->open("0000:02:00.0", error));
+    std::map<uint32_t, std::string> ready;
+    for (const auto& row : client->read(true).advanced_controls)
+        if (row.id.kind == AdvancedKind::clock_domain && row.state.writable) ready[row.id.domain] = row.known_clocks;
+    CHECK((ready == std::map<uint32_t, std::string>{{1, "XBAR"}, {3, "SYS"}, {4, "VIDEO"}}));
+    effect_at_p0 = true;
 }
 TEST_NOINLINE void known_clock_pattern_tests(CoreApi api, const wchar_t* directory) {
     static bool match, setter, zero_mask;
@@ -1763,19 +1920,19 @@ TEST_NOINLINE void xbar_ratio_tests(CoreApi api, const wchar_t* directory) {
         CHECK(it != data.advanced_controls.end()); return *it;
     };
     auto shown = row();
-    CHECK(shown.id.domain == 3 && shown.state.current == 89.99 && shown.state.stock == 89.99 && shown.state.unit == "%");
-    CHECK(shown.state.low == 80.0 && shown.state.high == 120.0 && !shown.state.writable && shown.state.stock_writable);
-    Command apply; apply.operation = Command::Operation::apply; apply.advanced = shown.id; apply.value = 92.1; apply.expected_binding = shown.binding;
+    CHECK(shown.id.domain == 3 && shown.state.current == 0.8999 && shown.state.stock == 0.8999 && shown.state.unit.empty());
+    CHECK(shown.state.low == 0.8 && shown.state.high == 1.2 && !shown.state.writable && shown.state.stock_writable);
+    Command apply; apply.operation = Command::Operation::apply; apply.advanced = shown.id; apply.value = 0.921; apply.expected_binding = shown.binding;
     Command initial = apply; initial.operation = Command::Operation::stock;
     Command undo; undo.operation = Command::Operation::undo;
     Command xoc; xoc.operation = Command::Operation::set_xoc; xoc.enabled = true;
     CHECK(!backend->execute(apply).ok && ratio_writes == 0);  // needs XOC
     CHECK(backend->execute(xoc).ok && row().state.writable);
-    for (const double outside : {79.9, 120.1, -1.0, 1e12, std::nan("")}) { apply.value = outside; CHECK(!backend->execute(apply).ok); }
+    for (const double outside : {0.799, 1.201, 90.0, -1.0, 1e12, std::nan("")}) { apply.value = outside; CHECK(!backend->execute(apply).ok); }
     // Applying the number the row shows must not nudge the exact stored value.
-    apply.value = 89.99; CHECK(backend->execute(apply).ok && ratio_writes == 0 && ratio_raw == 0xE660);
-    apply.value = 92.1; auto result = backend->execute(apply);
-    CHECK(result.ok && ratio_raw == 60359 && result.readback == 92.1 && row().state.current == 92.1);
+    apply.value = 0.8999; CHECK(backend->execute(apply).ok && ratio_writes == 0 && ratio_raw == 0xE660);
+    apply.value = 0.921; auto result = backend->execute(apply);
+    CHECK(result.ok && ratio_raw == 60359 && result.readback == 0.921 && row().state.current == 0.921);
     // Undo and Initial return the exact value, also after XOC is off again.
     xoc.enabled = false; CHECK(backend->execute(xoc).ok && !row().state.writable);
     CHECK(backend->execute(undo).ok && ratio_raw == 0xE660);
@@ -1783,14 +1940,14 @@ TEST_NOINLINE void xbar_ratio_tests(CoreApi api, const wchar_t* directory) {
     CHECK(backend->execute(undo).ok && ratio_raw == 60359); ratio_raw = 0xE660;
     // A failed read keeps the last value and stops new requests.
     row(); ratio_read_fails = true; shown = row();
-    CHECK(shown.state.availability == Availability::transient && shown.state.current == 89.99 && !shown.state.writable);
+    CHECK(shown.state.availability == Availability::transient && shown.state.current == 0.8999 && !shown.state.writable);
     CHECK(!backend->execute(initial).ok); ratio_read_fails = false;
     xoc.enabled = true; CHECK(backend->execute(xoc).ok);
     ratio_refuses = true; CHECK(!backend->execute(apply).ok && ratio_raw == 0xE660); ratio_refuses = false;
     // Profiles say that they leave it out.
     Command save; save.operation = Command::Operation::save_profile; wchar_t file[MAX_PATH]{};
     CHECK(GetTempFileNameW(directory, L"rat", 0, file) != 0); save.profile_path = file;
-    result = backend->execute(save); CHECK(result.ok && result.message.find("XBAR ratio (not saved in profiles)") != std::string::npos);
+    result = backend->execute(save); CHECK(result.ok && result.message.find("XBAR/SYS ratio (not saved in profiles)") != std::string::npos);
     for (const auto& entry : read_profile(save.profile_path).value("advanced", ProfileJson::array())) CHECK(entry["kind"] != "xbar_ratio");
     DeleteFileW(file);
     backend->close(); xoc_flag = 0;
@@ -1838,6 +1995,12 @@ TEST_NOINLINE void direct_clock_tests(CoreApi api, const wchar_t* directory) {
     Command save; save.operation = Command::Operation::save_profile; wchar_t file[MAX_PATH]{};
     CHECK(GetTempFileNameW(directory, L"dir", 0, file) != 0); save.profile_path = file;
     result = backend->execute(save); CHECK(result.ok && result.message.find("HUB clock (set MHz) (not saved in profiles)") != std::string::npos);
+    { Command full; full.operation = Command::Operation::save_full_profile; full.return_captured_profile = true; const auto tune = backend->execute(full); if (!tune.ok) std::fprintf(stderr, "full: %s\n", tune.message.c_str());
+      CHECK(tune.ok && tune.message.find("not saved in profiles: HUB clock (set MHz)") != std::string::npos);
+      // Load profile... takes daily settings only and names the way for other files.
+      write_profile(file, *tune.captured_profile); auto load = save; load.operation = Command::Operation::load_profile;
+      const auto sets_before = direct_sets.size(); const auto wrong = backend->execute(load);
+      CHECK(!wrong.ok && !wrong.may_have_changed && wrong.message.find("Choose profile files") != std::string::npos && direct_sets.size() == sets_before); }
     DeleteFileW(file);
     direct_read_fails = true; const auto stale = row(18); const auto sent = direct_sets.size();
     CHECK(stale.state.availability == Availability::transient && !stale.state.writable && !backend->execute(apply).ok && direct_sets.size() == sent);
@@ -1898,7 +2061,9 @@ TEST_NOINLINE void driver_voltage_tests(CoreApi api) {
     api.driver_voltage_set = [](dc_gpu*, uint32_t id, int32_t uv, dc_outcome* out) -> dc_status {
         voltage_sets.emplace_back(id, uv); voltage_rows[id ? 1 : 0].offset_uv = uv; out->ok = 1; return DC_OK;
     };
-    api.direct_clocks = direct_get; api.direct_clock_set = direct_set;
+    static int32_t voltage_at_clock = -1; // the overvoltage in place when a clock was sent
+    api.direct_clocks = direct_get;
+    api.direct_clock_set = [](dc_gpu* gpu, uint32_t slot, uint32_t khz, dc_outcome* out) -> dc_status { voltage_at_clock = voltage_rows[1].offset_uv; return direct_set(gpu, slot, khz, out); };
     api.reset_all = [](dc_gpu*, dc_cl_confirm_fn, void*, dc_cl_policy_inputs_fn, void*, dc_reset_statics_fn, void*, int32_t, dc_reset_step*, uint32_t, uint32_t* count, dc_rails_setter_writes*, dc_error*) -> dc_status {
         for (auto& v : voltage_rows) v.offset_uv = 0;
         for (auto& d : direct_rows) d.requested = 0, d.khz = d.original;
@@ -1932,6 +2097,7 @@ TEST_NOINLINE void driver_voltage_tests(CoreApi api) {
     CHECK(done.message.find("Core overvoltage") == std::string::npos && done.message.find("HOST clock") == std::string::npos && done.message.find("controls: ,") == std::string::npos);
     backend->execute(undo);
     CHECK(voltage_rows[1].offset_uv == 50000 && direct_rows[0].requested && direct_rows[0].khz == 300000);
+    CHECK(voltage_at_clock == 50000); // the clock comes back after the voltage it needs
     backend->close(); direct_set(nullptr, 5, 0, std::make_unique<dc_outcome>().get()); voltage_rows[1].offset_uv = 0;
     // An entry the driver stops listing does not block the older Undo steps.
     CHECK(backend->open("0000:02:00.0", error)); backend->read(true);
@@ -1942,10 +2108,84 @@ TEST_NOINLINE void driver_voltage_tests(CoreApi api) {
     CHECK(backend->execute(undo).ok && voltage_rows[0].offset_uv == 0 && !backend->read(false).undo_available);
     voltage_count = 2; voltage_rows[1].offset_uv = 0; backend->close();
 }
+dc_power_target percent_limit{1, 100000, 50000, 100000, 106000}; uint32_t percent_rounds = 0;
+bool percent_fails = false, watts_exist = false, watts_unread = false; int percent_writes = 0;
+TEST_NOINLINE void power_target_tests(CoreApi api) {
+    api.power_target = [](dc_gpu*, dc_power_target* out, dc_outcome* why) -> dc_status {
+        if (percent_fails) { std::strcpy(why->message, "percent read failed"); return DC_E_UNAVAILABLE; }
+        *out = percent_limit; return DC_OK;
+    };
+    api.power_target_set = [](dc_gpu*, uint32_t pcm, dc_outcome* out) -> dc_status { ++percent_writes; percent_limit.current = pcm - percent_rounds; out->ok = 1; return DC_OK; };
+    api.frequency.architecture = [](dc_gpu*, uint32_t* out) -> dc_status { *out = DC_ARCH_KEPLER; return DC_OK; };
+    api.power_nvml_bounds = [](dc_gpu*, int64_t* low, int64_t* high, dc_error* error) -> dc_status {
+        if (!watts_exist) { error->kind = watts_unread ? DC_ERR_TRANSIENT : DC_ERR_NONE; return DC_E_UNAVAILABLE; }
+        *low = 100000; *high = 300000; return DC_OK;
+    };
+    api.power = nullptr;
+    api.reset_all = [](dc_gpu*, dc_cl_confirm_fn, void*, dc_cl_policy_inputs_fn, void*, dc_reset_statics_fn, void*, int32_t, dc_reset_step*, uint32_t, uint32_t* count, dc_rails_setter_writes*, dc_error*) -> dc_status {
+        percent_limit.current = percent_limit.original; *count = 0; return DC_OK;
+    };
+    auto backend = create_core_backend_for_test(api); std::string error; CHECK(backend->open("0000:02:00.0", error));
+    const auto row = [&]() -> std::optional<AdvancedControl> {
+        for (const auto& a : backend->read(true).advanced_controls) if (a.id.kind == AdvancedKind::power_target) return a;
+        return std::nullopt;
+    };
+    const auto shown = row(); CHECK(shown && shown->state.current == 100.0 && shown->state.low == 50.0 && shown->state.high == 106.0 && shown->state.writable && !shown->state.stock_writable);
+    Command apply; apply.operation = Command::Operation::apply; apply.advanced = shown->id; apply.value = 106; apply.expected_binding = shown->binding;
+    Command undo; undo.operation = Command::Operation::undo;
+    for (const double outside : {49.0, 107.0, 1e300, std::nan("")}) { auto bad = apply; bad.value = outside; CHECK(!backend->execute(bad).ok && !percent_writes); }
+    auto stale = apply; stale.expected_binding = "power:1:2:3"; CHECK(!backend->execute(stale).ok && !percent_writes);
+    auto result = backend->execute(apply); CHECK(result.ok && result.readback == 106.0 && percent_limit.current == 106000 && row()->state.stock_writable);
+    CHECK(backend->execute(undo).ok && percent_limit.current == 100000);
+    CHECK(hold_compatible_target("power-target:percent") && hold_compatible_target("power:board") && hold_compatible_target("timing:tRCD") && !hold_compatible_target("clock:core"));
+    CHECK(backend->execute(apply).ok); auto stock = apply; stock.operation = Command::Operation::stock; CHECK(backend->execute(stock).ok && percent_limit.current == 100000);
+    // Reset controls, and its Undo.
+    CHECK(backend->execute(apply).ok); Command reset; reset.operation = Command::Operation::reset_controls;
+    CHECK(backend->execute(reset).message.find("Undo unavailable for uncaptured controls: board power") == std::string::npos && percent_limit.current == 100000); backend->execute(undo); CHECK(percent_limit.current == 106000);
+    // A profile keeps the limit and loads it again, both as a full tune and as a daily profile.
+    for (const auto operation : {Command::Operation::save_full_profile, Command::Operation::save_profile}) {
+        percent_limit.current = 90000; Command save; save.operation = operation; save.return_captured_profile = true;
+        const auto saved = backend->execute(save); CHECK(saved.ok && saved.captured_profile);
+        if (!saved.captured_profile) { std::fprintf(stderr, "percent profile: %s\n", saved.message.c_str()); continue; }
+        ProfileJson part;
+        if (operation == Command::Operation::save_full_profile) { CHECK((*saved.captured_profile)["power_target_pcm"] == 90000); part = select_profile_targets(*saved.captured_profile, {"power-target:percent"}); }
+        else { CHECK((*saved.captured_profile)["controls"]["power_target"]["value"] == 90000 && saved.message.find("power (") == std::string::npos); part = *saved.captured_profile; part["controls"] = {{"power_target", part["controls"]["power_target"]}}; if (part.contains("advanced")) { part.erase("advanced"); part["version"] = 1; } }
+        percent_limit.current = 100000; Command load; load.operation = Command::Operation::apply_catalog_profile; load.catalog_profile = std::make_shared<const ProfileJson>(part);
+        const auto loaded = backend->execute(load); if (!loaded.ok) std::fprintf(stderr, "percent load: %s\n", loaded.message.c_str());
+        CHECK(loaded.ok && percent_limit.current == 90000); CHECK(backend->execute(undo).ok && percent_limit.current == 100000);
+        percent_limit.maximum = 80000; percent_limit.original = 80000; percent_limit.current = 80000; const int before = percent_writes;
+        CHECK(!backend->execute(load).ok && percent_writes == before); percent_limit = {1, 100000, 50000, 100000, 106000};
+    }
+    // The driver may round the limit by a little; the load and its Undo still count as done.
+    {
+        percent_limit = {1, 100000, 50000, 100000, 106000}; percent_limit.current = 90000; Command save; save.operation = Command::Operation::save_profile; save.return_captured_profile = true;
+        const auto saved = backend->execute(save); CHECK(saved.ok && saved.captured_profile);
+        ProfileJson part = *saved.captured_profile; part["controls"] = {{"power_target", part["controls"]["power_target"]}}; if (part.contains("advanced")) { part.erase("advanced"); part["version"] = 1; }
+        percent_limit.current = 99999; percent_rounds = 1;
+        Command load; load.operation = Command::Operation::apply_catalog_profile; load.catalog_profile = std::make_shared<const ProfileJson>(part);
+        const auto loaded = backend->execute(load); CHECK(loaded.ok && percent_limit.current == 89999);
+        CHECK(backend->execute(undo).ok && percent_limit.current == 99998); percent_rounds = 0; percent_limit.current = 100000;
+    }
+    // A failed read keeps the row without writes; a limit in watts, or a card without a range, has none.
+    percent_fails = true; const int before = percent_writes; const auto kept = row();
+    CHECK(kept && kept->state.availability == Availability::transient && !kept->state.writable && !backend->execute(apply).ok && percent_writes == before); percent_fails = false;
+    // Nor does a failed read of the watt range take the row or its Undo away.
+    CHECK(backend->execute(apply).ok); watts_unread = true; const auto unread = row(); CHECK(unread && unread->state.availability == Availability::transient);
+    const auto waiting = backend->execute(undo); CHECK(!waiting.ok && percent_limit.current == 106000 && backend->read(false).undo_available);
+    watts_unread = false; CHECK(backend->execute(undo).ok && percent_limit.current == 100000 && row()->state.writable); const int after = percent_writes;
+    watts_exist = true; CHECK(!row() && !backend->execute(apply).ok && percent_writes == after); watts_exist = false;
+    CHECK(row()); percent_limit.present = 0; CHECK(!row()); percent_limit.present = 1; backend->close();
+    // On a newer card too, a watt range that fails to read at the start is not taken for a missing one.
+    api.frequency.architecture = [](dc_gpu*, uint32_t* out) -> dc_status { *out = DC_ARCH_PASCAL; return DC_OK; };
+    api.capabilities = [](dc_gpu*, dc_capabilities* out) -> dc_status { out->present = 0; return DC_OK; };
+    watts_unread = true; backend = create_core_backend_for_test(api); CHECK(backend->open("0000:02:00.0", error) && !row());
+    watts_unread = false; CHECK(row()); watts_exist = true; CHECK(!row()); watts_exist = false; backend->close();
+}
 TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     static struct {
         int acquired = 0, released = 0, headroom = 0, offsets = 0;
         bool reaches_p0 = false;
+        bool direct = false;  // an Apply, not the check
         uint32_t last_voltage_uv = 0;
     } calls;
     api.i2c.architecture = [](dc_gpu*, uint32_t* out) -> dc_status { *out = 4; return DC_OK; };
@@ -1997,7 +2237,7 @@ TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     };
     api.clkdom_set = [](dc_gpu* gpu, int64_t domain, double value, dc_outcome* out) -> dc_status {
         ++calls.offsets;
-        CHECK(effect_at_p0 && domain == 2);
+        CHECK((effect_at_p0 || calls.direct) && domain == 2);
         return dom_set(gpu, domain, value, out);
     };
     const auto open = [&](bool p0, bool reaches_p0, bool existing_hold = false) {
@@ -2027,7 +2267,7 @@ TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     domain_raw[2] = 0;
     auto client = open(false, true);
     const auto candidate = row(*client);
-    CHECK(candidate.can_verify && !candidate.state.writable);
+    CHECK(candidate.can_verify && candidate.state.writable && candidate.clock_check == ClockCheck::candidate);
     auto verify = effect_command(2);
     verify.expected_binding = candidate.binding;
     const auto automatic = client->execute(verify);
@@ -2053,9 +2293,71 @@ TEST_NOINLINE void clock_auto_p0_hold_tests(CoreApi api) {
     client = open(false, false);
     verify.expected_binding = row(*client).binding;
     const auto never_p0 = client->execute(verify);
-    CHECK(!never_p0.ok && never_p0.message.find("P0") != std::string::npos && !row(*client).state.writable);
+    CHECK(!never_p0.ok && never_p0.message.find("P0") != std::string::npos && row(*client).clock_check == ClockCheck::candidate);
     CHECK(calls.acquired == 1 && calls.released == 1 && calls.headroom == 0 && calls.offsets == 0);
     CHECK(domain_raw[2] == 0 && !test_vf_held && !client->auxiliary_cleanup_needed());
+    client->close();
+
+    // Its Apply needs neither the check nor P0, only XOC and a setter for this record.
+    static bool offered;
+    offered = true;
+    api.clkdom_write_capability = [](dc_gpu*, uint32_t, int32_t, dc_outcome* out) -> dc_status { out->ok = offered; return DC_OK; };
+    client = open(false, false);
+    calls.direct = true;
+    Command apply;
+    apply.advanced = AdvancedId{AdvancedKind::clock_domain, 2};
+    apply.expected_binding = row(*client).binding;
+    apply.value = 50;
+    CHECK(client->execute(apply).ok && domain_raw[2] == 50000 && calls.offsets == 1 && calls.acquired == 0);
+    Command undo;
+    undo.operation = Command::Operation::undo;
+    CHECK(client->execute(undo).ok && domain_raw[2] == 0 && calls.offsets == 2);
+    offered = false;
+    CHECK(!row(*client).state.writable && !client->execute(apply).ok && calls.offsets == 2);
+    offered = true;
+    CHECK(client->execute(apply).ok && domain_raw[2] == 50000);
+    Command xoc_off;
+    xoc_off.operation = Command::Operation::set_xoc;
+    CHECK(client->execute(xoc_off).ok && !row(*client).state.writable);
+    apply.value = 60;
+    CHECK(!client->execute(apply).ok && domain_raw[2] == 50000);
+    apply.operation = Command::Operation::stock;
+    CHECK(client->execute(apply).ok && domain_raw[2] == 0);
+    client->close();
+
+    // RTX 50 shows it only while a request is stored there, so that it can be taken back.
+    api.i2c.architecture = [](dc_gpu*, uint32_t* out) -> dc_status { *out = 10; return DC_OK; };
+    const auto listed = [&] {
+        const auto live = client->read(true);
+        return std::any_of(live.advanced_controls.begin(), live.advanced_controls.end(),
+            [](const auto& control) { return control.id.kind == AdvancedKind::clock_domain && control.id.domain == 2; });
+    };
+    client = open(true, false);
+    calls.direct = true;
+    CHECK(!listed());
+    domain_raw[2] = 50000;
+    CHECK(listed() && row(*client).state.stock_writable);
+    apply.expected_binding = row(*client).binding;
+    CHECK(client->execute(apply).ok && domain_raw[2] == 0 && !listed());
+    // A daily profile still stores the hidden zero, so loading it takes a later request back.
+    wchar_t daily[MAX_PATH]{};
+    CHECK(GetTempFileNameW(std::filesystem::temp_directory_path().c_str(), L"dru", 0, daily));
+    for (const bool xoc : {true, false}) {
+        Command mode;
+        mode.operation = Command::Operation::set_xoc;
+        mode.enabled = xoc;
+        CHECK(client->execute(mode).ok);
+        Command profile;
+        profile.operation = Command::Operation::save_profile;
+        profile.profile_path = daily;
+        CHECK(client->execute(profile).ok);
+        domain_raw[2] = 50000;
+        profile.operation = Command::Operation::load_profile;
+        CHECK(client->execute(profile).ok && domain_raw[2] == 0);
+        CHECK(client->execute(undo).ok && domain_raw[2] == 50000);
+        domain_raw[2] = 0;
+    }
+    DeleteFileW(daily);
     client->close();
     domain_raw[2] = starting_memory_request;
     effect_at_p0 = true;
@@ -2075,6 +2377,223 @@ dc_status DC_CALL hr_restore(dc_gpu*, int32_t force, dc_rails_hold_outcome* out,
 }
 dc_status DC_CALL hr_live(dc_gpu*, int32_t, const dc_rails_hold_record*, int32_t, double, dc_outcome* out) { out->ok=1; return DC_OK; }
 dc_status DC_CALL hr_overwritten(dc_gpu*, int32_t, const dc_rails_limit_set*, int32_t* out) { *out=0; return DC_OK; }
+// Boost Lock+'s hold: the highest point within the voltage limit, which other tuning does not have to release.
+TEST_NOINLINE void max_point_hold_tests(CoreApi actions, const Command& undo) {
+    static double limit_mv; static bool limit_unread;
+    actions.rails.limits=[](dc_gpu*,dc_rails_limit_set* out)->dc_status {
+        if (limit_unread) return DC_E_UNAVAILABLE;
+        out->present=1; auto& rail=out->rails[0]; rail.absolute_ok=rail.has_base=rail.has_effective=1; rail.effective_mv=limit_mv; return DC_OK;
+    };
+    actions.hold_ceiling=[](const dc_rl_row* row,dc_rl_value* out)->dc_status { *out=row->effective_mv; return DC_OK; };
+    actions.tuning.headroom_apply=[](dc_gpu*,double,double,uint32_t,int32_t,int32_t,dc_rails_before_write_fn,void*,dc_rails_hold_outcome*,dc_rails_setter_writes*)->dc_status {
+        CHECK(!"Boost Lock+ raises no limit"); return DC_E_FAILED;
+    };
+    auto client=create_core_backend_for_test(actions); std::string error; CHECK(client->open("0000:02:00.0",error)); client->read(true);
+    const auto saved_boost=boost_value; const auto saved_core=core_value; const auto saved_delta=delta; const auto saved_delta2=delta2;
+    test_vf_held=false; test_foreign_clock=false; limit_unread=false;
+    Command hold{}; hold.operation=Command::Operation::hold_max_point;
+    Command release{}; release.operation=Command::Operation::release_hold;
+    const auto state=[&]{ return *client->tuning_state(); };
+    // The point follows the limit. Without a readable limit, a point within it or a free lock nothing is written.
+    for (const auto& [limit,uv]:{std::pair{1080.0,950000u},{949.0,900000u}}) {
+        limit_mv=limit; CHECK(client->execute(hold).ok && test_vf_held && test_vf_uv==uv && state().yields() && !hold_write_blocker(state()));
+        CHECK(client->execute(release).ok && !test_vf_held && !state().yields() && !state().yielded);
+    }
+    limit_mv=850; CHECK(!client->execute(hold).may_have_changed && !test_vf_held);
+    limit_mv=1080; limit_unread=true; CHECK(!client->execute(hold).may_have_changed && !test_vf_held); limit_unread=false;
+    test_foreign_clock=true; CHECK(!client->execute(hold).may_have_changed && !test_vf_held); test_foreign_clock=false;
+    // Among points of the same clock it is the one with the lowest voltage.
+    delta=100000*curve_div; delta2=0; CHECK(client->execute(hold).ok && test_vf_uv==900000);
+    CHECK(client->execute(release).ok); delta=saved_delta; delta2=saved_delta2;
+    // The core offset and its Undo leave it in place.
+    CHECK(client->execute(hold).ok && !client->read(false).undo_available);
+    Command core{Command::Operation::apply, ControlId::core, 45};
+    CHECK(client->execute(core).ok && core_value==45 && test_vf_held && state().yields());
+    CHECK(client->execute(undo).ok && core_value==saved_core && test_vf_held && state().yields());
+    // It does not keep a profile with other controls from being checked and applied.
+    Command profile{}; profile.operation=Command::Operation::preflight_catalog_profile;
+    profile.catalog_profile=std::make_shared<const ProfileJson>(ProfileJson{{"format","druta-native-daily"},{"version",1},{"target",{{"uuid","GPU-A"},{"slot","0000:02:00.0"}}},{"controls",{{"boost",{{"unit","%"},{"value",50}}}}}});
+    const auto checked=client->execute(profile); CHECK(checked.ok && !checked.may_have_changed && test_vf_held && boost_value==saved_boost);
+    // The voltage boost makes it give way, and it comes back within the limit that the user sets with it.
+    Command boost{Command::Operation::apply, ControlId::boost, 50};
+    const auto boosted=client->execute(boost);
+    CHECK(boosted.ok && boosted.may_have_changed && boost_value==50 && !test_vf_held && !state().maintenance_needed() && state().yielded);
+    limit_mv=940; hold.value=state().max_point_cap_mv; CHECK(hold.value==0 && client->execute(hold).ok && test_vf_uv==900000);
+    CHECK(client->execute(undo).ok && boost_value==saved_boost && state().yielded && state().max_point_cap_mv==0);
+    // So it does when a profile sets the boost.
+    limit_mv=1080; hold.value=0; CHECK(client->execute(hold).ok && test_vf_uv==950000);
+    profile.operation=Command::Operation::apply_catalog_profile;
+    CHECK(client->execute(profile).ok && boost_value==50 && state().yielded && state().max_point_cap_mv==0 && client->execute(undo).ok && boost_value==saved_boost);
+    limit_mv=940;
+    // Any other write does not let it above the limit it was first taken with.
+    hold.value=0; CHECK(client->execute(hold).ok);
+    Command reset{}; reset.operation=Command::Operation::reset_curve; reset.expected_curve=client->read(true).curve; reset.expected_curve_freq_div=curve_div;
+    CHECK(client->execute(reset).ok && state().yielded && state().max_point_cap_mv==940 && client->execute(undo).ok);
+    limit_mv=2000; hold.value=949; CHECK(client->execute(hold).ok && test_vf_uv==900000);
+    // The user's release while it makes way is final, and so is a hold of a point that the user picked.
+    CHECK(client->execute(boost).ok && state().yielded && client->execute(release).ok && !state().yielded);
+    CHECK(client->execute(undo).ok && !state().yielded);
+    const auto view=client->read(true);
+    Command manual{}; manual.operation=Command::Operation::hold_curve_point; manual.expected_curve=view.curve; manual.expected_curve_freq_div=view.curve_freq_div;
+    manual.hold_point_index=3; manual.hold_headroom=false;
+    CHECK(client->execute(hold).ok && client->execute(manual).ok && !state().yields() && hold_write_blocker(state()));
+    CHECK(!client->execute(boost).ok && !client->execute(core).ok && test_vf_held);
+    CHECK(client->execute(undo).ok && !test_vf_held);
+    client->close();
+}
+// "Keep clock steady": the flat curve and the floor stay out of what is shown, captured, changed or undone.
+TEST_NOINLINE void steady_clock_tests(CoreApi actions, const Command& undo) {
+    static double limit_mv; limit_mv=1080;
+    const auto folder=std::filesystem::temp_directory_path()/("druta-steady-"+std::to_string(GetCurrentProcessId()));
+    actions.tuning.steady=std::make_shared<SteadyRecords>(folder);
+    actions.tuning.snapshot=snapshot; actions.tuning.apply_deltas=deltas; actions.tuning.set_limits=rail_raw_set;
+    actions.rails.limits=[](dc_gpu* gpu,dc_rails_limit_set* out)->dc_status { const auto status=rail_limits(gpu,out); out->rails[0].absolute_ok=out->rails[0].has_effective=1; out->rails[0].effective_mv=limit_mv; return status; };
+    actions.tuning.limits=actions.rails.limits;
+    actions.rails.state=[](dc_gpu*,dc_rails_state_set* out)->dc_status { out->present=1; out->rails[0].vmin=800+raw_limits[0][3]/1000.0; return DC_OK; };
+    actions.hold_ceiling=[](const dc_rl_row* row,dc_rl_value* out)->dc_status { *out=row->effective_mv; return DC_OK; };
+    actions.rails.lock=lock_gpu; actions.rails.unlock=unlock_gpu; actions.rails.identity=identity; actions.rails.fields=rail_fields; actions.rails.initial=rail_initial;
+    actions.rails.hold=rail_hold; actions.rails.set_raw=rail_raw_set; actions.rails.reset=rail_initial_set;
+    const auto saved=std::make_tuple(boost_value,core_value,delta,delta2,raw_limits[0][3],fan_level,test_clock_step);
+    test_vf_held=false; test_foreign_clock=false; delta=0; delta2=0; raw_limits[0][3]=0; test_clock_step=1000; boost_value=100;
+    static int hold_fails; hold_fails=0;  // once: 1 the write of the hold, 2 the read after it
+    actions.tuning.vf_set=[](dc_gpu* gpu,int64_t v,int32_t a,int64_t d,dc_outcome* out)->dc_status { if (hold_fails==1) { hold_fails=0; return DC_E_FAILED; } if (hold_fails==2) hold_fails=3; return tuning_vf_set(gpu,v,a,d,out); };
+    actions.tuning.vf_status=[](dc_gpu* gpu,int32_t a,int64_t d,dc_vf_lock_status* out)->dc_status { if (hold_fails==3) { hold_fails=0; return DC_E_FAILED; } return tuning_vf_status(gpu,a,d,out); };
+    static bool fails; fails=false;  // the next writes of the curve
+    actions.tuning.apply_deltas=[](dc_gpu* gpu,const dc_vf_delta* rows,size_t n,dc_outcome* out)->dc_status { return fails ? DC_E_FAILED : deltas(gpu,rows,n,out); };
+    auto client=create_core_backend_for_test(actions); std::string error; CHECK(client->open("0000:02:00.0",error));
+    const auto state=[&]{ return *client->tuning_state(); };
+    const auto flat=[&]{ return test_vf_held && delta==0 && delta2==-100000*curve_div && raw_limits[0][3]==150000 && state().steady && state().yields(); };
+    const auto gone=[&]{ return !test_vf_held && delta2!=-100000*curve_div && raw_limits[0][3]==0 && !state().steady && !state().maintenance_needed(); };
+    Command hold{}; hold.operation=Command::Operation::hold_max_point; hold.enabled=true;
+    Command plain=hold; plain.enabled=false;
+    Command release{}; release.operation=Command::Operation::release_hold;
+    const auto taken=client->execute(hold);
+    CHECK(taken.ok && flat() && test_vf_uv==950000 && state().steady_mhz==1500 && taken.message=="Clock kept steady: 1500 MHz at 950 mV, 100 MHz below the top of the curve");
+    const auto live=client->read(true);
+    CHECK(live.curve[1].delta_khz==0 && live.curve[1].freq_mhz==1600 && !live.undo_available);
+    const auto vmin=std::find_if(live.rail_controls.begin(),live.rail_controls.end(),[](const auto& c){ return c.id.rail==0 && c.id.field==3; });
+    CHECK(vmin!=live.rail_controls.end() && vmin->state.current==0.0);
+    // Fan and memory leave it alone. Nothing else is written over it, and Undo knows only the user's requests.
+    CHECK(client->execute({Command::Operation::apply, ControlId::fan, 70}).ok && flat() && client->execute(undo).ok && flat());
+    CHECK(client->execute({Command::Operation::apply, ControlId::core, 45}).ok && core_value==45 && gone() && state().yielded);
+    delta=0; hold.value=state().max_point_cap_mv; CHECK(hold.value==1080 && client->execute(hold).ok && flat());
+    CHECK(client->execute(undo).ok && core_value==std::get<1>(saved) && delta==0 && delta2==0 && gone() && state().yielded);
+    CHECK(client->execute(hold).ok && flat());
+    Command curve{}; curve.operation=Command::Operation::apply_curve; curve.expected_curve=live.curve; curve.expected_curve_freq_div=curve_div; curve.curve_deltas={{4,20000}};
+    CHECK(client->execute(curve).ok && delta2==20000 && gone() && client->execute(undo).ok && delta2==0);
+    // A task that only reads leaves it alone, one that captures requests gets the user's.
+    int32_t floor_seen=-1; Command task{}; task.operation=Command::Operation::gpu_task;
+    task.task=std::make_shared<const GpuTask>([&floor_seen](dc_gpu*){ floor_seen=raw_limits[0][3]; return std::string("read"); });
+    CHECK(client->execute(hold).ok && client->execute(task).ok && floor_seen==150000 && flat());
+    task.enabled=true; CHECK(client->execute(task).ok && floor_seen==0 && gone() && state().yielded);
+    // A step that fails once while it is taken again leaves it to be tried again.
+    hold.value=state().max_point_cap_mv; CHECK(hold.value==1080); fails=true; CHECK(!client->execute(hold).ok && gone() && state().yielded && state().max_point_cap_mv==1080);
+    fails=false; CHECK(client->execute(hold).ok && flat());
+    // Neither does one failed write or read of the hold, also without the steady clock.
+    for (const bool kept:{true,false}) for (const int step:{1,2}) {
+        Command again=kept ? hold : plain; again.value=1080;
+        CHECK(client->execute(again).ok);
+        Command reset{}; reset.operation=Command::Operation::reset_curve; reset.expected_curve=client->read(true).curve; reset.expected_curve_freq_div=curve_div;
+        CHECK(client->execute(reset).ok && state().yielded);
+        hold_fails=step;
+        CHECK(!client->execute(again).ok && !test_vf_held && state().yielded && state().max_point_cap_mv==1080 && !state().maintenance_needed() && !hold_fails);
+        CHECK(client->execute(again).ok && test_vf_held && state().steady==kept);
+        CHECK(client->execute(release).ok);
+    }
+    CHECK(client->execute(hold).ok && flat());
+    // Off and on again in place.
+    CHECK(client->execute(hold).ok && flat() && client->execute(plain).ok && test_vf_held && delta2==0 && raw_limits[0][3]==0 && !state().steady && state().yields());
+    CHECK(client->execute(hold).ok && flat() && client->execute(release).ok && gone() && !state().yielded);
+    // A floor that is refused, or a voltage that cannot be read, leaves nothing behind.
+    rail_ignored_field=3; CHECK(!client->execute(hold).ok && gone()); rail_ignored_field=-1;
+    const int writes_before=curve_writes; limit_mv=940; hold.value=0;
+    CHECK(!client->execute(hold).may_have_changed && gone() && curve_writes==writes_before); limit_mv=1080;
+    // It raises the voltage boost where that allows a higher point, and only when it is turned on. Undo puts it back.
+    static bool boost_helps; boost_helps=true;
+    auto raised=actions;
+    raised.hold_ceiling=[](const dc_rl_row* row,dc_rl_value* out)->dc_status { *out=row->effective_mv; if (boost_helps && boost_value<100) out->f=940; return DC_OK; };
+    // One more point below, so that the clock can be kept steady at either limit.
+    raised.curve_layout=[](dc_gpu* gpu,int32_t fresh,dc_vf_layout* out)->dc_status { const auto status=curve_layout(gpu,fresh,out); out->gpu_idx[out->gpu_count++]=2; return status; };
+    raised.snapshot=raised.tuning.snapshot=[](dc_gpu* gpu,dc_vf_delta_snapshot* out)->dc_status { const auto status=snapshot(gpu,out); out->deltas[out->count++]={2,0}; return status; };
+    raised.curve=[](dc_gpu* gpu,dc_vf_curve* out)->dc_status { const auto status=curve_read(gpu,out); if (status==DC_OK) out->points[out->count++]={2,850,1400,0}; return status; };
+    {
+        auto card=create_core_backend_for_test(raised); CHECK(card->open("0000:02:00.0",error));
+        const auto now=[&]{ return *card->tuning_state(); };
+        boost_value=10; Command on=hold; on.value=0; Command off=on; off.enabled=false;
+        CHECK(card->execute(off).ok && boost_value==10 && test_vf_uv==900000);
+        on.value=now().max_point_cap_mv;  // the option is ticked while the hold is there
+        const auto up=card->execute(on);
+        CHECK(up.ok && boost_value==100 && test_vf_held && test_vf_uv==950000 && now().steady && now().max_point_cap_mv==1080);
+        CHECK(up.message=="Clock kept steady: 1500 MHz at 950 mV, 100 MHz below the top of the curve; voltage boost raised to 100 %" && card->read(false).undo_label=="Undo voltage boost");
+        // The user's own boost afterwards stays, also when the hold comes back.
+        CHECK(card->execute(undo).ok && boost_value==10 && now().yielded && !test_vf_held);
+        CHECK(card->execute({Command::Operation::apply, ControlId::boost, 100}).ok); on.value=0;
+        CHECK(card->execute(on).ok && now().steady && card->execute({Command::Operation::apply, ControlId::boost, 20}).ok && now().yielded);
+        const int before=boost_writes; card->execute(on); CHECK(boost_value==20 && boost_writes==before);
+        CHECK(card->execute(undo).ok && card->execute(undo).ok && boost_value==10 && card->execute(release).ok && !test_vf_held);
+        // Nor is it raised after a write that was refused because the hold could not make way.
+        static bool stays; stays=false;
+        auto sticky=raised; sticky.tuning.vf_clear=[](dc_gpu* gpu,int32_t a,int64_t b,int32_t c,int64_t d,dc_outcome* out)->dc_status { return stays ? DC_E_FAILED : tuning_vf_clear(gpu,a,b,c,d,out); };
+        auto other=create_core_backend_for_test(sticky); CHECK(other->open("0000:02:00.0",error)); on.value=0;
+        CHECK(other->execute(on).ok && boost_value==100 && other->execute({Command::Operation::apply, ControlId::boost, 30}).ok && boost_value==30);
+        CHECK(other->execute(on).ok && boost_value==30);
+        stays=true; CHECK(!other->execute({Command::Operation::apply, ControlId::boost, 40}).ok && boost_value==30 && other->tuning_state()->yields()); stays=false;
+        CHECK(other->execute(on).ok && boost_value==30 && other->tuning_state()->steady);
+        // A release that fails is still the end of it.
+        stays=true; CHECK(!other->execute(release).ok && test_vf_held && !other->tuning_state()->yields() && !other->tuning_state()->steady); stays=false;
+        CHECK(other->execute(release).ok && !test_vf_held && other->prepare_close().ok); other->close(); boost_value=10;
+        // A frequency lock ends it too, so locking the maximum again raises the boost again.
+        auto ranged=raised; auto& f=ranged.frequency; f.lock=lock_gpu; f.unlock=unlock_gpu; f.identity=identity; f.architecture=freq_arch; f.export_address=freq_export; f.lockable_clocks=freq_table;
+        f.clock_status=freq_status; f.clocks_lock=freq_set; f.last_lock=freq_last; f.clocks_reset=freq_reset; freq_locked=false;
+        auto range=create_core_backend_for_test(ranged); CHECK(range->open("0000:02:00.0",error)); on.value=0;
+        Command lock{}; lock.operation=Command::Operation::frequency_lock_apply; lock.frequency_min_mhz=600; lock.frequency_max_mhz=900;
+        CHECK(range->execute(on).ok && boost_value==100 && range->execute(lock).ok && freq_locked && !test_vf_held && !range->tuning_state()->yielded);
+        CHECK(range->execute(undo).ok && boost_value==10 && range->execute(on).ok && !freq_locked && test_vf_held && boost_value==100);
+        CHECK(range->execute(release).ok && range->prepare_close().ok); range->close(); boost_value=10;
+        // Without a gain it goes back, and another lock or a hold that is refused leaves it alone.
+        boost_helps=false; CHECK(card->execute(on).ok && boost_value==10 && test_vf_held && now().steady && !card->read(false).undo_available);
+        CHECK(card->execute(release).ok); boost_helps=true;
+        const int writes=boost_writes; test_foreign_clock=true; CHECK(!card->execute(on).ok && boost_value==10 && boost_writes==writes); test_foreign_clock=false;
+        rail_ignored_field=3; CHECK(!card->execute(on).ok && boost_value==10 && !test_vf_held); rail_ignored_field=-1;
+        CHECK(card->prepare_close().ok); card->close();
+        // A card without the control still gets the steady clock.
+        auto without=raised; without.boost_set=nullptr; boost_helps=false;
+        auto plain_card=create_core_backend_for_test(without); CHECK(plain_card->open("0000:02:00.0",error));
+        CHECK(plain_card->execute(on).ok && boost_value==10 && test_vf_held && plain_card->prepare_close().ok); plain_card->close();
+        boost_value=100;
+    }
+    // The temporary hold of a clock offset check, on a card that leaves P0 once the hold makes way, does not end it.
+    {
+        auto idle=actions; with_effect_fixture(idle); idle.tuning.identity=idle.rails.identity=idle.identity;
+        idle.clkdom_ok=dom_ok; idle.clkdom_layout=dom_layout; idle.clkdom_domains=dom_list; idle.clkdom_controls=dom_controls; idle.clkdom_offered=dom_offered; idle.clkdom_requests=dom_read; idle.clkdom_set=dom_set;
+        idle.telemetry=[](dc_gpu* gpu,dc_telemetry* out)->dc_status { const auto status=effect_telemetry(gpu,out); out->pstate=test_vf_held ? 0u : 8u; return status; };
+        auto card=create_core_backend_for_test(idle); CHECK(card->open("0000:02:00.0",error)); card->read(true); Command on=hold; on.value=0;
+        CHECK(card->execute(on).ok && test_vf_held);
+        const auto checked=card->execute(effect_command(5)); if (!checked.ok) std::printf("%s\n",checked.message.c_str());
+        CHECK(checked.ok && !test_vf_held && card->tuning_state()->yielded && card->tuning_state()->max_point_cap_mv==1080);
+        on.value=1080; CHECK(card->execute(on).ok && card->tuning_state()->steady && card->execute(release).ok && card->prepare_close().ok); card->close();
+    }
+    // Where the driver evaluates a point beside the expected clock, the request follows; if that never helps, nothing stays.
+    static bool stuck; stuck=false;
+    auto rounded=actions;
+    rounded.curve=[](dc_gpu* gpu,dc_vf_curve* out)->dc_status { const auto status=curve_read(gpu,out); if (status==DC_OK && delta2) out->points[1].freq_mhz=stuck ? 1520 : out->points[1].freq_mhz-2; return status; };
+    {
+        auto card=create_core_backend_for_test(rounded); CHECK(card->open("0000:02:00.0",error)); Command on=hold; on.value=0;
+        CHECK(card->execute(on).ok && test_vf_held && delta2==-98000*curve_div && card->tuning_state()->steady_mhz==1500 && card->execute(release).ok && gone() && delta2==0);
+        stuck=true; const auto refused=card->execute(on);
+        CHECK(!refused.ok && gone() && delta2==0 && refused.message.find("(950 mV: 1520 instead of 1500 MHz)")!=std::string::npos);
+        CHECK(std::filesystem::is_empty(folder) && card->prepare_close().ok); card->close();
+    }
+    // Closing takes it off, and so does the start after a session that crashed.
+    CHECK(client->execute(hold).ok && flat() && client->prepare_close().ok && gone() && std::filesystem::is_empty(folder));
+    CHECK(client->execute(hold).ok && flat());
+    auto later=actions; later.tuning.steady=std::make_shared<SteadyRecords>(folder,ProcessQueries{1,[](uint32_t){ return ProcessStart{}; },[]{ return int64_t{0}; }});
+    auto next=create_core_backend_for_test(later);
+    CHECK(next->open("0000:02:00.0",error) && !error.empty() && !next->maintenance_needed() && !test_vf_held && delta2==0 && raw_limits[0][3]==0 && std::filesystem::is_empty(folder));
+    next->close(); CHECK(next->open("0000:02:00.0",error) && error.empty()); next->close(); client->close();
+    std::filesystem::remove_all(folder);
+    std::tie(boost_value,core_value,delta,delta2,raw_limits[0][3],fan_level,test_clock_step)=saved;
+}
 TEST_NOINLINE void hold_only_max_undo_tests(CoreApi actions, Command max_cmd, const Command& undo) {
     auto client=create_core_backend_for_test(actions); std::string error;
     CHECK(client->open("0000:02:00.0",error));
@@ -2211,6 +2730,8 @@ TEST_NOINLINE void adaptive_max_tests(CoreApi actions, Command max_cmd, const Co
     client->close();
     CHECK(client->open("0000:02:00.0",error) && !client->read(true).tuning.last_headroom_apply);
     hold_only_max_undo_tests(actions,max_cmd,undo);
+    max_point_hold_tests(actions,undo);
+    steady_clock_tests(actions,undo);
     max_test_skip_rail=false;
 }
 dc_status DC_CALL hr_architecture(dc_gpu*, int32_t* supported) { ++hr_arch_reads; *supported=hr_arch; return hr_arch_status; }
@@ -2281,6 +2802,62 @@ TEST_NOINLINE void hold_restore_tests() {
     CHECK(restored.ok && restored.may_have_changed && hr_restores==restores+1 && !hr_record && test_vf_held && !client->tuning_state()->headroom);
     CHECK(client->execute(release).ok && !test_vf_held && hr_restores==restores+1);
 }
+// Saved requests during this window's own hold keep the limits from before its raise.
+bool own_raise_active=false, own_raise_unreadable=false;
+dc_status DC_CALL own_raise_record(dc_gpu*, dc_rails_hold_record* r) {
+    if (own_raise_unreadable) return DC_E_FAILED;
+    *r={}; r->size=sizeof(*r); if (!own_raise_active) return DC_OK;
+    r->present=1; r->rail=0; r->keys=DC_RAILS_HOLD_KEYS_ALL;
+    for (int i=0;i<3;++i) { r->has_written[i]=r->has_prior[i]=1; r->prior_uv[i]=(i+1)*100; r->written_uv[i]=50000; }
+    return DC_OK;
+}
+dc_status DC_CALL own_raise_apply(dc_gpu*, double, double, uint32_t, int32_t, int32_t, dc_rails_before_write_fn, void*, dc_rails_hold_outcome* out, dc_rails_setter_writes*) {
+    own_raise_active=true; for (int i=0;i<3;++i) raw_limits[0][i]=50000; out->ok=DC_RAILS_HOLD_OK; return DC_OK;
+}
+dc_status DC_CALL own_raise_restore(dc_gpu*, int32_t, dc_rails_hold_outcome* out, dc_rails_setter_writes*) {
+    own_raise_active=false; for (int i=0;i<3;++i) raw_limits[0][i]=(i+1)*100; out->ok=DC_RAILS_HOLD_OK; return DC_OK;
+}
+TEST_NOINLINE void saved_requests_during_hold_tests(CoreApi a) {
+    std::string error;
+    a.tuning.lock=lock_gpu; a.tuning.unlock=unlock_gpu; a.tuning.identity=identity;
+    a.tuning.vf_status=tuning_vf_status; a.tuning.clock_status=tuning_clock_status; a.tuning.vf_set=tuning_vf_set; a.tuning.vf_clear=tuning_vf_clear;
+    a.tuning.recovery_pending=tuning_recovery; a.tuning.recover=tuning_recover;
+    a.tuning.headroom_live=hr_live; a.tuning.headroom_overwritten=hr_overwritten;
+    a.tuning.headroom_record=own_raise_record; a.rails.hold=own_raise_record;
+    a.tuning.headroom_apply=own_raise_apply; a.tuning.headroom_restore=own_raise_restore;
+    int32_t before[4]; for (int i=0;i<4;++i) before[i]=raw_limits[0][i];
+    for (int i=0;i<3;++i) raw_limits[0][i]=(i+1)*100;
+    test_vf_held=false; test_foreign_clock=false;
+    wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{}; CHECK(GetTempPathW(MAX_PATH,directory)!=0 && GetTempFileNameW(directory,L"own",0,path)!=0);
+    auto client=create_core_backend_for_test(a); CHECK(client->open("0000:02:00.0",error));
+    const auto data=client->read(true);
+    Command hold{}; hold.operation=Command::Operation::hold_curve_point; hold.expected_curve=data.curve; hold.expected_curve_freq_div=data.curve_freq_div;
+    hold.hold_point_index=3; hold.hold_headroom=true; hold.headroom_margin_mv=25;
+    CHECK(client->execute(hold).ok && own_raise_active && raw_limits[0][0]==50000);
+    Command save{}; save.operation=Command::Operation::save_scoped_profile; save.profile_path=path;
+    auto request=std::make_shared<ScopedProfileRequest>();
+    request->selection={ScopedKey::rail_field(0,0),ScopedKey::rail_field(0,1),ScopedKey::rail_field(0,2)}; save.scoped_profile=request;
+    CHECK(client->execute(save).ok);
+    const auto saved=read_profile(path); CHECK(saved["entries"].size()==3);
+    for (const auto& entry : saved["entries"]) CHECK(entry["value"]==(entry["field"].get<int>()+1)*100);
+    // Without the record nobody can tell the raise from the user's own limits: nothing is saved.
+    own_raise_unreadable=true; const auto refused=client->execute(save); own_raise_unreadable=false;
+    CHECK(!refused.ok && refused.message.find("V/F hold")!=std::string::npos && read_profile(path)==saved);
+    Command release{}; release.operation=Command::Operation::release_hold;
+    CHECK(client->execute(release).ok && !own_raise_active && raw_limits[0][0]==100);
+    CHECK(DeleteFileW(path)!=0);
+    client->close();
+    // The highest point is the one within the user's limit, not within what a hold had raised it to.
+    a.hold_ceiling=[](const dc_rl_row* row,dc_rl_value* out)->dc_status { *out=row->effective_mv; return DC_OK; };
+    a.rails.limits=[](dc_gpu* gpu,dc_rails_limit_set* out)->dc_status { const auto status=rail_limits(gpu,out); out->rails[0].absolute_ok=out->rails[0].has_effective=1; out->rails[0].effective_mv=own_raise_active ? 965 : 940; return status; };
+    client=create_core_backend_for_test(a); CHECK(client->open("0000:02:00.0",error)); client->read(true);
+    CHECK(client->execute(hold).ok && own_raise_active);
+    Command highest{}; highest.operation=Command::Operation::hold_max_point; const auto taken=client->execute(highest);
+    if (!taken.ok) std::printf("%s\n",taken.message.c_str());
+    CHECK(taken.ok && !own_raise_active && test_vf_held && test_vf_uv==900000 && client->tuning_state()->max_point_cap_mv==940);
+    CHECK(client->execute(release).ok && !test_vf_held);
+    client->close(); for (int i=0;i<4;++i) raw_limits[0][i]=before[i];
+}
 // Max it board targets, the release-first results and the narrowed hold gate.
 namespace hold_gate_suite {
 TEST_NOINLINE void max_target_tests(const CoreApi& actions, Command max_cmd, const Command& undo) {
@@ -2320,6 +2897,22 @@ TEST_NOINLINE void max_target_tests(const CoreApi& actions, Command max_cmd, con
     CHECK(result.ok && !wrote_power(result) && board==200000 && fan_level==100 && boost_value==100 && test_vf_held
         && result.message.find("Board power skipped. The board power maximum could not be read.")!=std::string::npos);
     CHECK(client->execute(undo).ok && board==200000 && !test_vf_held && fan_level==40 && boost_value==10);
+    // The hold of Boost Lock+ comes back when Max it does not get to its own.
+    {
+        auto limited=actions; limited.hold_ceiling=[](const dc_rl_row* row,dc_rl_value* out)->dc_status { *out=row->effective_mv; return DC_OK; };
+        limited.rails.limits=[](dc_gpu* gpu,dc_rails_limit_set* out)->dc_status { const auto status=rail_limits(gpu,out); out->rails[0].absolute_ok=out->rails[0].has_effective=1; out->rails[0].effective_mv=1080; return status; };
+        static bool refuse; refuse=false;  // the hold of Max it, before it is on the card
+        limited.tuning.vf_set=[](dc_gpu* gpu,int64_t v,int32_t a,int64_t d,dc_outcome* out)->dc_status { return refuse ? DC_E_FAILED : tuning_vf_set(gpu,v,a,d,out); };
+        auto other=create_core_backend_for_test(limited); CHECK(other->open("0000:02:00.0",error)); other->read(true);
+        Command highest{}; highest.operation=Command::Operation::hold_max_point;
+        const auto held=other->execute(highest); if (!held.ok) std::printf("%s\n",held.message.c_str());
+        CHECK(held.ok && other->tuning_state()->yields()); view=other->read(true);
+        refuse=true; result=run_on(*other,view); refuse=false;
+        CHECK(!result.ok && !test_vf_held && other->tuning_state()->yielded);
+        CHECK(other->execute(undo).ok && other->execute(highest).ok); view=other->read(true);
+        CHECK(run_on(*other,view).ok && test_vf_held && !other->tuning_state()->yields() && !other->tuning_state()->yielded);
+        CHECK(other->execute(undo).ok && board==200000 && !test_vf_held && fan_level==40 && boost_value==10); other->close();
+    }
     // Boost, the hold interface and each lock status only cost their own step. The curve is required.
     const auto variant=[&](const char* step, const char* why, auto change) {
         auto partial=actions; change(partial); auto other=create_core_backend_for_test(partial); CHECK(other->open("0000:02:00.0",error));
@@ -2352,7 +2945,7 @@ TEST_NOINLINE void own_frequency_max_tests(const CoreApi& actions, Command max_c
     locking.tuning.clock_status=freq_status;
     locking.frequency.lock=lock_gpu; locking.frequency.unlock=unlock_gpu; locking.frequency.identity=identity;
     locking.frequency.architecture=freq_arch; locking.frequency.export_address=freq_export;
-    locking.frequency.capabilities=freq_caps; locking.frequency.lockable_clocks=freq_table;
+    locking.frequency.lockable_clocks=freq_table;
     locking.frequency.clock_status=freq_status; locking.frequency.clocks_lock=freq_set;
     locking.frequency.last_lock=freq_last; locking.frequency.clocks_reset=freq_reset;
     const auto saved_board=board; const int saved_xoc=xoc_flag;
@@ -2506,6 +3099,9 @@ TEST_NOINLINE void hold_gate_tests(CoreApi hold_api, const wchar_t* directory, c
     Command memory{Command::Operation::apply, ControlId::memory, 100};
     CHECK(client->execute(memory).ok && current==200 && held());
     CHECK(client->execute(undo).ok && current==40 && held());
+    // Undo writes back the driver's own number, also after a refresh found the unit of this memory.
+    CHECK(client->execute(memory).ok && current==200); memory_scale=8;
+    CHECK(client->execute(undo).ok && current==40 && held()); memory_scale=2;
     // The live hold's own entry survives those writes and is next on the stack.
     CHECK(client->read(false).undo_label=="Undo V/F hold");
     // Refused before any write.
@@ -2836,7 +3432,7 @@ int main() {
     clock_batch_tests(effect_api);
     clock_auto_p0_hold_tests(effect_api);
     xbar_ratio_tests(effect_api, directory);
-    direct_clock_tests(effect_api, directory); direct_clock_offset_tests(effect_api); driver_voltage_tests(effect_api);
+    direct_clock_tests(effect_api, directory); direct_clock_offset_tests(effect_api); driver_voltage_tests(effect_api); power_target_tests(effect_api);
     xoc_flag = 1; auto ab = create_core_backend_for_test(effect_api); CHECK(ab->open("0000:02:00.0", error) && xoc_flag == 0); auto adv = ab->read(true); CHECK(adv.advanced_controls.size() == 4 && adv.xoc_known && !adv.xoc_enabled);
     auto memory_label = std::find_if(adv.advanced_controls.begin(), adv.advanced_controls.end(), [](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == 2; }); CHECK(memory_label != adv.advanced_controls.end() && memory_label->label == "Additional memory offset" && memory_label->state.low == -500 && memory_label->state.high == 1000);
     auto find_domain = [](const LiveData& data, uint32_t id) -> ControlState { auto it = std::find_if(data.advanced_controls.begin(), data.advanced_controls.end(), [id](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == id; }); CHECK(it != data.advanced_controls.end()); return it == data.advanced_controls.end() ? ControlState{} : it->state; };
@@ -2859,7 +3455,7 @@ int main() {
         static uint32_t reported = 0; reported = generation; CoreApi stepped = effect_api;
         stepped.i2c.architecture = [](dc_gpu*, uint32_t* out) -> dc_status { *out = reported; return DC_OK; };
         auto other = create_core_backend_for_test(stepped); CHECK(other->open("0000:02:00.0", error)); const auto rows = other->read(true).advanced_controls;
-        for (const auto& row : rows) if (row.id.kind == AdvancedKind::clock_domain) CHECK(row.state.step == (generation == 8 ? std::round(test_clock_step / 1000.0) : 1.0));
+        for (const auto& row : rows) if (row.id.kind == AdvancedKind::clock_domain) CHECK(row.state.step == (generation == 8 && row.id.domain != 2 ? std::round(test_clock_step / 1000.0) : 1.0));
         other->close();
     }
     auto omitted_profile = ab->execute(save); CHECK(omitted_profile.ok && omitted_profile.message.find("Additional memory offset") != std::string::npos);
@@ -2868,7 +3464,7 @@ int main() {
     CHECK(ab->execute(dc).ok && domain_raw[5] == 20000); dc.expected_binding.reset(); CHECK(ab->execute(undo).ok && domain_raw[5] == 0);
     advanced_fail_reads = 12; auto transient_adv = ab->read(true); CHECK(transient_adv.advanced_controls[0].state.availability == Availability::transient && transient_adv.advanced_controls[0].state.current.has_value()); advanced_fail_reads = 0;
     advanced_refuse = true; CHECK(!ab->execute(dc).ok && domain_raw[5] == 0); advanced_refuse = false;
-    dc.advanced = AdvancedId{AdvancedKind::clock_domain, 2}; CHECK(!ab->execute(dc).ok); domain_raw[2] = 10000; dc.operation = Command::Operation::stock; auto released = ab->execute(dc); CHECK(released.ok && domain_raw[2] == 0 && released.message.find("cannot be undone") != std::string::npos); dc.operation = Command::Operation::apply; Command gate{}; gate.operation = Command::Operation::set_xoc; gate.enabled = true; CHECK(ab->execute(gate).ok && xoc_flag == 1); CHECK(ab->execute(dc).ok && domain_raw[2] == 20000); CHECK(ab->execute(undo).ok && domain_raw[2] == 0);
+    dc.advanced = AdvancedId{AdvancedKind::clock_domain, 2}; CHECK(!ab->execute(dc).ok); domain_raw[2] = 10000; dc.operation = Command::Operation::stock; auto released = ab->execute(dc); CHECK(released.ok && domain_raw[2] == 0 && released.message.find("cannot be undone") == std::string::npos); CHECK(ab->execute(undo).ok && domain_raw[2] == 10000); domain_raw[2] = 0; dc.operation = Command::Operation::apply; Command gate{}; gate.operation = Command::Operation::set_xoc; gate.enabled = true; CHECK(ab->execute(gate).ok && xoc_flag == 1); CHECK(ab->execute(dc).ok && domain_raw[2] == 20000); CHECK(ab->execute(undo).ok && domain_raw[2] == 0);
     auto xoc_before = ab->read(true); gate.enabled = false; CHECK(ab->execute(gate).ok); advanced_fail_reads = 12; auto xoc_stale = ab->read(true); auto mem_row = std::find_if(xoc_stale.advanced_controls.begin(), xoc_stale.advanced_controls.end(), [](const AdvancedControl& a) { return a.id.kind == AdvancedKind::clock_domain && a.id.domain == 2; }); CHECK(mem_row != xoc_stale.advanced_controls.end() && mem_row->state.availability == Availability::transient && !mem_row->state.writable && mem_row->state.stock_writable); advanced_fail_reads = 0; gate.enabled = true; CHECK(ab->execute(gate).ok);
     dc.advanced = AdvancedId{AdvancedKind::nvvdd, 0}; dc.value = 12.5; CHECK(ab->execute(dc).ok && rail_raw[0] == 12500); CHECK(ab->execute(undo).ok && rail_raw[0] == 0);
     has_msvdd = true; CHECK(ab->read(true).advanced_controls.size() == 5); dc.advanced = AdvancedId{AdvancedKind::msvdd, 5}; CHECK(ab->execute(dc).ok && rail_raw[1] == 12500); gate.enabled = false; CHECK(ab->execute(gate).ok); CHECK(!ab->execute(undo).ok); dc.operation = Command::Operation::stock; CHECK(ab->execute(dc).ok && rail_raw[1] == 0);
@@ -2897,6 +3493,7 @@ int main() {
     policy_drop_pin = true; policy_external_test = true; auto pin_change = ab->execute(policy_cmd); CHECK(!pin_change.ok && !pin_present && ab->read(false).undo_available); policy_drop_pin = false; policy_external_test = false; CHECK(ab->execute(undo).ok && peer == 100 && pin_present);
     policy_cmd.power_policy = 9; int old_policy_writes = policy_writes; CHECK(!ab->execute(policy_cmd).ok && policy_writes == old_policy_writes);
     CoreApi rail_api = advanced_api; rail_api.rails.lock = lock_gpu; rail_api.rails.unlock = unlock_gpu; rail_api.rails.identity = identity; rail_api.rails.limits = rail_limits; rail_api.rails.fields = rail_fields; rail_api.rails.initial = rail_initial; rail_api.rails.hold = rail_hold; rail_api.rails.set_raw = rail_raw_set; rail_api.rails.reset = rail_initial_set;
+    saved_requests_during_hold_tests(rail_api);
     auto rb = create_core_backend_for_test(rail_api); CHECK(rb->open("0000:02:00.0", error)); auto rail_view = rb->read(true); CHECK(rail_view.rail_controls.size() == 8 && rail_view.rail_writable_known && rail_view.rail_writable && !rail_view.rail_mode_enabled);
     Command rail_command{}; rail_command.operation = Command::Operation::apply; rail_command.rail = RailId{1, 2}; rail_command.value = 1.234; rail_command.expected_binding = rail_view.rail_controls[6].binding; CHECK(!rail_command.expected_binding->empty()); CHECK(!rb->execute(rail_command).ok && rail_set_calls == 0);
     Command rail_gate{}; rail_gate.operation = Command::Operation::set_rail_mode; rail_gate.enabled = true; CHECK(rb->execute(rail_gate).ok); rail_view = rb->read(true); CHECK(rail_view.rail_mode_enabled && rail_view.rail_writable);
@@ -2999,7 +3596,7 @@ int main() {
     power_and_actions_tests(pa, advanced_api, undo, power, policy_cmd);
     derived_current_undo_tests(pa);
     watt_policy_readback_tests(pa);
-    nominal_board_only_tests(pa);
+    nominal_board_only_tests(pa); nominal_full_tune_tests(pa);
     pre_pascal_direct_nvml_power_tests(pa);
     transient_board_power_tests(pa);
     native_power_limit_tests(pa);

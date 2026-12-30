@@ -55,6 +55,21 @@ std::string profile_library_named_stem(const std::string& name) {
     return safe;
 }
 std::wstring profile_library_named_path(const ProfileLibraryDirectory& native,const std::string& name){const auto safe=profile_library_named_stem(name);const auto root=native_root(native);fs::create_directories(root);return (fs::path(root)/fs::path(safe+".json")).wstring();}
+std::wstring profile_library_typed_path(const ProfileLibraryDirectory& native, const std::string& name) {
+    auto path = profile_library_named_path(native, name);
+    std::string plain;
+    for (const char c : name.substr(name.find_first_not_of(" \t\r\n")))
+        if (c != ' ') plain += c;
+        else if (plain.back() != ' ') plain += c;
+    while (plain.back() == ' ') plain.pop_back();
+    std::replace(plain.begin(), plain.end(), ' ', '-');
+    const auto stem = profile_library_named_stem(name);
+    if (stem == plain) return path;
+    // A file name keeps 100 characters; the number has to fit into them.
+    for (unsigned suffix = 2; fs::exists(path); ++suffix)
+        path = profile_library_named_path(native, stem.substr(0, 88) + "-" + std::to_string(suffix));
+    return path;
+}
 std::wstring save_library_profile(const ProfileLibraryDirectory& native,const std::string& name,const ProfileJson& document){const auto path=profile_library_named_path(native,name);write_profile(path,document);return path;}
 static std::wstring save_unique_profile(const ProfileLibraryDirectory& native,const std::string& prefix,const ProfileJson& document){static std::atomic<uint32_t> serial{0};const auto root=native_root(native);fs::create_directories(root);std::wstring path;for(unsigned attempt=0;attempt<32;++attempt){FILETIME time{};GetSystemTimeAsFileTime(&time);char suffix[64]{};std::snprintf(suffix,sizeof(suffix),"-%08x%08x-%08x-%08x.json",static_cast<unsigned>(time.dwHighDateTime),static_cast<unsigned>(time.dwLowDateTime),static_cast<unsigned>(GetCurrentProcessId()),static_cast<unsigned>(serial.fetch_add(1)));const auto name=prefix+suffix;path=(fs::path(root)/name).wstring();HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);if(file==INVALID_HANDLE_VALUE){const auto e=GetLastError();if(e==ERROR_FILE_EXISTS||e==ERROR_ALREADY_EXISTS)continue;throw std::runtime_error("Cannot reserve profile history filename (Windows error "+std::to_string(e)+")");}CloseHandle(file);try{write_profile(path,document);}catch(...){DeleteFileW(path.c_str());throw;}return path;}throw std::runtime_error("Cannot reserve a unique profile history filename");}
 std::wstring save_library_autosave(const ProfileLibraryDirectory& native,const std::string& action,const ProfileJson& document){const auto path=save_unique_profile(native,"autosave-native-"+slug(action),document);prune(native);return path;}

@@ -27,7 +27,8 @@ bool has_image_records(const Json& state);
 
 // state plus one romOverrideXX record per 246 bytes of each planned patch,
 // appended after the existing records, whose bytes are never touched. The driver
-// replays the records over the image it reads from the card.
+// replays the records over the image it reads from the card. When state has a complete
+// BIOS file and no records, the patches go into that file instead.
 Json append_records(const Bytes& image, const Json& plan, const Json& state, std::int64_t version, std::int64_t oem,
                     const std::string& firmware_policy = "preserve");
 // The records already in state must reproduce the running image; otherwise a

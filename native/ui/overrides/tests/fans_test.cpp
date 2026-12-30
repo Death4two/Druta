@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <functional>
 
-#include "fake_driver.h"
+#include "older_layouts.h"
 #include "test.h"
 
 using namespace druta::ui::overrides;
@@ -197,6 +197,8 @@ TEST(fan_bounds_refusals) {
     CHECK_EQ(plan({{"fan.2.level_minimum", 100}}), "Selected Fan2X minimum exceeds its maximum");
     CHECK_EQ(plan({{"fan.2.rpm_minimum", 4000}, {"fan.2.rpm_maximum", 3000}}),
              "Selected Fan2X minimum exceeds its maximum");
+    CHECK(rig.plan(fan_bounds_family, {{"fan.channels", 1}}).empty());
+    CHECK_EQ(plan({{"fan.channels", 1}, {"fan.2.colour", 1}}), "Selected fan field has no established runtime semantics");
     CHECK_EQ(plan({{"fan.2.colour", 1}}), "Selected fan field has no established runtime semantics");
     CHECK(contains(plan({{"fan.4.level_minimum", 30}}), "no understood client-visible metadata"));
     CHECK(contains(plan({{"fan.99999999999.level_minimum", 30}}), "no understood client-visible metadata"));
@@ -378,7 +380,7 @@ TEST(fan_stop_read_takes_a_second_look) {
     Rig rig;
     int reads = 0, live_changes = 1;
     rig.before_reply = [&](std::uint32_t command) {
-        if (command == kPolicyControl.command && reads++ < live_changes) ++*rig.at(kPolicyControl, 3, 0x20);
+        if (command == kPolicyInfo.command && reads++ < live_changes) ++*rig.at(kPolicyControl, 3, 0x20);
     };
     fan_stop_family.read(rig.card.gpu);
     CHECK_EQ(reads, 2);
@@ -389,4 +391,21 @@ TEST(fan_stop_read_takes_a_second_look) {
     CHECK_EQ(refusal([&] { fan_stop_family.read(rig.card.gpu); }),
              "Fan-stop raw configuration changed between reads");
     CHECK_EQ(reads, 4);
+}
+
+TEST(fan_settings_read_the_same_in_the_older_layouts) {
+    Rig rig;
+    *rig.at(kPolicyInfo, 3, 5) = *rig.at(kPolicyInfo, 9, 6) = 1;
+    const auto read_all = [&] {
+        Json seen = Json::array();
+        const std::string error = refusal([&] {
+            for (const Family* family : {&fan_bounds_family, &fan_curve_family, &fan_stop_family})
+                seen.push_back(family->read(rig.card.gpu));
+        });
+        CHECK_EQ(error, "accepted");
+        return seen;
+    };
+    const Json current = read_all();
+    const fake::OlderDriver older(rig.transport);
+    CHECK_EQ(read_all().dump(), current.dump());
 }

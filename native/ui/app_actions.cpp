@@ -49,12 +49,16 @@ void cancel_pending_app_actions(AppActionsState& state) {
 bool app_target_matches(const AppTarget& t,const SessionSnapshot& s) {
     return t.generation==s.generation && t.slot==s.selected_slot && t.uuid==s.data.identity.uuid;
 }
-std::optional<AppTarget> restart_device_target(const SessionSnapshot& s,std::string& why,bool administrator){
+std::string restart_blocker(const SessionSnapshot& s,bool administrator){
     const auto& id=s.data.identity;
-    if(s.opening||s.busy)why="Wait for the current hardware operation to finish.";
-    else if(s.selected_slot.empty()||(id.slot[0]&&s.selected_slot!=id.slot)||id.pairing_error[0])why="A verified selected PCI slot is required.";
-    else if(!administrator&&!id.admin)why="Run Druta as administrator to restart the selected GPU.";
-    else{why.clear();return app_target(s);}return {};
+    if(s.selected_slot.empty()||(id.slot[0]&&s.selected_slot!=id.slot)||id.pairing_error[0])return "A verified selected PCI slot is required.";
+    if(!administrator&&!id.admin)return "Run Druta as administrator to restart the selected GPU.";
+    return {};
+}
+std::optional<AppTarget> restart_device_target(const SessionSnapshot& s,std::string& why,bool administrator){
+    why=s.opening||s.busy?"Wait for the current hardware operation to finish.":restart_blocker(s,administrator);
+    if(!why.empty())return {};
+    return app_target(s);
 }
 std::optional<AppTarget> second_window_target(const SessionSnapshot& s,std::string& why) {
     const auto& id=s.data.identity;

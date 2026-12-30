@@ -3,6 +3,7 @@
 // Manual, explicit live qualification. No command is issued on startup.
 #include "backend.h"
 #include "timing_model.h"
+#include "timing_profile.h"
 #include <windows.h>
 #include <iomanip>
 #include <iostream>
@@ -44,7 +45,7 @@ void display(const LiveData& d) {
     std::cout << "i2c available=" << d.i2c.available << " gate=" << d.i2c.gate << " verified=" << d.i2c.verified << " clock_owned=" << d.i2c.clock_owned << " message=" << d.i2c.message << '\n';
     for (size_t i = 0; i < d.i2c.candidates.size(); ++i) { const auto& c = d.i2c.candidates[i]; std::cout << "candidate=" << i << " port=" << static_cast<unsigned>(c.route.port) << " addr7=" << static_cast<unsigned>(c.route.addr7) << " controller_vout_mv=" << c.controller_vout_mv << " " << c.description << '\n'; }
     number("i2c_nominal_request_mv", d.i2c.status.requested_mv); number("i2c_controller_vout_mv", d.i2c.status.controller_vout_mv); std::cout << '\n';
-    if (d.timings) { std::cout << "timings=" << d.timings->message << " snapshot=" << d.timings->snapshot.message << '\n'; for (const auto& f : d.timings->snapshot.fields) std::cout << "timing field=" << f.name << " reg=" << f.reg << " max=" << f.maximum << '\n'; if (d.timings->preview) { const auto& p = *d.timings->preview; std::cout << "preview ok=" << p.ok << " field=" << p.field << " prior=" << p.prior << " target=" << p.value << " message=" << p.message << '\n'; } }
+    if (d.timings) { std::cout << "timings=" << d.timings->message << " snapshot=" << d.timings->snapshot.message << '\n'; for (const auto& f : d.timings->snapshot.fields) std::cout << "timing field=" << f.name << " value=" << timing_value(d.timings->snapshot, f.name).value_or(0) << " reg=" << f.reg << " max=" << f.maximum << '\n'; }
     std::cout << "undo_available=" << d.undo_available << " " << d.undo_label << '\n';
     std::cout << "max_it available=" << d.max_it_available << " fan_percent=" << d.max_it.fan_percent << " board_mw=" << d.max_it.board_mw
               << " board_note=" << d.max_it.board_note << " reason=" << d.max_it.reason << '\n';
@@ -63,7 +64,7 @@ bool control(const std::string& name, ControlId& id) {
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2) { std::cerr << "usage: actions_live_check SLOT\n"; return 2; }
     auto backend = druta::ui::create_core_backend(); std::string why; if (!backend || !backend->open(narrow(argv[1]), why)) { std::cerr << "open failed: " << why << '\n'; return 1; }
-    std::cout << "Manual actions: read, power W, apply CONTROL VALUE, stock CONTROL, policy ID VALUE, lock MIN_MHZ MAX_MHZ, unlock, xoc 0|1, rails 0|1, max CAP FLOOR, reset, undo, hold INDEX [0|1], release, maintain, helper ABS_PATH, timings-read, preview FIELD VALUE, timings-undo, scan, select INDEX, i2c-read, i2c-verify, i2c-release, quit\n";
+    std::cout << "Manual actions: read, power W, apply CONTROL VALUE, stock CONTROL, policy ID VALUE, lock MIN_MHZ MAX_MHZ, unlock, xoc 0|1, rails 0|1, max CAP FLOOR, reset, undo, hold INDEX [0|1], release, maintain, timing-driver [ABS_PATH], timings-read, timing FIELD VALUE, timings-undo, scan, select INDEX, i2c-read, i2c-verify, i2c-release, quit\n";
     std::string line;
     for (;;) {
         std::cout << "> " << std::flush; const bool eof = !std::getline(std::cin, line);
@@ -86,9 +87,9 @@ int wmain(int argc, wchar_t** argv) {
             else if (op == "reset") cmd.operation = Command::Operation::reset_controls;
             else if (op == "undo") cmd.operation = Command::Operation::undo;
             else if (op == "release") cmd.operation = Command::Operation::release_hold;
-            else if (op == "helper") { std::string path; std::getline(in >> std::ws, path); cmd.timing_helper_path = widen(path); valid = absolute(cmd.timing_helper_path); cmd.operation = Command::Operation::timings_select_helper; }
+            else if (op == "timing-driver") { std::string path; std::getline(in >> std::ws, path); cmd.timing_driver_path = widen(path); valid = path.empty() || absolute(cmd.timing_driver_path); cmd.operation = Command::Operation::timings_start_driver; }
             else if (op == "timings-read") cmd.operation = Command::Operation::timings_read;
-            else if (op == "preview") { cmd.operation = Command::Operation::timings_preview; valid = !!(in >> cmd.timing_field >> cmd.timing_value); }
+            else if (op == "timing") { auto fields = std::make_shared<TimingEditorRequest>(); TimingRequest r; valid = !!(in >> r.field >> r.value); fields->fields.push_back(r); cmd.timing_editor = fields; cmd.operation = Command::Operation::timings_apply; }
             else if (op == "timings-undo") cmd.operation = Command::Operation::timings_undo;
             else if (op == "scan") cmd.operation = Command::Operation::i2c_scan;
             else if (op == "select") { size_t i = 0; auto d = backend->read(false); valid = !!(in >> i) && i < d.i2c.candidates.size(); if (valid) cmd.i2c_route = d.i2c.candidates[i].route; cmd.operation = Command::Operation::i2c_select; }

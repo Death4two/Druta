@@ -28,6 +28,43 @@ void receipt_tests(){for(bool alternate:{false,true}){WeightFake fake(alternate)
  receipt_reject([&]{decode_weight_receipt("{\"id\":1,\"id\":2}");},"Duplicate JSON keys rejected");receipt_reject([&]{decode_weight_receipt(std::string(25,'[')+"0"+std::string(25,']'));},"Deep JSON rejected before schema processing");receipt_reject([&]{decode_weight_receipt(std::string(power_weight_receipt_max_bytes+1,' '));},"Oversize receipt refused independently of profile limits");fake.current.adapter.uuid[0]=0;receipt_reject([&]{make_weight_receipt(fake.current,{{0,1.5,4096}});},"Durable receipt requires UUID");
 }
 
+// A crash with an override active: the card starts with its original image while the saved change is still active.
+void ended_clock_receipt_tests() {
+ WeightFake fake;
+ auto& c=fake.current;
+ c.adapter.nvapi_devid=c.adapter.nvml_devid=c.target.device_id=c.identity.device_id=0x1bbc;
+ c.target.architecture=c.identity.architecture=4;
+ c.windows->instance_id="PCI\\VEN_10DE&DEV_1BBC&SUBSYS_12345678\\ENDED";
+ c.image=test::pascal_clock_fixture();
+ c.registry=PowerWeightRegistrySnapshot{{L"EnableGpuFirmware",4,{0x11,0,0,0}}};
+ auto r=make_pascal_clock_receipt(c,{{PascalClockDomain::xbar,-1,95,120}});
+ const auto derived=derive_weight_receipt(r);
+ Temp dir;
+ create_weight_receipt(dir.path,r);
+ receipt_check(!close_ended_clock_receipt(r,c,dir.path),"A reviewed change that has not started is not closed");
+ r.phase="active";r.refresh_requested=true;
+ for(const auto& row:derived.after)if(row.name!=c.registry->front().name)r.issued_names.push_back(row.name);
+ save_weight_receipt(dir.path,r);
+ const auto open=[&]{return discover_weight_receipt(dir.path,r.identity.slot,r.uuid).has_value();};
+ auto edited=c;edited.image=derived.clock_plan.image;
+ receipt_check(!close_ended_clock_receipt(r,edited,dir.path)&&open(),"A running change stays open");
+ auto staged=c;staged.registry=derived.after;
+ receipt_check(!close_ended_clock_receipt(r,staged,dir.path)&&open(),"Records that the next driver start would load keep it open");
+ auto unread=c;unread.registry.reset();unread.registry_availability=VoltagePolicyAvailability::transient;
+ receipt_check(!close_ended_clock_receipt(r,unread,dir.path)&&open(),"An unread registry keeps it open");
+ auto other=c;other.windows->driver_key+="1";
+ receipt_check(!close_ended_clock_receipt(r,other,dir.path)&&open(),"Another driver key keeps it open");
+ with_clock_operation_lock(dir.path,r.id,[&]{
+  receipt_reject([&]{close_ended_clock_receipt(r,c,dir.path);},"A change that a helper works on is not closed");
+ });
+ auto uncertain=r;uncertain.uncertain=true;uncertain.message="Restart did not finish";
+ save_weight_receipt(dir.path,uncertain);
+ receipt_check(!close_ended_clock_receipt(r,c,dir.path)&&open(),"A journal that changed since it was read is not closed");
+ const auto closed=close_ended_clock_receipt(uncertain,c,dir.path);
+ receipt_check(closed&&!open()&&closed->phase=="removed"&&!closed->uncertain&&
+               closed->message.find("Last result: Restart did not finish")!=std::string::npos&&
+               read_weight_receipt(dir.path,r.id).phase=="removed","The original image without records closes it and keeps its history");
+}
 void clock_revision_receipt_tests() {
  WeightFake fake;
  auto& c=fake.current;
@@ -399,4 +436,4 @@ void moved_slot_tests() {
                 "A power maximum follows the card");
  }
 }
-int main(){moved_slot_tests();registry_override_tests();original_range_receipt_tests();receipt_tests();clock_revision_receipt_tests();maxwell_power_receipt_tests();std::printf("Power weight receipt: %u checks\n",receipt_checks);return 0;}
+int main(){moved_slot_tests();registry_override_tests();original_range_receipt_tests();receipt_tests();ended_clock_receipt_tests();clock_revision_receipt_tests();maxwell_power_receipt_tests();std::printf("Power weight receipt: %u checks\n",receipt_checks);return 0;}

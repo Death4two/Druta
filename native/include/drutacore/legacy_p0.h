@@ -71,6 +71,13 @@ DC_API dc_status DC_CALL dc_legacy_p0_release(dc_gpu* gpu, dc_outcome* out);
  * status and releases when it is 1. */
 DC_API dc_status DC_CALL dc_legacy_p0_request(dc_gpu* gpu, int32_t* acquired, dc_outcome* out);
 
+/* Adaptive clocking, Pascal and older: *out 1 on, 0 off. DC_E_UNAVAILABLE when the driver does not offer it,
+ * DC_E_FAILED when it could not be read now. */
+DC_API dc_status DC_CALL dc_adaptive_clocking_get(dc_gpu* gpu, int32_t* out);
+/* on 1 or 0, confirmed by a read; a failure puts the earlier setting back. It outlives the handle;
+ * dc_gpu_reset_all restores what this handle changed. */
+DC_API dc_status DC_CALL dc_adaptive_clocking_set(dc_gpu* gpu, int32_t on, dc_outcome* out);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1222,6 +1222,7 @@ DC_API dc_status DC_CALL dc_gpu_refresh_capabilities(dc_gpu* handle, dc_clkdom_e
     druta::LockGuard guard(handle->gpu.lock());
     std::optional<druta::backend::CapabilityError> before = handle->clkdom.refresh_capabilities();
     if (handle->clocks_) handle->clocks_->reset_clock_grid();
+    if (handle->statics) handle->statics->fill(handle->telemetry.read_static());
     handle->cp.refresh_live();  // _live_power_controller / _last / _error / _error_kind = None (nvbackend 3692)
     handle->rails.refresh();  // _refresh_volt_rail_capabilities: the four rail read caches (nvbackend 3696)
     if (previous) put_clkdom_error(before, previous);

@@ -10,6 +10,7 @@
 #include "imgui_internal.h"
 #include "implot.h"
 #include "implot_internal.h"
+#include <vector>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -416,11 +417,11 @@ void draft_resync() {
     for(const auto presentation:{Presentation::classic,Presentation::focused}) {
         auto s=snapshot(); auto v=view(s); v.presentation=presentation; frame(v);
         auto& core=v.drafts[static_cast<size_t>(ControlId::core)];
-        const auto type=[&]{ core.value=55; core.dirty=true; v.advanced_view.drafts[77]={5,true,true,false,{}}; frame(v); check(core.dirty,"a typed value stays"); };
+        const auto type=[&]{ core.value=55; core.dirty=true; v.advanced_view.drafts[77]={5,true,true,false,{}}; v.i2c_field_drafts={{"memory",{50,true,true,false,{}}}}; frame(v); check(core.dirty,"a typed value stays"); };
         const auto done=[&](Command::Operation operation){ ++s->completed_actions; s->last_action_operation=operation; s->last_action_ok=true; frame(v); };
         for(const auto operation:{Command::Operation::reset_controls,Command::Operation::undo,Command::Operation::load_profile}) {
             type(); done(operation);
-            check(!core.dirty && core.value==10 && !v.advanced_view.drafts[77].dirty,"the rows follow the card after the action");
+            check(!core.dirty && core.value==10 && !v.advanced_view.drafts[77].dirty && !v.i2c_field_drafts[0].second.dirty,"the rows follow the card after the action");
         }
         type(); done(Command::Operation::apply); check(core.dirty && core.value==55,"another action leaves a typed value alone");
         // A core offset between two clock bins runs as the bin below it, and the row says so.
@@ -433,6 +434,10 @@ void draft_resync() {
         const auto key=1000+static_cast<uint64_t>(AdvancedKind::driver_voltage)*100; auto& mv=v.advanced_view.drafts[key];
         mv={31.76,true,true,false,"v"}; done(Command::Operation::apply); check(!mv.dirty,"an applied voltage offset shows the step the driver stored");
         mv={50,true,true,false,"v"}; done(Command::Operation::apply); check(mv.dirty && mv.value==50,"a voltage typed since then stays");
+        mv.dirty=false;
+        auto bios=std::make_shared<PascalClockTable>(); bios->ok=true; bios->regulator_top=1212500; s->data.pascal_clocks=bios;
+        check(v.presentation!=Presentation::classic || has(frame(v),"1212.50"),"Rails says how far the driver can raise the core voltage");
+        s->data.pascal_clocks.reset(); check(!has(frame(v),"1212.50"),"and says nothing without the BIOS table");
         s->data.advanced_controls.pop_back();
         core.value=60; core.dirty=true; frame(v); done(Command::Operation::apply); check(core.dirty && core.value==60,"a value typed since then stays");
         s->last_action_requested.reset(); s->last_action_readback.reset(); s->data.controls[static_cast<size_t>(ControlId::core)].current=10; core.dirty=false; frame(v);
@@ -457,40 +462,31 @@ void timing_log_contract() {
         if(auto* body=child_with("/workspace_")) ImGui::SetScrollY(body,body->ScrollMax.y);
         frame(v); return frame(v);
     };
-    // The launch-time helper discovery, then the startup read.
-    result(1,"Timing helper selected; Read fields captures this adapter",Command::Operation::timings_select_helper,true,true);
-    result(2,"Selected-card raw timing registers captured",Command::Operation::timings_read,true);
+    // Reads run by themselves: only a failed one is logged.
+    result(1,"Timings read",Command::Operation::timings_read,true);
     auto text=control_end();
-    check(has(text,"[ok] curve read: peak 2100 MHz") && !has(text,"raw timing registers captured") && !has(text,"Timing helper selected"),
-        "a discovered helper and a successful timing read are not logged in Classic; the curve read stays the newest line");
+    check(has(text,"[ok] curve read: peak 2100 MHz") && !has(text,"Timings read"),"a successful timing read is not logged in Classic");
     v.page=Page::advanced; text=frame(v);
-    check(has(text,"[ok] curve read: peak 2100 MHz") && !has(text,"raw timing registers captured"),
-        "Advanced's status line skips the successful timing read too");
-    result(3,"Selected-card raw timing registers captured",Command::Operation::timings_capture_p0,true);
-    result(4,"P0 workload did not start (fixture)",Command::Operation::timings_capture_p0,false);
-    text=frame(v);
-    check(has(text,"[!!] timings capture failed: P0 workload did not start (fixture)") && !has(text,"raw timing registers captured"),
-        "a failed capture reads 1.9.1's 'timings capture failed' line on the status line");
+    check(has(text,"[ok] curve read: peak 2100 MHz") && !has(text,"Timings read"),"Advanced's status line skips the successful timing read too");
+    result(2,"The card is busy",Command::Operation::timings_read,false); text=frame(v);
+    check(has(text,"[!!] timings read failed: The card is busy"),"a failed timing read reaches the status line");
     v.page=Page::daily; text=control_end();
-    check(has(text,"[!!] timings capture failed: P0 workload did not start (fixture)") && !has(text,"raw timing registers captured"),
-        "the Classic log box has the failure and no successful capture");
-    // A helper the user located is logged, as 1.9.1's Locate nvtune is. The
-    // mark travels with the entry: several results finishing between two
-    // frames keep their own (a minimized window draws no frame).
-    s->log.push_back({5,"Selected-card raw timing registers captured",true,Command::Operation::timings_read,true});
-    s->log.push_back({6,"Timing helper selected; Read fields captures this adapter",true,Command::Operation::timings_select_helper,true});
-    result(7,"Timing helper selected; Read fields captures this adapter",Command::Operation::timings_select_helper,true);
-    v.page=Page::advanced; text=frame(v);
-    check(has(text,"[ok] Timing helper selected; Read fields captures this adapter"),"a located helper's selection is logged");
-    // A later result takes the status lines, so only the log box holds the selections.
-    v.page=Page::daily; result(8,"Fixture later result",Command::Operation::apply,true); text=control_end();
-    size_t selections=0; for(size_t at=0;(at=text.find("Timing helper selected",at))!=std::string::npos;++at) ++selections;
-    check(selections==1 && !has(text,"raw timing registers captured"),
-        "only the located selection is logged; the automatic one and a capture that finished with it are not");
+    check(has(text,"[!!] timings read failed: The card is busy"),"the Classic log box has the failure");
+    result(3,"Timings applied and read back",Command::Operation::timings_apply,true); text=control_end();
+    check(has(text,"[ok] Timings applied and read back"),"an applied change is logged");
     v.page=Page::daily;
     v.presentation=Presentation::focused; text=frame(v);
-    check(has(text,"Selected-card raw timing registers captured") && has(text,"P0 workload did not start (fixture)")
-        && !has(text,"timings capture failed"),"Focused keeps its own timing log lines");
+    check(has(text,"Timings read") && has(text,"The card is busy") && !has(text,"timings read failed"),"Focused keeps its own timing log lines");
+    // A hold that came back on its own does not cover what failed before it, but everything else does.
+    const auto hold=Command::Operation::hold_max_point, limit=Command::Operation::apply;
+    result(4,"Limit refused",limit,false); result(5,"Not held",hold,false,true); result(6,"Highest point held",hold,true,true);
+    check(headline(s->log).id==4,"the failure stays the headline");
+    v.presentation=Presentation::classic; v.page=Page::advanced; text=frame(v);
+    check(has(text,"[!!] Limit refused") && !has(text,"Highest point held"),"Classic's status line keeps the failure too");
+    result(7,"Highest point held",hold,true); check(headline(s->log).id==7,"a hold that the user asked for is shown");
+    result(8,"Limit set",limit,true); result(9,"Highest point held",hold,true,true); check(headline(s->log).id==9,"a hold after a success is shown");
+    result(10,"Limit refused",limit,false); result(11,"Not held",hold,false,true); check(headline(s->log).id==11,"a hold that did not come back is shown");
+    result(12,"Not steady",hold,false); result(13,"Clock kept steady",hold,true,true); check(headline(s->log).id==13,"a repeat that worked covers its own first try");
     check(v.commands.empty(),"log filtering writes nothing");
 }
 // 1.9.1 set_stale / log_once("read"): a failed telemetry read fills the
@@ -534,7 +530,7 @@ void gate_row_contract() {
     auto text=frame(v);
     check(!has(text,"(risk ") && !has(text,"GREEN / 0 pts") && !has(text,"LOCKED") && has(text,"(?)"),
         "score zero shows no risk text; the row ends in the (?) tab help");
-    check(has(text,"Timings  (needs nvtune)"),"the Timings tab carries 1.9.1's label");
+    check(has(text,"Timings") && !has(text,"needs nvtune"),"the Timings tab needs no nvtune");
     // 1.9.1 banner text: the band's sentence, then each live feature's, heaviest
     // first. Native yellow and amber are one software envelope off (1.9.1 AMBER).
     const char* amber="A software envelope has been removed. Requests still go through the driver, so the GPU's own reliability ceiling is still underneath you.";
@@ -562,7 +558,14 @@ void gate_row_contract() {
     text=frame(v);
     check(has(text,"Max it  (fan + power + volts + curve)") && !has(text,"Lock P0 and max fan") && !has(text,"Release P0"),
         "an adapter without legacy P0 keeps Max it");
-    auto& clock=s->data.frequency; clock.legacy_known=clock.legacy_available=true;
+    auto& clock=s->data.frequency; auto* gate=ImGui::FindWindowByName("Druta workspace");
+    clock.adaptive_known=clock.adaptive_available=clock.adaptive_on=true; v.commands.clear(); text=frame(v);
+    check(has(text,"Max it  (fan + power + volts + curve)") && has(text,"Adaptive clocking: on"),"a GTX 10 has the adaptive clocking button beside Max it");
+    activate(v,gate,"Disable adaptive clocking");
+    check(v.commands.size()==1 && v.commands[0].operation==Command::Operation::frequency_adaptive_clocking && !v.commands[0].enabled,
+        "and it asks for off without a P0 lock");
+    v.commands.clear(); clock.adaptive_known=clock.adaptive_available=clock.adaptive_on=false;
+    clock.legacy_known=clock.legacy_available=true;
     text=frame(v);
     check(has(text,"Lock P0 and max fan") && has(text,"Release P0") && !has(text,"Max it  (fan"),
         "an adapter reporting legacy P0 gets Lock P0 and max fan and Release P0 in Max it's place");
@@ -570,6 +573,11 @@ void gate_row_contract() {
     activate(v,root,"Lock P0 and max fan");
     check(v.commands.size()==1 && v.commands[0].operation==Command::Operation::frequency_legacy_p0_max_fan,
         "Lock P0 and max fan queues the existing legacy P0 + fan command");
+    v.commands.clear(); check(!has(text,"adaptive clocking"),"no adaptive clocking button where the driver does not offer it");
+    clock.adaptive_known=clock.adaptive_available=clock.adaptive_on=true; text=frame(v);
+    check(has(text,"Adaptive clocking: on"),"the state is shown beside the P0 lock"); activate(v,root,"Disable adaptive clocking");
+    check(v.commands.size()==1 && v.commands[0].operation==Command::Operation::frequency_adaptive_clocking && !v.commands[0].enabled,
+        "Disable adaptive clocking queues one request for off");
     v.commands.clear(); activate(v,root,"Release P0");
     check(v.commands.empty(),"Release P0 is inert while this session holds no P0 request");
     clock.ownership.mode=FrequencyLockMode::nvml; activate(v,root,"Release P0");
@@ -603,27 +611,28 @@ void power_extension_contract(Presentation skin) {
     frame(v); frame(v);
     const auto plain_track=colour_count(track), plain_input=colour_count(input);
     s->data.original_board_power_range=OriginalBoardPowerRange{100000,290000}; frame(v);
-    check(colour_count(track)==plain_track+4 && colour_count(input)==plain_input,"upper extension tints one track rectangle; stock endpoint keeps normal text");
-    ImVec2 hover{-100,-100};
-    for(auto* window:ImGui::GetCurrentContext()->Windows)
-        if(window->Active) for(const auto& vertex:window->DrawList->VtxBuffer)
-            if(vertex.col==track) {hover={vertex.pos.x+2,vertex.pos.y+2};break;}
-    ImGui::GetIO().AddMousePosEvent(hover.x,hover.y); frame(v); frame(v);
-    const auto tooltip_visible=[] {
+    check(colour_count(track)==plain_track && colour_count(input)==plain_input,"an extended range colours neither the slider nor a request inside the original one");
+    // The mouse over each slider's grab in turn, until the one of the board power answers.
+    const auto hovered=[&](const char* tooltip) {
+        const ImU32 grab=skin==Presentation::classic ? IM_COL32(29,151,236,103) : ImGui::GetColorU32(ImGuiCol_SliderGrab);
+        std::vector<ImVec2> places;
         for(auto* window:ImGui::GetCurrentContext()->Windows)
-            if(window->Active && (window->Flags & ImGuiWindowFlags_Tooltip)) return true;
+            if(window->Active) for(const auto& vertex:window->DrawList->VtxBuffer) if(vertex.col==grab) places.push_back(vertex.pos);
+        for(const auto& place:places) {
+            ImGui::GetIO().AddMousePosEvent(place.x+1,place.y+1); frame(v);
+            if(has(frame(v),tooltip)) return true;
+        }
         return false;
     };
-    check(tooltip_visible(),"hovering the original range opens the board-power tooltip");
-    s->data.original_board_power_range.reset(); frame(v);
-    check(tooltip_visible(),"hovering an unavailable range still explains the missing tint");
+    check(hovered("Original BIOS range: 100..290 W."),"hovering the slider tells the original range");
+    s->data.original_board_power_range.reset();
+    check(hovered("Original BIOS power range unavailable."),"hovering says when the original range is unknown");
     ImGui::GetIO().AddMousePosEvent(-100,-100);
     s->data.original_board_power_range=OriginalBoardPowerRange{125000,290000}; frame(v);
-    check(colour_count(track)==plain_track+8,"independent lower and upper track extensions are tinted");
     v.drafts[index].dirty=true; v.drafts[index].value=291; frame(v);
     const auto outside_text=colour_count(input);
     s->data.original_board_power_range.reset(); frame(v);
-    check(outside_text>colour_count(input) && colour_count(track)==plain_track,"unknown baseline suppresses the outside request and track colours");
+    check(outside_text>colour_count(input),"a request outside the original range is amber; an unknown range has no colour");
     v.drafts[index].dirty=false;
     s->data.original_board_power_range=OriginalBoardPowerRange{125000,300000};
     control.current=300.000; frame(v);

@@ -764,6 +764,54 @@ TEST(rails_a_floor_that_did_not_settle_is_not_sent_again) {
     }
 }
 
+// The first write is stored by then, so the message must not deny it.
+TEST(rails_a_floor_stored_but_not_settled_is_reported_as_written) {
+    const auto lose_control = [](Bench& b) {
+        b.before_read = [&b](bool control) { return control && b.sets().size() == 1 ? -1 : 0; };
+    };
+    for (const int boost_read : {0, 1, 2}) {  // the check's own read, then the one before the second write
+        LegacyPascal bench;
+        dc_gpu* gpu = bench.open();
+        limits(gpu);
+        if (boost_read) bench.after_set = [&] { bench.boost_fails_at = bench.boost_reads + boost_read; };
+        else lose_control(bench);
+        const Result set = set_limits(gpu, 0, {{Field::vmin, 850.0}});
+        CHECK(!set.ok && bench.sets().size() == 1);
+        CHECK_EQ(set.message, std::string(boost_read == 0 ? "write issued but the rail read-back is incomplete"
+                                          : boost_read == 1 ? "rail write changed the voltage boost setting"
+                                              : "the request was stored, but could not be sent again to settle the minimum voltage"));
+    }
+    {   // the driver refuses the second write
+        LegacyPascal bench;
+        dc_gpu* gpu = bench.open();
+        limits(gpu);
+        bench.after_set = [&] { if (bench.sets().size() == 1) bench.set_rm = 0x57; };
+        const Result set = set_limits(gpu, 0, {{Field::vmin, 850.0}});
+        CHECK(!set.ok);
+        CHECK_EQ(set.message, std::string("the request was stored, but could not be sent again to settle the minimum voltage "
+                                          "(NV_STATUS 0x57)"));
+    }
+    {   // the second write runs, but its packet is not recognized
+        LegacyPascal bench;
+        dc_gpu* gpu = bench.open();
+        limits(gpu);
+        bench.after_set = [&] { bench.emit = Bench::Emit::unrelated; bench.card.nvapi.erase(id::VoltRailsCtlSet); };
+        const Result set = set_limits(gpu, 0, {{Field::vmin, 850.0}});
+        CHECK(!set.ok && bench.sets().size() == 1);
+        CHECK(set.message.rfind("the request was stored, but could not be sent again to settle the minimum voltage", 0) == 0);
+        CHECK(set.message.find("othing was written") == std::string::npos);
+    }
+    LegacyPascal bench;
+    dc_gpu* gpu = bench.open();
+    limits(gpu);
+    REQUIRE(set_limits(gpu, 0, {{Field::vmin, 850.0}}).ok);
+    const std::size_t before = bench.sets().size();
+    bench.before_read = [&](bool control) { return control && bench.sets().size() == before + 1 ? -1 : 0; };
+    const Result back = reset(gpu, 0);
+    CHECK(!back.ok && bench.sets().size() == before + 1);
+    CHECK_EQ(back.message, std::string("write issued but the rail read-back is incomplete"));
+}
+
 TEST(rails_verification_names_the_first_disagreement) {
     LegacyPascal bench({-12500, 6250, 18750, 225000});
     dc_gpu* gpu = bench.open();

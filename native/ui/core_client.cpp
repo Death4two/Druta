@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "core_client.h"
 #include "pascal_clock_table.h"
+#include "power_weight_host.h"
 #include "fan_profile.h"
 #include "icx_preset.h"
 #include "profile_io.h"
@@ -10,11 +11,13 @@
 #include "curve_profile.h"
 #include "scoped_profile.h"
 #include "profile_catalog.h"
+#include "bios_clock_profile.h"
 #include "expert_request.h"
 #include "expert_plan.h"
 #include "controller_profile_order.h"
 #include "python_scoped_profile.h"
 #include "python_full_profile.h"
+#include "python_i2c_profile.h"
 #include "policy_annotation_profile.h"
 #include "clock_monitor_service.h"
 #include "clock_effect_verify.h"
@@ -22,8 +25,6 @@
 #include "model_input_inventory.h"
 #include "timing_model.h"
 #include "timing_profile.h"
-#include "timing_capture.h"
-#include "timing_cuda_process.h"
 #include <thread>
 #include <algorithm>
 #include <cmath>
@@ -104,7 +105,7 @@ class Client final : public IBackend {
     }
     struct HistoryGroup {std::string action;std::function<ProfileJson()> capture;bool required=true,attempted=false;};
     std::shared_ptr<HistoryGroup> history_group_;
-    unsigned history_depth_=0;bool history_suppressed_=false,history_attempted_=false,history_timing_pinned_=false;Command::Operation history_operation_=Command::Operation::apply;std::string history_warning_,history_backup_notice_,timing_backup_token_,timing_backup_path_;std::shared_ptr<const PolicyAnnotations> history_annotations_;
+    unsigned history_depth_=0;bool history_suppressed_=false,history_attempted_=false;Command::Operation history_operation_=Command::Operation::apply;std::string history_warning_,history_backup_notice_,timing_backup_path_;std::shared_ptr<const PolicyAnnotations> history_annotations_;
     struct HistoryScope {
         Client& client;std::shared_ptr<HistoryGroup> previous;
         HistoryScope(Client& c,std::string action,std::function<ProfileJson()> capture,bool required):client(c),previous(c.history_group_){if(!previous)c.history_group_=std::make_shared<HistoryGroup>(HistoryGroup{std::move(action),std::move(capture),required,false});}
@@ -121,19 +122,18 @@ class Client final : public IBackend {
         catch(const NoEarlierRequest& e){history_warning_=std::string("No disk Undo snapshot: ")+e.what();}
         catch(const std::exception& e){if(required)throw HistoryFailure(std::string("Could not save disk Undo; nothing written: ")+e.what());history_warning_=std::string("Could not save complete disk Undo; write continuing unprotected: ")+e.what();}
     }
-    struct TimingHistoryScope {Client& client;bool prior;explicit TimingHistoryScope(Client& c):client(c),prior(c.history_timing_pinned_){c.history_timing_pinned_=true;}~TimingHistoryScope(){client.history_timing_pinned_=prior;}};
-    void ensure_timing_backup(bool pinned){
-        if(history_suppressed_||!api_.history)return;
+    // The timings before this session's first write, saved to disk once.
+    void ensure_timing_backup(){
+        if(history_suppressed_||!api_.history||!timing_backup_path_.empty())return;
+        if(!opened_.uuid[0]){history_warning_="This card reports no UUID, so its timings were not saved to disk before the write";return;}
         try{
-            if(!timings_||!timing_transport_)throw std::runtime_error("Timing helper unavailable");
-            if(!pinned){std::string why;if(!timing_transport_->pin(why))throw std::runtime_error(why);struct Unpin{TimingTransport& transport;~Unpin(){transport.unpin();}}unpin{*timing_transport_};ensure_timing_backup(true);return;}
-            const auto token=timing_transport_->token();if(!timing_backup_token_.empty()&&timing_backup_token_==token)return;
-            if(!api_.history->backup)throw std::runtime_error("Required captured timing backup storage unavailable");
-            const auto current=pinned?timings_->capture_pinned():timings_->capture();if(!current.ok)throw std::runtime_error(current.message);
-            const auto id=history_identity();const auto document=capture_timing_editor_profile(id,current,{});const auto path=api_.history->backup(document);
-            if(path.empty()||path.size()>32768||path.find('\0')!=std::string::npos)throw std::runtime_error("Captured timing backup returned no usable path");
-            timing_backup_token_=current.helper_token;timing_backup_path_=path;history_backup_notice_="Captured timing backup: "+path;
-        }catch(const std::exception& e){throw HistoryFailure(std::string("Required captured timing backup failed; no timing write issued: ")+e.what());}
+            if(!timings_)throw std::runtime_error("the timings are unavailable");
+            if(!api_.history->backup)throw std::runtime_error("no storage for the backup");
+            const auto current=timings_->capture();if(!current.ok)throw std::runtime_error(current.message);
+            const auto path=api_.history->backup(capture_timing_editor_profile(history_identity(),current,{}));
+            if(path.empty()||path.size()>32768||path.find('\0')!=std::string::npos)throw std::runtime_error("the backup returned no usable path");
+            timing_backup_path_=path;history_backup_notice_="The timings before this change were saved to "+path;
+        }catch(const std::exception& e){throw HistoryFailure(std::string("The current timings could not be saved first: ")+e.what());}
     }
     void before_full_history(const std::string& action){before_history(action,[this]{Command request;request.annotation_snapshot=history_annotations_;return capture_full_document(request);},false);}
     std::unique_ptr<PerfViewService> perf_;
@@ -348,7 +348,7 @@ class Client final : public IBackend {
     };
     std::map<uint32_t, OffsetCheck> offset_checks_;
     ClockEffectPending clock_test_pending_;
-    struct ClockTestHold { uint32_t domain; bool legacy; };
+    struct ClockTestHold { uint32_t domain; bool legacy; TuningState before{}; };
     std::optional<ClockTestHold> clock_test_hold_;
     std::optional<uint32_t> clock_test_recovery_domain() const {
         if (clock_test_pending_.active) return clock_test_pending_.domain;
@@ -425,12 +425,13 @@ class Client final : public IBackend {
         clear_tuning_inspection();
         verified_xoc_request_mw_.reset();
         offset_checks_.clear();
-        fixed_clocks_ = 0; fixed_clock_reads_ = 0;
+        fixed_clocks_ = named_clocks_ = 0; fixed_clock_reads_ = 0;
         for (auto& row : last_.advanced_controls) {
             if (row.id.kind != AdvancedKind::clock_domain || row.clock_check == ClockCheck::recovery) continue;
             row.clock_check = ClockCheck::candidate;
             row.observed_clocks.clear();
             row.known_clocks.clear();
+            row.driver_named = false;
             row.observed_private_domain.reset();
             row.can_verify = row.state.writable = row.state.stock_writable = false;
             row.state.detail = "Clock capabilities changed. Refresh and verify this offset at P0.";
@@ -446,7 +447,18 @@ class Client final : public IBackend {
     bool clock_architecture_attempted_ = false, clock_step_measured_ = false, hold_architecture_attempted_ = false;
     uint32_t clock_step_khz_ = 0;
     uint32_t fixed_clocks_ = 0;       // bit i: this card's driver allows control i an offset of 0 to 0 MHz
+    uint32_t named_clocks_ = 0;       // bit i: this card's driver names control i as driver_clock(i) and gives it a real range
     unsigned fixed_clock_reads_ = 0;  // attempts so far; the table does not change while the driver runs
+    // The Blackwell controls with a counted clock: its name, and its bit in the driver's table. These bits are
+    // NVIDIA's CTRL_CLK_DOMAIN values (video is NVDCLK, 20), not the domain numbers of the private clock list.
+    static std::pair<const char*, uint32_t> driver_clock(uint32_t control) {
+        switch (control) {
+        case 1: return {"XBAR", 1u << 1};
+        case 3: return {"SYS", 1u << 2};
+        case 4: return {"VIDEO", 1u << 20};
+        default: return {nullptr, 0};
+        }
+    }
     void read_fixed_clocks() {
         constexpr unsigned attempts = 3;
         if (fixed_clock_reads_ >= attempts || !api_.clock_info || !api_.clkdom_blackwell || !api_.clkdom_blackwell(gpu_)) return;
@@ -457,16 +469,17 @@ class Client final : public IBackend {
         dc_clock_bios_rows table{}; table.size = sizeof(table);
         if (api_.clock_info(gpu_, &target, info.data(), DC_CLOCK_BIOS_INFO_SIZE, &error) != DC_OK ||
             dc_clock_bios_decode(info.data(), DC_CLOCK_BIOS_INFO_SIZE, &table, &error) != DC_OK) return;
-        uint32_t fixed = 0;
+        uint32_t fixed = 0, named = 0;
         bool ranges = false;
         for (uint32_t i = 0; i < DC_CLOCK_BIOS_INFO_CAPACITY; ++i) {
             const auto& row = table.rows[i];
             if (!(table.present & (1u << i)) || !row.typed) continue;
-            if (!row.minimum_mhz && !row.maximum_mhz) fixed |= 1u << i;
-            else ranges = true;
+            if (!row.minimum_mhz && !row.maximum_mhz) { fixed |= 1u << i; continue; }
+            ranges = true;
+            if (const auto clock = driver_clock(i).second; clock && row.api_domain_mask == clock) named |= 1u << i;
         }
         // Zeros mean something only in a table that also carries real ranges.
-        if (ranges) { fixed_clocks_ = fixed; fixed_clock_reads_ = attempts; }
+        if (ranges) { fixed_clocks_ = fixed; named_clocks_ = named; fixed_clock_reads_ = attempts; }
     }
     uint64_t clock_sample_ = 0;
     void clock_tick(const dc_telemetry* telemetry) {
@@ -491,7 +504,8 @@ class Client final : public IBackend {
         if (api_.clkdom_pairing(gpu_, 1, live.data(), live.size(), pairs, static_cast<size_t>(DC_CLKDOM_SLOTS), &count) == DC_OK && count <= DC_CLKDOM_SLOTS)
             last_.clock_domain_pairs.assign(pairs, pairs + count);
     }
-    struct PowerSnapshot { uint32_t board = 0; std::vector<dc_policy_row> rows; std::vector<uint32_t> pin_ids; std::vector<int64_t> pin_values; std::optional<uint32_t> selected_policy; std::vector<uint32_t> selected_policies; bool guard_unselected_pins = false; std::optional<BoardPowerBounds> nominal_only; };
+    struct PowerSnapshot { uint32_t board = 0; std::vector<dc_policy_row> rows; std::vector<uint32_t> pin_ids; std::vector<int64_t> pin_values; std::optional<uint32_t> selected_policy; std::vector<uint32_t> selected_policies; bool guard_unselected_pins = false; std::optional<BoardPowerBounds> nominal_only;
+        std::vector<uint32_t> removed_pins; }; // pins an unfinished Undo of this snapshot took away itself
     // Integral receipts include the full adapter identity. Keep them immutable
     // on the heap so unrelated, recursively grouped Undo paths do not pay that
     // stack cost for every local record.
@@ -500,17 +514,32 @@ class Client final : public IBackend {
         bool manual_hold=false, takes_hold=false;
         int32_t clock_mode = 0;
         int32_t ratio_initial = 0;
+        int voltage_direction = 0; // of the change: +1 raised a voltage, -1 lowered one
     };
+    // The direction that every part of a saved change shares, or 0.
+    static int voltage_change(const Undo& u) {
+        if (u.group.empty() && u.completed.empty()) return u.voltage_direction;
+        int shared = 0;
+        for (const auto* parts : {&u.group, &u.completed}) for (const auto& part : *parts) {
+            const int direction = voltage_change(part);
+            if (!direction || (shared && direction != shared)) return 0;
+            shared = direction;
+        }
+        return shared;
+    }
     std::vector<Undo> undo_;
     uint64_t hold_request_serial_ = 0;
     bool suppress_undo_ = false;
     bool catalog_grouping_ = false;
     bool catalog_memory_guard_ = false;
     std::optional<I2cProfilePlan> catalog_i2c_plan_;
+    std::vector<std::string> catalog_failed_targets_; // of the part whose check is running
     bool rail_mode_ = false;
     std::unique_ptr<RailControls> rail_service_;
     bool live_readouts_ = false; // Session::set_live_readouts: the Classic presentation is shown
-    // Session::set_policy_readouts: Classic's Power policies section is open. The
+    bool rail_readouts_ = false; // Session::set_rail_readouts: Focused shows its rail panel
+    int rail_limits_due_ = 0; // reads left that take the rail limits with them, because the last ones did not have them
+    // Session::set_policy_readouts: Classic shows Power policies or the core current limit. The
     // table is then re-read on an ordinary poll at most once a second (Python
     // POLICY_REFRESH_S); the last capture's time throttles it.
     bool policy_readouts_ = false;
@@ -520,181 +549,15 @@ class Client final : public IBackend {
     std::function<void(const I2cDiscoveryProgress&)> discovery_progress_;
     std::wstring route_cache_path_;
     std::unique_ptr<TuningActions> tuning_;
-    std::unique_ptr<TimingTransport> timing_transport_;
-    std::unique_ptr<TimingCudaProcess> timing_cuda_;
-    std::function<bool()> timing_capture_cancelled_;
+    std::unique_ptr<TimingDevice> timing_device_;
     std::unique_ptr<TimingsService> timings_;
     TimingViewData timing_data_;
     std::optional<TimingBatchPlan> timing_undo_; // every timing edit since the last Undo, earliest originals
-    enum class TimingOwner { none, vf, legacy };
-    TimingOwner timing_owner_=TimingOwner::none;
-    ActionResult release_timing_capture_resources() {
-        if(timing_cuda_ && timing_cuda_->pending()) {
-            const auto stopped=timing_cuda_->stop_capture();
-            timing_data_.capture_workload_pending=timing_cuda_->pending();
-            if(timing_data_.capture_workload_pending){ActionResult out;out.message=stopped.message+"; CUDA worker exit remains unconfirmed";return out;}
-        }
-        timing_data_.capture_workload_pending=false;
-        if(timings_ && timings_->pending()){ActionResult out;out.message="Timing helper exit remains unconfirmed";return out;}
-        return release_timing_hold();
-    }
-    TimingCaptureAction timing_workload(const TimingCaptureTarget& target,
-        const std::shared_ptr<const TimingCaptureControl>& control,
-        const std::function<std::optional<TimingBandObservation>()>& observe,
-        const std::function<TimingCaptureAction()>& capture) {
-        TimingCaptureAction result;
-        if(control->stopped()) {result.message="Timing workload cancelled or deadline expired";return result;}
-        if(!timing_cuda_) {
-            wchar_t filename[32768]{};const auto count=GetModuleFileNameW(nullptr,filename,32768);
-            if(!count||count>=32768){result.message="Could not locate the timing CUDA worker";return result;}
-            timing_cuda_=make_timing_cuda_process(filename);
-        }
-        if(!timing_cuda_||timing_cuda_->pending()){result.message="Previous CUDA worker exit is unconfirmed";return result;}
-        auto finish=[&]{
-            const auto ended=timing_cuda_->stop_capture();
-            timing_data_.capture_workload_pending=timing_cuda_->pending();
-            if(!ended.ok||timing_data_.capture_workload_pending){result.ok=false;result.message+="; "+ended.message;}
-            if(result.ok)try{
-                (void)observe(); // Cleanup may outlive the last captured identity/helper bracket.
-                if(control->stopped())throw std::runtime_error("Capture cancelled or deadline expired during CUDA cleanup");
-            }catch(const std::exception& error){result.ok=false;result.message+="; "+std::string(error.what());}
-            return result;
-        };
-        try {
-            // Target/helper identity is checked before launch and every sample.
-            (void)observe();
-            if(control->stopped()){result.message="Timing workload cancelled before launch";return result;}
-            if(!timing_cuda_->start(target.slot,control->remaining_ms(60000),result.message))return finish();
-            using Clock=TimingCaptureControl::Clock;
-            const auto startup=std::min(control->deadline,Clock::now()+std::chrono::seconds(15));
-            auto running=[&]{const auto state=timing_cuda_->poll();
-                if(state.finished||!timing_cuda_->pending())throw std::runtime_error(state.message.empty()?"CUDA workload ended early":state.message);
-                return state.copying;};
-            auto pause=[&](unsigned ms){const auto end=std::min(control->deadline,Clock::now()+std::chrono::milliseconds(ms));
-                while(Clock::now()<end&&!control->stopped()){if(!running())throw std::runtime_error("CUDA workload stopped copying");std::this_thread::sleep_for(std::chrono::milliseconds(10));}};
-            bool copying=false;
-            while(!control->stopped()&&Clock::now()<startup){if(running()){copying=true;break;}std::this_thread::sleep_for(std::chrono::milliseconds(10));}
-            if(!copying)throw std::runtime_error(control->stopped()?"CUDA startup cancelled or timed out":"CUDA workload did not start within fifteen seconds");
-            const auto settle=std::min(control->deadline,Clock::now()+std::chrono::seconds(15));
-            std::optional<uint32_t> previous;unsigned stable=0;
-            while(!control->stopped()&&Clock::now()<settle){
-                if(!running())throw std::runtime_error("CUDA workload stopped before timing capture");
-                const auto sample=observe();const auto memory=sample?sample->memory_mhz:std::optional<uint32_t>{};
-                if(memory&&*memory>0&&previous&&*memory==*previous)++stable;else stable=0;
-                previous=memory;if(stable>=2)break;pause(400);
-            }
-            if(control->stopped())throw std::runtime_error("CUDA timing capture cancelled or deadline expired");
-            if(stable<2)throw std::runtime_error("Memory clock did not settle during CUDA workload");
-            if(!running())throw std::runtime_error("CUDA workload ended before timing capture");
-            result=capture();
-            if(control->stopped()||!running()){result.ok=false;result.message+="; CUDA workload ended, was cancelled or expired during capture";}
-            return finish();
-        }catch(const std::exception& e){result.ok=false;result.message=e.what();return finish();}
-    }
-    ActionResult release_timing_hold() {
-        ActionResult out; out.ok=true;
-        if(timing_owner_==TimingOwner::vf) out=release_hold();
-        if(timing_owner_==TimingOwner::legacy) out=release_frequency();
-        if(out.ok) timing_owner_=TimingOwner::none;
-        timing_data_.capture_hold_pending=timing_owner_!=TimingOwner::none;
-        return out;
-    }
-    ActionResult capture_p0(const Command& cmd) {
-        ActionResult out;
-        if(!timings_ || !timing_transport_){out.message="Choose the timing helper first";return out;}
-        if(timing_owner_!=TimingOwner::none){out.message="Release the previous temporary timing hold first";return out;}
-        if(timing_cuda_&&timing_cuda_->pending()){out.message="Confirm the previous CUDA worker exit first";return out;}
-        auto control=std::make_shared<TimingCaptureControl>();
-        control->deadline=TimingCaptureControl::Clock::now()+std::chrono::seconds(60);control->cancelled=timing_capture_cancelled_;
-        if(control->stopped()){out.message="Timing capture cancelled before starting";return out;}
-        timing_transport_->set_capture_control(control);
-        struct ClearControl {TimingTransport& transport;~ClearControl(){transport.set_capture_control({});}} clear{*timing_transport_};
-        timing_data_.capture_diagnostic.reset();timing_data_.capture_method=TimingCaptureMethod::none;
-        timing_data_.snapshot.ok=false;timing_data_.snapshot.message="Fresh timing capture pending";
-        timing_data_.preview.reset();timing_data_.batch_preview.reset();++timing_data_.capture_revision;
-        std::string helper_error;
-        if(!timing_transport_->pin(helper_error)){out.message=helper_error;return out;}
-        struct Unpin {TimingTransport& transport;~Unpin(){transport.unpin();}} pin{*timing_transport_};
-        // Establish helper/target/layout readiness before requesting any hold.
-        auto initial=timings_->capture_pinned();
-        if(!initial.ok){out.message=initial.message;return out;}
-        timing_data_.capture_diagnostic=initial;
-        const TimingCaptureTarget target{cmd.timing_generation,opened_.uuid,opened_.slot,timing_transport_->token()};
-        bool hold_attempted=false;
-        TimingCaptureCallbacks callbacks;
-        callbacks.observe=[&]() -> std::optional<TimingBandObservation> {
-            dc_gpu_identity id{};std::string why;
-            if(!identity(id) || !timing_transport_->unchanged(why)) throw std::runtime_error("GPU identity or timing helper changed");
-            dc_telemetry t{};t.size=sizeof(t);dc_capabilities caps{};caps.size=sizeof(caps);
-            if(retry(api_.telemetry,gpu_,&t)!=DC_OK || retry(api_.capabilities,gpu_,&caps)!=DC_OK) return {};
-            TimingBandObservation observation;observation.target=target;
-            if(t.present&DC_T_PSTATE)observation.pstate=t.pstate;
-            if(t.present&DC_T_MEM)observation.memory_mhz=t.mem;
-            if(t.present&DC_T_MEM_OFF)observation.memory_offset_raw=t.mem_off;
-            if(caps.mem_clock_count && caps.mem_clock_count<=512) observation.top_memory_mhz=*std::max_element(caps.mem_clocks,caps.mem_clocks+caps.mem_clock_count);
-            return observation;
-        };
-        callbacks.hold_state=[&] {
-            if(i2c_session_&&i2c_session_->holds_clock())return TimingHoldState::foreign;
-            const auto t=tuning_?tuning_->state():TuningState{};
-            if(t.recovery || t.headroom || (t.owned&&!t.confirmed))return TimingHoldState::uncertain;
-            if(t.owned)return TimingHoldState::owned;
-            const auto f=frequency_?frequency_->read():FrequencyLockData{};
-            if(f.ownership.recovery || (f.ownership.needs_cleanup()&&!f.ownership.confirmed))return TimingHoldState::uncertain;
-            if(f.ownership.confirmed)return TimingHoldState::owned;
-            if(f.current)return TimingHoldState::foreign;
-            if(!opened_.nvapi_ok)return TimingHoldState::none;
-            dc_vf_lock_status vf{};dc_clk_lock_status clock{};
-            const auto vs=api_.tuning.vf_status?retry(api_.tuning.vf_status,gpu_,0,0u,&vf):DC_E_UNAVAILABLE;
-            const auto cs=api_.tuning.clock_status?retry(api_.tuning.clock_status,gpu_,&clock):DC_E_UNAVAILABLE;
-            if((vs!=DC_OK&&vs!=DC_E_UNAVAILABLE)||(cs!=DC_OK&&cs!=DC_E_UNAVAILABLE)||vf.error[0]||clock.error[0])return TimingHoldState::uncertain;
-            return vf.locked||clock.locked ? TimingHoldState::foreign : TimingHoldState::none;
-        };
-        callbacks.acquire=[&] {
-            TimingHoldAcquire result;
-            if(frequency_&&frequency_->data().legacy_known&&frequency_->data().legacy_available){
-                hold_attempted=true;
-                timing_owner_=TimingOwner::legacy;
-                const auto held=frequency_->hold_legacy_p0();
-                result.confirmed=held.ok;result.cleanup_required=frequency_->needs_cleanup();result.message=held.message;
-                if(!result.cleanup_required)timing_owner_=TimingOwner::none;
-                return result;
-            }
-            dc_vf_delta_snapshot snapshot{};std::vector<dc_vf_point> points;std::string why;
-            if(!tuning_ || !std::isfinite(cmd.curve_cap_mv) || cmd.curve_cap_mv<=0 || !curve_table(snapshot,points,why)) {result.message="Current V/F curve unavailable: "+why;return result;}
-            const dc_vf_point* selected=nullptr;
-            for(const auto& point:points)if(std::isfinite(point.volt_mv)&&point.volt_mv>0&&point.volt_mv<=cmd.curve_cap_mv&&(!selected||point.volt_mv>selected->volt_mv))selected=&point;
-            bool xoc=false;
-            if(!selected||selected->volt_mv*1000>UINT32_MAX||!effective_xoc(xoc)){result.message="No qualified V/F point at or below the selected cap";return result;}
-            timing_owner_=TimingOwner::vf;
-            hold_attempted=true;
-            const auto held=tuning_->hold(6,static_cast<uint32_t>(std::llround(selected->volt_mv*1000)),false,0,xoc);
-            result.confirmed=held.ok;result.cleanup_required=tuning_->state().maintenance_needed();result.message=held.message;
-            if(!result.cleanup_required)timing_owner_=TimingOwner::none;
-            return result;
-        };
-        callbacks.release=[&]{if(timings_->pending())return TimingCaptureAction{false,"Timing helper exit is unconfirmed; temporary hold retained"};const auto released=release_timing_hold();return TimingCaptureAction{released.ok,released.message};};
-        std::optional<TimingSnapshot> candidate;
-        const auto capture=[&](bool loaded){auto fresh=timings_->capture_pinned();
-            const bool state=fresh.pstate_before&&fresh.pstate_after&&fresh.pstate_before==fresh.pstate_after&&
-                (*fresh.pstate_before==0||(loaded&&*fresh.pstate_before==2));
-            const bool qualified=fresh.ok&&fresh.top_band&&state;
-            if(fresh.ok)timing_data_.capture_diagnostic=fresh;
-            if(qualified)candidate=fresh;
-            return TimingCaptureAction{qualified,qualified?"Timings captured in stable P"+std::to_string(*fresh.pstate_before):fresh.message+"; raw diagnostic only, current top memory band unqualified",fresh.ok};};
-        callbacks.capture=[&]{return capture(false);};
-        callbacks.capture_loaded=[&]{return capture(true);};
-        callbacks.workload=[&](const auto& action){return timing_workload(target,control,callbacks.observe,action);};
-        callbacks.sleep_ms=[](unsigned ms){std::this_thread::sleep_for(std::chrono::milliseconds(ms));};
-        const auto result=capture_qualified_timings(target,callbacks,{cmd.timing_allow_hold,control});
-        timing_data_.capture_method=result.method;
-        if(result.ok&&candidate)timing_data_.snapshot=std::move(*candidate);
-        out.ok=result.ok;out.may_have_changed=hold_attempted;out.message=result.message;
-        if(hold_attempted&&!result.cleanup_pending)out.message+="; temporary hold released";
-        timing_data_.capture_hold_pending=result.cleanup_pending;
-        if(!result.ok)timing_data_.snapshot.ok=false;
-        return out;
-    }
+    // Keep applying: what the user last applied, written again when the driver
+    // has loaded other values at P0. A few failures in a row end it.
+    bool timing_keep_=false;
+    std::vector<TimingRequest> timing_kept_;
+    unsigned timing_keep_failures_=0;
     // A hold-only entry whose hold is gone has nothing left to restore.
     static bool hold_only_entry(const Undo& u) { return u.max_hold_only && u.group.empty() && u.completed.empty() && !u.annotation; }
     bool released_hold_entry(const Undo& u) const { return hold_only_entry(u) && (u.max_hold_only!=hold_request_serial_ || !hold_owned()); }
@@ -900,7 +763,7 @@ class Client final : public IBackend {
             dc_gpu_identity id{}; if (!identity(id)) { why = "GPU identity changed or is unreadable"; return false; }
             st = power_statics();
             board = read_board_request(st);
-            if (!board) { why = "Configured board request unavailable"; return false; }
+            if (!board) { why = "Configured board request unavailable"; if (failure) *failure = PowerCaptureFailure::transient_table; return false; }
             if (api_.pins_get(gpu_, ids, values, 32, &pins) != DC_OK || pins > 32) { why = "Power policy pins unavailable"; return false; }
             return true;
         };
@@ -1095,6 +958,7 @@ class Client final : public IBackend {
     static bool same_unselected_pins(const PowerSnapshot& saved, const PowerSnapshot& current) {
         for (size_t i = 0; i < saved.pin_ids.size(); ++i) if (!selected_policy(saved, saved.pin_ids[i])) {
             const auto it = std::find(current.pin_ids.begin(), current.pin_ids.end(), saved.pin_ids[i]);
+            if (it == current.pin_ids.end() && std::find(saved.removed_pins.begin(), saved.removed_pins.end(), saved.pin_ids[i]) != saved.removed_pins.end()) continue;
             if (it == current.pin_ids.end() || current.pin_values[static_cast<size_t>(it - current.pin_ids.begin())] != saved.pin_values[i]) return false;
         }
         // A pin added since the capture is a change, unless its row was then an unpinned derived named
@@ -1228,6 +1092,8 @@ class Client final : public IBackend {
                 bounds = read_board_power_bounds(st);
                 if (!bounds || !bounds->contains(saved.board)) {
                     result.message = "Power Undo refused: saved board request is outside the current writable range or bounds are unavailable";
+                    bool xoc = false;
+                    if (bounds && current_xoc(xoc) && !xoc) result.message += "; XOC session mode widens the range";
                     return result;
                 }
             } else {
@@ -1241,6 +1107,7 @@ class Client final : public IBackend {
                 }
             }
             if (api_.pins_set(gpu_, nullptr, nullptr, 0) != DC_OK) { result.message = "Could not suppress policy pins; no power write issued"; return result; }
+            undo_.back().power.removed_pins = saved.pin_ids; // a retry must not take this for a change from outside
             bool ok = true; std::string message;
             if (current.board != saved.board) { result.may_have_changed = true; if (!set_board(saved.board, message)) ok = false; }
             for (const auto& row : saved.rows) {
@@ -1256,10 +1123,15 @@ class Client final : public IBackend {
                 if (final.board != saved.board) ok = false;
                 for (size_t i = 0; i < saved.rows.size(); ++i) { const auto& row = saved.rows[i]; const bool pinned = std::find(saved.pin_ids.begin(), saved.pin_ids.end(), row.policy) != saved.pin_ids.end(); const bool selected = (saved.selected_policy && *saved.selected_policy == row.policy) || std::find(saved.selected_policies.begin(), saved.selected_policies.end(), row.policy) != saved.selected_policies.end(); if (!row.board && (pinned || selected) && row.requested != final.rows[i].requested) ok = false; }
                 for (size_t i = 0; i < saved.pin_ids.size(); ++i) for (size_t j = 0; j < saved.rows.size(); ++j) if (saved.rows[j].policy == saved.pin_ids[i] && final.rows[j].requested == saved.rows[j].requested) { verified_ids.push_back(saved.pin_ids[i]); verified_values.push_back(saved.pin_values[i]); }
-                if (api_.pins_set(gpu_, verified_ids.data(), verified_values.data(), static_cast<uint32_t>(verified_ids.size())) != DC_OK || verified_ids.size() != saved.pin_ids.size()) ok = false;
+                if (api_.pins_set(gpu_, verified_ids.data(), verified_values.data(), static_cast<uint32_t>(verified_ids.size())) != DC_OK) ok = false;
+                else {
+                    auto& removed = undo_.back().power.removed_pins;
+                    removed.erase(std::remove_if(removed.begin(), removed.end(), [&](uint32_t id) { return std::find(verified_ids.begin(), verified_ids.end(), id) != verified_ids.end(); }), removed.end());
+                    if (!removed.empty()) ok = false;
+                }
                 if (saved.guard_unselected_pins) {
                     PowerSnapshot restored; PowerSnapshot expected_pins = saved;
-                    expected_pins.selected_policy.reset(); expected_pins.selected_policies.clear();
+                    expected_pins.selected_policy.reset(); expected_pins.selected_policies.clear(); expected_pins.removed_pins.clear();
                     if (!power_capture(restored, why) || !same_unselected_pins(expected_pins, restored)) ok = false;
                 }
             } else ok = false;
@@ -1357,20 +1229,20 @@ class Client final : public IBackend {
     static bool layout_equal(const dc_clkdom_layout& a, const dc_clkdom_layout& b) {
         return a.version == b.version && a.block_size == b.block_size && a.header == b.header && a.stride == b.stride && a.mask_dword == b.mask_dword && a.mode == b.mode && a.freq_khz == b.freq_khz && a.has_nvvdd_uv == b.has_nvvdd_uv && a.nvvdd_uv == b.nvvdd_uv && a.has_msvdd_uv == b.has_msvdd_uv && a.msvdd_uv == b.msvdd_uv;
     }
-    // The XBAR ratio's row works in percent. Two decimals tell any two typed tenths apart, and the
-    // stored 16.16 value stays exact: a request equal to the shown number means that stored value.
-    static double ratio_percent(int32_t ratio) { return std::round(ratio / 6.5536) / 100.0; }
-    static int32_t ratio_value(double percent, int32_t current) {
-        return percent == ratio_percent(current) ? current : static_cast<int32_t>(std::nearbyint(percent * 655.36));
+    // The row shows XBAR per core clock with four decimals. The stored 16.16 value stays exact: a
+    // request equal to the shown number means that stored value.
+    static double shown_ratio(int32_t ratio) { return std::round(ratio / 6.5536) / 10000.0; }
+    static int32_t ratio_value(double shown, int32_t current) {
+        return shown == shown_ratio(current) ? current : static_cast<int32_t>(std::nearbyint(shown * 65536));
     }
-    // A software editing range around the usual 90 %, not a hardware limit.
-    static constexpr double ratio_low = 80, ratio_high = 120;
-    static double advanced_value(AdvancedKind kind, int32_t raw) { return kind == AdvancedKind::xbar_ratio ? ratio_percent(raw) : raw / 1000.0; }
+    // A software editing range around the usual 0.9, not a hardware limit.
+    static constexpr double ratio_low = 0.8, ratio_high = 1.2;
+    static double advanced_value(AdvancedKind kind, int32_t raw) { return kind == AdvancedKind::xbar_ratio ? shown_ratio(raw) : raw / 1000.0; }
     bool ratio_capture(AdvancedId which, Undo& capture, std::string& why) {
         dc_xbar_ratio ratio{}; ratio.size = sizeof(ratio); dc_outcome out{};
-        if (!api_.xbar_ratio || !api_.xbar_ratio_set) { why = "XBAR ratio interface unavailable"; return false; }
-        if (retry(api_.xbar_ratio, gpu_, &ratio, &out) != DC_OK) { why = out.message[0] ? out.message : "XBAR ratio unreadable"; return false; }
-        if (ratio.relation != which.domain || ratio.ratio > INT32_MAX || ratio.initial > INT32_MAX) { why = "The XBAR ratio's clock relation changed"; return false; }
+        if (!api_.xbar_ratio || !api_.xbar_ratio_set) { why = "XBAR/SYS ratio interface unavailable"; return false; }
+        if (retry(api_.xbar_ratio, gpu_, &ratio, &out) != DC_OK) { why = out.message[0] ? out.message : "XBAR/SYS ratio unreadable"; return false; }
+        if (ratio.relation != which.domain || ratio.ratio > INT32_MAX || ratio.initial > INT32_MAX) { why = "The XBAR/SYS ratio's clock relation changed"; return false; }
         capture = {}; capture.control = ControlId::count; capture.advanced_entry = true; capture.advanced = which;
         capture.value = static_cast<int32_t>(ratio.ratio); capture.ratio_initial = static_cast<int32_t>(ratio.initial); return true;
     }
@@ -1402,14 +1274,17 @@ class Client final : public IBackend {
         if (!undoing) return;
         undo_.pop_back(); result.message += ". This Undo step was removed";
     }
-    // The two kinds that are not part of the clock control table: the request in force now.
-    static bool listed_request(AdvancedKind kind) { return kind == AdvancedKind::direct_clock || kind == AdvancedKind::driver_voltage; }
+    // The kinds that are not part of the clock control table: the request in force now.
+    static bool listed_request(AdvancedKind kind) { return kind == AdvancedKind::direct_clock || kind == AdvancedKind::driver_voltage || kind == AdvancedKind::power_target; }
     bool listed_capture(AdvancedId which, Undo& capture, std::string& why, bool* listed = nullptr) {
         capture = {}; capture.control = ControlId::count; capture.advanced_entry = true; capture.advanced = which;
         if (listed) *listed = true;
         if (which.kind == AdvancedKind::direct_clock) {
             std::vector<dc_direct_clock> clocks; if (!direct_read(clocks, why)) return false;
             for (const auto& c : clocks) if (c.slot == which.domain) { capture.value = c.requested ? static_cast<int32_t>(c.khz) : 0; return true; }
+        } else if (which.kind == AdvancedKind::power_target) {
+            dc_power_target target{}; if (!power_target_read(target, why)) return false;
+            if (target.present) { capture.value = static_cast<int32_t>(target.current); return true; }
         } else {
             std::vector<dc_driver_voltage> found; if (!voltages_read(found, why)) return false;
             for (const auto& v : found) if (v.id == which.domain) { capture.value = v.offset_uv; return true; }
@@ -1568,6 +1443,72 @@ class Client final : public IBackend {
         if (voltages_read(found, why) && (entry = find()) != found.end()) result.readback = entry->offset_uv / 1000.0;
         if (undoing && result.ok) undo_.pop_back(); return result;
     }
+    // The driver may have no board limit in watts, as it does for most cards before Pascal. Empty when it cannot be
+    // told just now: a failed read neither adds the percent row nor takes it away.
+    std::optional<bool> watt_limit_exists() {
+        bool transient = false;
+        if (read_nominal_nvml_bounds(nullptr, &transient)) return true;
+        if (transient) return {};
+        if (pre_pascal_architecture()) return false;
+        if (!api_.capabilities) return true;
+        dc_capabilities caps{}; caps.size = sizeof(caps);
+        if (retry(api_.capabilities, gpu_, &caps) != DC_OK) return {};
+        return (caps.present & DC_C_PL_MAX) != 0;
+    }
+    static std::string power_target_binding(const dc_power_target& t) {
+        return "power:" + std::to_string(t.minimum) + ':' + std::to_string(t.original) + ':' + std::to_string(t.maximum);
+    }
+    // present stays 0 where the card has no such limit or takes watts.
+    bool power_target_read(dc_power_target& target, std::string& why) {
+        target = {};
+        if (!api_.power_target || !api_.power_target_set) { why = "Percent power limit interface unavailable"; return false; }
+        const auto watts = watt_limit_exists();
+        if (!watts) { why = "The power limit could not be read"; return false; }
+        if (*watts) return true;
+        dc_outcome out{};
+        if (retry(api_.power_target, gpu_, &target, &out) != DC_OK) { why = out.message[0] ? out.message : "Power limit unreadable"; target = {}; return false; }
+        if (target.maximum > INT32_MAX) target = {};
+        return true;
+    }
+    void read_power_target() {
+        auto& rows = last_.advanced_controls;
+        const auto ours = [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::power_target; };
+        dc_power_target target{}; std::string why;
+        if (!power_target_read(target, why)) {
+            for (auto& row : rows) if (ours(row)) {
+                row.state.availability = Availability::transient; row.state.detail = why; row.state.writable = row.state.stock_writable = false;
+            }
+            return;
+        }
+        rows.erase(std::remove_if(rows.begin(), rows.end(), ours), rows.end());
+        if (!target.present) return;
+        AdvancedControl row; row.id = {AdvancedKind::power_target, 0}; row.binding = power_target_binding(target); row.label = "Power limit (%)";
+        auto& state = row.state; state.availability = Availability::available; state.unit = "%"; state.step = 1;
+        state.current = target.current / 1000.0; state.stock = target.original / 1000.0;
+        state.low = target.minimum / 1000.0; state.high = target.maximum / 1000.0;
+        state.writable = api_.lock && api_.unlock; state.stock_writable = state.writable && target.current != target.original;
+        state.detail = "This card's driver gives no limit in watts, only in percent. The range and the default come from the driver.";
+        rows.push_back(std::move(row));
+    }
+    ActionResult power_target_action(const Command& cmd, AdvancedId id, bool undoing) {
+        ActionResult result{}; dc_power_target target{}; std::string why;
+        if (!power_target_read(target, why)) { result.message = "Power limit read failed; no write issued: " + why; return result; }
+        if (!target.present) { result.message = "The driver lists no power limit in percent now; no write issued"; drop_unlisted_undo(undoing, result); return result; }
+        if (!undoing && !binding_matches(cmd, power_target_binding(target))) { result.message = "Power limit range changed; review the request before applying"; return result; }
+        const double value = undoing ? undo_.back().value / 1000.0 : cmd.operation == Command::Operation::stock ? target.original / 1000.0 : cmd.value;
+        if (!std::isfinite(value) || value * 1000 < target.minimum - 1e-6 || value * 1000 > target.maximum + 1e-6) { result.message = "The power limit is outside the driver's range; no write issued"; return result; }
+        const auto pcm = static_cast<uint32_t>(std::lround(value * 1000)); result.requested = value;
+        if (pcm == target.current) { result.ok = true; result.readback = value; result.message = "Power limit already matches"; if (undoing) undo_.pop_back(); return result; }
+        if (!undoing) {
+            before_history("power-target",[this]{return history_power_target();},cmd.operation!=Command::Operation::stock);
+            Undo before{}; before.control = ControlId::count; before.advanced_entry = true; before.advanced = id; before.value = static_cast<int32_t>(target.current); remember(before);
+        }
+        dc_outcome out{}; const auto status = api_.power_target_set(gpu_, pcm, &out);
+        result.may_have_changed = true; result.ok = status == DC_OK && out.ok;
+        result.message = out.message[0] ? out.message : result.ok ? "Power limit set" : "Power limit write failed";
+        if (power_target_read(target, why) && target.present) result.readback = target.current / 1000.0;
+        if (undoing && result.ok) undo_.pop_back(); return result;
+    }
     void read_ratio() {
         auto& rows = last_.advanced_controls;
         auto it = std::find_if(rows.begin(), rows.end(), [](const AdvancedControl& row) { return row.id.kind == AdvancedKind::xbar_ratio; });
@@ -1584,16 +1525,16 @@ class Client final : public IBackend {
             if (it == rows.end()) return;
             it->state.availability = Availability::transient; it->state.detail = why; it->state.writable = false; return;
         }
-        if (it == rows.end()) { rows.push_back({}); it = rows.end() - 1; it->id = id; it->label = "XBAR ratio (% of core)"; }
+        if (it == rows.end()) { rows.push_back({}); it = rows.end() - 1; it->id = id; it->label = "XBAR/SYS ratio"; }
         it->binding = advanced_binding(id, capture.advanced_layout, 0);
         auto& state = it->state; state = {};
-        state.availability = Availability::available; state.unit = "%"; state.step = 0.1;
-        state.current = ratio_percent(capture.value); state.stock = ratio_percent(capture.ratio_initial);
+        state.availability = Availability::available; state.step = 0.0001;
+        state.current = shown_ratio(capture.value); state.stock = shown_ratio(capture.ratio_initial);
         state.low = std::min({ratio_low, *state.current, *state.stock}); state.high = std::max({ratio_high, *state.current, *state.stock});
         state.writable = known && xoc && api_.lock && api_.unlock; state.stock_writable = api_.lock && api_.unlock;
-        state.detail = known && xoc ? "Ties XBAR to the core clock. It is not exact: voltage and other limits can hold XBAR lower. The L2 cache, SYS and VIDEO can move with it. Too high can crash the driver or blank the screen; "
+        state.detail = known && xoc ? "XBAR clock divided by the core clock: 0.9000 gives 2700 MHz at 3000 MHz core. SYS, VIDEO and the L2 cache follow XBAR. It is not exact: voltage and other limits can hold XBAR lower. Too high can crash the driver or blank the screen; "
             "restarting the PC clears it. The slider range is a software editing range, not a hardware limit. Profiles do not save it." :
-            "The XBAR ratio requires XOC session mode; Initial remains available";
+            "The XBAR/SYS ratio requires XOC session mode; Initial remains available";
     }
     bool advanced_capture(AdvancedId which, Undo& capture, std::string& why, std::string* read_only = nullptr) {
         if (which.kind == AdvancedKind::xbar_ratio) return ratio_capture(which, capture, why);
@@ -1647,7 +1588,15 @@ class Client final : public IBackend {
         if (!api_.clkdom_write_capability || !api_.lock || !api_.unlock || !api_.telemetry || !opened_.uuid[0])
             return ClockCheck::unavailable;
         if (record.verified) return ClockCheck::verified;
-        if (record.test_attempted || !api_.clkdom_known_pattern) return ClockCheck::candidate;
+        if (record.test_attempted) return ClockCheck::candidate;
+        if (capture.advanced.domain < 32 && (named_clocks_ >> capture.advanced.domain & 1)) {
+            dc_outcome writable{};
+            if (api_.clkdom_write_capability(gpu_, capture.advanced.domain, capture.clock_mode, &writable) != DC_OK || writable.ok != 1)
+                return ClockCheck::candidate;
+            if (groups) *groups = driver_clock(capture.advanced.domain).first;
+            return ClockCheck::known_pattern;
+        }
+        if (!api_.clkdom_known_pattern) return ClockCheck::candidate;
         dc_outcome pattern{};
         uint32_t mask = 0;
         if (api_.clkdom_known_pattern(gpu_, capture.advanced.domain, capture.clock_mode, &mask, &pattern) != DC_OK ||
@@ -1662,6 +1611,13 @@ class Client final : public IBackend {
         }
         return ClockCheck::known_pattern;
     }
+    // The memory offset needs no check at P0 first: the driver has to offer its setter for this record. The check
+    // stays available, and until it has run Druta does not know whether the memory clock follows.
+    bool memory_offset_ready(const Undo& capture, ClockCheck check) {
+        dc_outcome writable{};
+        return capture.advanced.domain == 2 && check == ClockCheck::candidate && api_.clkdom_write_capability &&
+            api_.clkdom_write_capability(gpu_, 2, capture.clock_mode, &writable) == DC_OK && writable.ok == 1;
+    }
     bool advanced_preflight(AdvancedId id, int32_t target, Undo& before, std::string& why, bool allow_stock_escape = false, bool restoring = false) {
         if (!advanced_capture(id, before, why)) return false;
         bool xoc = false; const bool known = current_xoc(xoc);
@@ -1669,20 +1625,21 @@ class Client final : public IBackend {
         const bool unchanged = target == before.value;
         if (id.kind == AdvancedKind::xbar_ratio) {
             if (unchanged || target == before.ratio_initial || restoring) return true;
-            if (!known || !xoc) { why = "The XBAR ratio requires XOC session mode"; return false; }
-            if (target < std::lround(ratio_low * 655.36) || target > std::lround(ratio_high * 655.36)) { why = "The XBAR ratio is outside 80 to 120 %"; return false; }
+            if (!known || !xoc) { why = "The XBAR/SYS ratio requires XOC session mode"; return false; }
+            if (target < std::lround(ratio_low * 65536) || target > std::lround(ratio_high * 65536)) { why = "The XBAR/SYS ratio is outside 0.8 to 1.2"; return false; }
             return true;
         }
         if (id.kind == AdvancedKind::clock_domain) {
             if (!unchanged && !restoring && !(allow_stock_escape && target == 0)) {
                 const auto binding = advanced_binding(id, before.advanced_layout, before.clock_mode);
                 const auto qualification = clock_qualification(before, offset_record(id.domain, binding));
-                if (qualification != ClockCheck::verified && qualification != ClockCheck::known_pattern) {
+                if (qualification != ClockCheck::verified && qualification != ClockCheck::known_pattern &&
+                    !memory_offset_ready(before, qualification)) {
                     why = "Verify this clock offset at P0 on the selected GPU first"; return false;
                 }
             }
             if (target % 1000) { why = "Clock offset must be whole MHz"; return false; }
-            if (id.domain == 2 && (!known || !xoc) && !unchanged && !(allow_stock_escape && target == 0)) { why = "Additional memory offset requires XOC session mode"; return false; }
+            if (id.domain == 2 && (!known || !xoc) && !unchanged && !restoring && !(allow_stock_escape && target == 0)) { why = "Additional memory offset requires XOC session mode"; return false; }
             return true;
         }
         if (id.kind == AdvancedKind::msvdd && allow_stock_escape && target == 0) return api_.msvdd_reset != nullptr;
@@ -1694,7 +1651,7 @@ class Client final : public IBackend {
         double ceiling_mv = (xoc || id.kind == AdvancedKind::msvdd) ? env.rail_offset_xoc_max_mv : env.rail_offset_max_mv;
         if (!std::isfinite(ceiling_mv) || ceiling_mv < 0 || ceiling_mv * 1000.0 > INT32_MAX) { why = "Rail request envelope invalid"; return false; }
         double floor_uv = floor_mv * 1000.0, ceiling_uv = ceiling_mv * 1000.0;
-        if (target < std::min(floor_uv, static_cast<double>(before.value)) || target > std::max(ceiling_uv, static_cast<double>(before.value)) || (!(allow_stock_escape && target == 0) && (before.value < std::min(floor_uv, static_cast<double>(target)) || before.value > std::max(ceiling_uv, static_cast<double>(target))))) { why = "Rail request or its Undo is outside the current envelope"; return false; }
+        if (target < std::min(floor_uv, static_cast<double>(before.value)) || target > std::max(ceiling_uv, static_cast<double>(before.value)) || (!(allow_stock_escape && target == 0) && (before.value < std::min(floor_uv, static_cast<double>(target)) || before.value > std::max(ceiling_uv, static_cast<double>(target))))) { why = "Rail request or its Undo is outside the current envelope"; if (!xoc) why += "; XOC session mode widens it"; return false; }
         return true;
     }
     void read_advanced(bool details) {
@@ -1706,7 +1663,7 @@ class Client final : public IBackend {
             Undo capture{}; std::string why, read_only;
             if (!advanced_capture(id, capture, why, &read_only)) { if (it != rows.end()) { it->state.availability = Availability::transient; it->state.detail = why;
                 if (it->clock_check == ClockCheck::known_pattern) {
-                    it->clock_check = ClockCheck::unavailable; it->known_clocks.clear();
+                    it->clock_check = ClockCheck::unavailable; it->known_clocks.clear(); it->driver_named = false;
                     it->can_verify = it->state.writable = it->state.stock_writable = false;
                 }
                 bool xoc = false; if (current_xoc(xoc) && !xoc) { if (id.kind == AdvancedKind::clock_domain && id.domain == 2) it->state.writable = false; if (id.kind == AdvancedKind::msvdd) { it->state.writable = false; it->state.stock_writable = api_.msvdd_reset && api_.lock && api_.unlock; } }
@@ -1719,7 +1676,8 @@ class Client final : public IBackend {
                 int32_t measured = 0;
                 if (retry(api_.clock_step, gpu_, &grid, &measured) == DC_OK && grid) { clock_step_khz_ = grid; clock_step_measured_ = measured != 0; }
             }
-            if (id.kind == AdvancedKind::clock_domain) state.step = clock_architecture_.value_or(10) >= 10 || !clock_step_khz_ ? 1.0 : std::max(1.0, std::round(clock_step_khz_ / 1000.0));
+            // The memory offset is not on the graphics clock's bins.
+            if (id.kind == AdvancedKind::clock_domain) state.step = id.domain == 2 || clock_architecture_.value_or(10) >= 10 || !clock_step_khz_ ? 1.0 : std::max(1.0, std::round(clock_step_khz_ / 1000.0));
             state.writable = api_.lock && api_.unlock; state.stock_writable = state.writable; state.detail = id.kind == AdvancedKind::clock_domain ? "Requested offset; physical response may differ" : "Stored request; physical voltage response is unverified";
             if (id.kind == AdvancedKind::clock_domain && id.domain == 2) { bool xoc = false; if (!current_xoc(xoc)) { state.availability = Availability::transient; state.writable = previous_writable; state.stock_writable = previous_stock; state.detail = "XOC session state unreadable"; } else if (!xoc) { state.writable = false; state.stock_writable = true; state.detail = "Additional memory offset requires XOC session mode; Stock remains available"; } }
             if (id.kind == AdvancedKind::nvvdd && (!api_.envelopes || !api_.clkdom_flags)) { state.writable = false; state.stock_writable = false; state.detail = "Rail request envelope or XOC state unavailable"; }
@@ -1763,6 +1721,7 @@ class Client final : public IBackend {
                 it->known_clocks.clear();
                 it->clock_check = pending ? ClockCheck::recovery : !read_only.empty() ? ClockCheck::unavailable :
                     clock_qualification(capture, record, &it->known_clocks);
+                it->driver_named = it->clock_check == ClockCheck::known_pattern && (named_clocks_ >> id.domain & 1);
                 const bool supported = it->clock_check != ClockCheck::unavailable && !pending;
                 if (!supported && !pending && record.verified) record = {it->binding};
                 it->tested_pattern = it->clock_check == ClockCheck::known_pattern ||
@@ -1773,18 +1732,25 @@ class Client final : public IBackend {
                 it->can_verify = supported && !recovery_domain && (id.domain != 2 ||
                     (last_.xoc_known && last_.xoc_enabled)) && state.availability == Availability::available;
                 if (it->clock_check == ClockCheck::known_pattern) {
-                    if (id.domain != 2 || state.writable)
+                    if (it->driver_named) {
+                        state.detail = "The driver of this card names this control " + it->known_clocks + ".";
+                        if (id.domain == 1) state.detail += " On an RTX 5090, 45 MHz less here left XBAR as it was and raised SYS and "
+                            "VIDEO by about 50 MHz. The XBAR/SYS ratio is the control that moves XBAR itself.";
+                    } else if (id.domain != 2 || state.writable)
                         state.detail = "Clock pattern matches " + it->known_clocks + ".";
                 }
                 else if (!record.message.empty() && (supported || pending)) state.detail = record.message;
                 else if (pending) state.detail = "Restore the clock test before continuing.";
                 else if (!supported && read_only.empty()) state.detail = "Clock verification interface unavailable";
-                else if (supported && !record.verified) state.detail = id.domain == 2 && !it->can_verify ?
-                    "Enable XOC to verify the memory offset at P0." : it->label == "PWR" || it->label == "HUB" ?
+                else if (id.domain == 2 && supported && !record.verified) {
+                    if (it->can_verify) state.detail += "; not checked yet whether the memory clock follows. Clocks > Verify all clock offsets at P0 checks it";
+                }
+                else if (supported && !record.verified) state.detail = it->label == "PWR" || it->label == "HUB" ?
                     // Stored without moving a clock on the cards tried so far; the check stays available on every card.
                     "Probably fixed by the driver: on cards tested so far the clock did not move. Verify at P0 checks this card." :
                     "Counter response has not been tested at P0.";
-                if (*it->clock_check != ClockCheck::verified && *it->clock_check != ClockCheck::known_pattern) {
+                if (*it->clock_check != ClockCheck::verified && *it->clock_check != ClockCheck::known_pattern &&
+                    !memory_offset_ready(capture, *it->clock_check)) {
                     state.writable = false;
                     state.stock_writable = read_only.empty() && api_.lock && api_.unlock &&
                         !recovery_domain && capture.value != 0;
@@ -1793,9 +1759,10 @@ class Client final : public IBackend {
             }
         };
         if (!details) return;
+        read_fixed_clocks();
         read_ratio();
-        read_direct_clocks(); read_driver_voltages();
-        { auto old = rows; for (const auto& row : old) if (row.id.kind != AdvancedKind::xbar_ratio && row.id.kind != AdvancedKind::direct_clock && row.id.kind != AdvancedKind::driver_voltage) refresh(row.id, row.label); }
+        read_direct_clocks(); read_driver_voltages(); read_power_target();
+        { auto old = rows; for (const auto& row : old) if (row.id.kind != AdvancedKind::xbar_ratio && !listed_request(row.id.kind)) refresh(row.id, row.label); }
         if (details && api_.clkdom_domains && api_.clkdom_controls && api_.clkdom_offered) {
             uint32_t controls[DC_CLKDOM_SLOTS]{}; size_t n = 0;
             if (retry(api_.clkdom_controls, gpu_, controls, static_cast<size_t>(DC_CLKDOM_SLOTS), &n) == DC_OK && n <= DC_CLKDOM_SLOTS) for (size_t i = 0; i < n; ++i) {
@@ -1805,11 +1772,16 @@ class Client final : public IBackend {
             }
         }
         // A clock the driver keeps fixed needs no row, unless a request or a test is left to undo or the check saw it move.
-        read_fixed_clocks();
         rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const AdvancedControl& row) {
             return row.id.kind == AdvancedKind::clock_domain && row.id.domain < 32 && (fixed_clocks_ >> row.id.domain & 1) &&
                 row.state.availability == Availability::available && row.state.current == 0 &&
                 row.clock_check != ClockCheck::recovery && row.clock_check != ClockCheck::verified;
+        }), rows.end());
+        // On RTX 50 the additional memory offset only adds to the normal one, so its row appears just for a request
+        // that is stored there, to take it back.
+        if (clock_architecture_ == 10u) rows.erase(std::remove_if(rows.begin(), rows.end(), [](const AdvancedControl& row) {
+            return row.id.kind == AdvancedKind::clock_domain && row.id.domain == 2 && row.state.current == 0 &&
+                row.state.availability == Availability::available && row.clock_check != ClockCheck::recovery;
         }), rows.end());
         if (details && api_.rail_cap) {
             dc_rail_offset_capability cap{}; cap.size = sizeof(cap);
@@ -1875,10 +1847,10 @@ class Client final : public IBackend {
                     for (const auto& point : points)
                         if (point.volt_mv > mv && point.volt_mv <= cap && point.freq_mhz > 0) mv = point.volt_mv;
                     if (mv == 0) { result.message = "No V/F point within the temporary P0 hold range. Bring the selected GPU to P0 and retry."; return result; }
-                    clock_test_hold_ = ClockTestHold{domain, false};
+                    clock_test_hold_ = ClockTestHold{domain, false, tuning_->state()};
                     const auto held = tuning_->hold(6, static_cast<uint32_t>(std::llround(mv * 1000)), false, 0, false);
+                    if (!tuning_->state().maintenance_needed()) { tuning_->resume_yield(clock_test_hold_->before); clock_test_hold_.reset(); }
                     last_.tuning = tuning_->state();
-                    if (!last_.tuning.maintenance_needed()) clock_test_hold_.reset();
                     result.may_have_changed = held.may_have_changed;
                     if (!held.ok) { result.message = held.message; return result; }
                 }
@@ -1901,7 +1873,10 @@ class Client final : public IBackend {
         if (!clock_test_hold_) { ActionResult result; result.ok = true; return result; }
         try {
             auto result = clock_test_hold_->legacy ? release_frequency() : release_hold();
-            if (result.ok) clock_test_hold_.reset();
+            if (result.ok) {
+                if (tuning_ && !clock_test_hold_->legacy) { tuning_->resume_yield(clock_test_hold_->before); last_.tuning = tuning_->state(); }
+                clock_test_hold_.reset();
+            }
             return result;
         } catch (const std::exception& error) {
             ActionResult result;
@@ -2067,8 +2042,9 @@ class Client final : public IBackend {
         if (!api_.lock || !api_.unlock || api_.lock(gpu_) != DC_OK) { result.message = "Could not lock GPU for offset action"; return result; }
         struct Unlock { CoreApi& api; dc_gpu* gpu; ~Unlock() { api.unlock(gpu); } } unlock{api_, gpu_};
         dc_gpu_identity identity_now{}; Undo before{}; std::string why;
-        if (id.kind == AdvancedKind::direct_clock || id.kind == AdvancedKind::driver_voltage) {
+        if (listed_request(id.kind)) {
             if (!identity(identity_now)) { result.message = "Selected GPU identity unavailable; no write issued"; return result; }
+            if (id.kind == AdvancedKind::power_target) return power_target_action(cmd, id, undoing);
             return id.kind == AdvancedKind::direct_clock ? direct_clock_action(cmd, id, undoing) : driver_voltage_action(cmd, id, undoing);
         }
         if (!identity(identity_now) || !advanced_capture(id, before, why)) { result.message = "Offset capture failed; no write issued: " + why; return result; }
@@ -2077,8 +2053,8 @@ class Client final : public IBackend {
         if(!undoing&&catalog_memory_guard_&&id.kind==AdvancedKind::clock_domain&&id.domain==2&&cmd.expected_request_raw&&before.value!=*cmd.expected_request_raw){result.message="Additional memory request changed before catalog dispatch; no write issued";return result;}
         if(undoing&&undo_.back().attempted_memory&&before.value!=undo_.back().value&&before.value!=*undo_.back().attempted_memory){result.message="Selected additional memory request changed outside the catalog attempt; Undo retained";return result;}
         const bool ratio = id.kind == AdvancedKind::xbar_ratio;
-        double value = undoing ? advanced_value(id.kind, undo_.back().value) : cmd.operation == Command::Operation::stock ? (ratio ? ratio_percent(before.ratio_initial) : 0.0) : cmd.value;
-        if (ratio && (!std::isfinite(value) || value < 0 || value > 400)) { result.message = "The XBAR ratio request is not valid; no write issued"; return result; }
+        double value = undoing ? advanced_value(id.kind, undo_.back().value) : cmd.operation == Command::Operation::stock ? (ratio ? shown_ratio(before.ratio_initial) : 0.0) : cmd.value;
+        if (ratio && (!std::isfinite(value) || value < 0 || value > 4)) { result.message = "The XBAR/SYS ratio request is not valid; no write issued"; return result; }
         const double raw = !ratio ? value * 1000.0 : undoing ? undo_.back().value : cmd.operation == Command::Operation::stock ? before.ratio_initial : ratio_value(value, before.value);
         if (!std::isfinite(raw) || raw < INT32_MIN || raw > INT32_MAX || std::abs(raw - std::nearbyint(raw)) > 0.000001 || (id.kind == AdvancedKind::clock_domain && std::trunc(value) != value)) { result.message = "Offset is not exactly representable; no write issued"; return result; }
         Undo preflight{}; const bool stock = !undoing && cmd.operation == Command::Operation::stock;
@@ -2088,7 +2064,8 @@ class Client final : public IBackend {
         result.requested = value;
         if (before.value == std::nearbyint(raw)) { result.ok = true; result.readback = value; result.message = "Offset already matches"; if (undoing) undo_.pop_back(); return result; }
         if(!undoing&&!ratio)before_history("advanced-offset",[this,id]{return history_advanced(id);},!stock);
-        const bool undo_allowed = !stock || strict;
+        // Undo of a clock offset needs neither XOC nor a verified clock (advanced_preflight, restoring).
+        const bool undo_allowed = !stock || strict || id.kind == AdvancedKind::clock_domain;
         if(!undoing&&catalog_memory_guard_&&id.kind==AdvancedKind::clock_domain&&id.domain==2)before.attempted_memory=static_cast<int32_t>(std::nearbyint(raw));
         if (!undoing && undo_allowed) remember(before);
         dc_outcome out{}; dc_status status;
@@ -2117,6 +2094,8 @@ class Client final : public IBackend {
         if (!rail_service_) return;
         refresh_rail_writer_evidence();
         auto rows = rail_service_->read(nvvdd_effective_mv); dc_rails_hold_record hold{}; hold.size = sizeof(hold);
+        // The floor of a steady clock makes way for a change of this request, as the hold does.
+        if (auto& vmin = rows[0].fields[3].requested_uv; tuning_ && vmin) vmin = tuning_->without_steady(0, 3, *vmin);
         bool hold_known = false;
         if (api_.rails.hold) for (int i = 0; i < 2 && !hold_known; ++i) hold_known = api_.rails.hold(gpu_, &hold) == DC_OK && (!hold.present || (hold.rail >= 0 && hold.rail < static_cast<int>(DC_RAILS_COUNT)));
         const bool writer_available = api_.rails.set_raw && api_.rails.lock && api_.rails.unlock && api_.rails.identity && api_.rails.limits && api_.rails.fields && api_.rails.hold;
@@ -2353,6 +2332,14 @@ class Client final : public IBackend {
         return static_cast<int64_t>(std::ceil(bins * grid_khz / 1000.0));
     }
     struct ProfileItem { Command command; Undo undo; ProfileJson data; bool changed = false; };
+    // Offsets that the running profile load lowers to the card's present limit.
+    std::map<ControlId, std::string> lowered_offsets_;
+    bool lower_offsets_ = false; // not for an expert profile, which is made for other cards and is reviewed as it is
+    std::string lowered_offsets_note() const {
+        std::string out;
+        for (const auto& [control, text] : lowered_offsets_) out += "; " + text;
+        return out.empty() ? out : out + ". For the full value raise that maximum in the BIOS limits first, then load the profile again";
+    }
     static bool keys_are(const ProfileJson& object, std::initializer_list<const char*> keys) {
         if (!object.is_object() || object.size() != keys.size()) return false;
         for (auto key : keys) if (!object.contains(key)) return false;
@@ -2382,6 +2369,14 @@ class Client final : public IBackend {
             }
             if (requested && desired != r.current)
                 desired = memory ? desired / static_cast<int64_t>(step) * static_cast<int64_t>(step) : core_bin(static_cast<double>(desired), grid, r.low);
+            // The limit can have been raised in the BIOS when the profile was saved, and not now. The BIOS holds
+            // it in signed 16-bit MHz, so no saved offset is above that.
+            if (lower_offsets_ && requested && desired != r.current && desired > r.high && r.high >= r.current && desired / static_cast<int64_t>(scale.scale) <= INT16_MAX) {
+                const int64_t highest = memory ? r.high / static_cast<int32_t>(step) * static_cast<int32_t>(step) : core_bin(r.high, grid, r.low);
+                const auto text = [&](int64_t raw) { std::ostringstream out; out << static_cast<double>(raw) / scale.scale << ' ' << unit; return out.str(); };
+                lowered_offsets_[control] = std::string(memory ? "memory" : "core") + " offset " + text(desired) + " is above this card's present limit, so the profile gives " + text(highest);
+                desired = highest;
+            }
             if (requested && desired != r.current && (desired < r.low || desired > r.high)) { why = "saved offset is outside the current range"; return false; }
             item.command.value = static_cast<double>(desired) / scale.scale; item.changed = desired != r.current;
             if(memory&&catalog_memory_guard_){item.undo.attempted_memory=static_cast<int32_t>(desired);item.command.expected_request_raw=r.current;}
@@ -2426,6 +2421,29 @@ class Client final : public IBackend {
         }
         why = "unknown control"; return false;
     }
+    // The driver also keeps this limit in milliwatts; the write accepts the same rounding (power_target.cpp).
+    static bool same_power_target(int64_t a, int64_t b) { return std::llabs(a - b) <= 500; }
+    // The power limit of a card without one in watts, in thousandths of a percent.
+    bool power_target_item(const ProfileJson* requested, ProfileItem& item, std::string& why) {
+        dc_power_target target{}; if (!power_target_read(target, why)) return false;
+        if (!target.present) { why = "this card takes no power limit in percent"; return false; }
+        int64_t desired = target.current;
+        if (requested) {
+            if (!keys_are(*requested, {"value", "unit"}) || (*requested)["unit"] != "m%" || !(*requested)["value"].is_number_integer()) throw std::runtime_error("invalid percent power unit or fields");
+            desired = (*requested)["value"].get<int64_t>();
+        }
+        if (desired != target.current && (desired < target.minimum || desired > target.maximum)) { why = "saved power limit is outside the current range"; return false; }
+        const AdvancedId id{AdvancedKind::power_target, 0};
+        item = {}; item.command.operation = Command::Operation::apply; item.command.advanced = id; item.command.value = desired / 1000.0;
+        item.command.expected_binding = power_target_binding(target);
+        item.undo.control = ControlId::count; item.undo.advanced_entry = true; item.undo.advanced = id; item.undo.value = static_cast<int32_t>(target.current);
+        item.changed = desired != target.current; item.data = {{"value", desired}, {"unit", "m%"}}; return true;
+    }
+    ProfileJson history_power_target() {
+        const auto id = history_identity(); ProfileItem item; std::string why;
+        if (!power_target_item(nullptr, item, why)) throw std::runtime_error(why);
+        return {{"format", "druta-native-daily"}, {"version", 1}, {"target", {{"uuid", id.uuid}, {"slot", id.slot}}}, {"controls", {{"power_target", item.data}}}};
+    }
     ProfileJson import_python_tuning(const ProfileJson& doc, const dc_gpu_identity& id) {
         if (!doc.is_object() || !doc.contains("scope") || !doc["scope"].is_string()) throw std::runtime_error("unsupported Python profile scope");
         if (doc["scope"] != "tuning_action") throw std::runtime_error("unsupported Python profile scope");
@@ -2469,12 +2487,12 @@ class Client final : public IBackend {
     }
     dc_gpu_identity history_identity(){dc_gpu_identity id{};if(!identity(id)||!id.uuid[0])throw std::runtime_error("Fresh paired UUID required for disk Undo");return id;}
     ProfileJson history_daily(const std::vector<ControlId>& controls){const auto id=history_identity();ProfileJson doc={{"format","druta-native-daily"},{"version",1},{"target",{{"uuid",id.uuid},{"slot",id.slot}}},{"controls",ProfileJson::object()}};for(auto control:controls){ProfileItem item;std::string why;if(!profile_item(control,nullptr,item,why))throw std::runtime_error(why);const char* key=control==ControlId::memory?"memory":control==ControlId::boost?"boost":control==ControlId::fan?"fan":control==ControlId::power?"power":"core";doc["controls"][key]=item.data;}return doc;}
-    ProfileJson history_advanced(AdvancedId which){if(which.kind==AdvancedKind::xbar_ratio)throw std::runtime_error("The XBAR ratio is not stored in profiles");const auto id=history_identity();Undo captured;std::string why;if(!advanced_capture(which,captured,why))throw std::runtime_error(why);const char* kind=which.kind==AdvancedKind::clock_domain?"clock_domain":which.kind==AdvancedKind::nvvdd?"nvvdd":"msvdd";return {{"format","druta-native-daily"},{"version",2},{"target",{{"uuid",id.uuid},{"slot",id.slot}}},{"controls",ProfileJson::object()},{"advanced",ProfileJson::array({{{"kind",kind},{"domain",which.domain},{"value",captured.value},{"unit",which.kind==AdvancedKind::clock_domain?"kHz":"uV"}}})}};}
+    ProfileJson history_advanced(AdvancedId which){if(which.kind==AdvancedKind::xbar_ratio)throw std::runtime_error("The XBAR/SYS ratio is not stored in profiles");const auto id=history_identity();Undo captured;std::string why;if(!advanced_capture(which,captured,why))throw std::runtime_error(why);const char* kind=which.kind==AdvancedKind::clock_domain?"clock_domain":which.kind==AdvancedKind::nvvdd?"nvvdd":"msvdd";return {{"format","druta-native-daily"},{"version",2},{"target",{{"uuid",id.uuid},{"slot",id.slot}}},{"controls",ProfileJson::object()},{"advanced",ProfileJson::array({{{"kind",kind},{"domain",which.domain},{"value",captured.value},{"unit",which.kind==AdvancedKind::clock_domain?"kHz":"uV"}}})}};}
     ProfileJson history_fan(){const auto id=history_identity();dc_fan_state current{};current.size=sizeof(current);if(retry(api_.fan_state,gpu_,&current)!=DC_OK)throw std::runtime_error("Requested fan policies unavailable for disk Undo");return capture_fan_profile(id,current);}
     ProfileJson history_curve(){const auto id=history_identity();auto data=std::make_unique<LiveData>();data->identity=id;data->connected=true;dc_vf_delta_snapshot snapshot{};std::string why;if(!curve_table(snapshot,data->curve,why,&data->curve_layout))throw std::runtime_error(why);dc_request_envelopes bounds{};bounds.size=sizeof(bounds);if(retry(api_.envelopes,&bounds)!=DC_OK||bounds.max_abs_delta_khz<=0)throw std::runtime_error("Curve envelope unavailable for disk Undo");data->curve_freq_div=snapshot.freq_div;data->curve_max_abs_delta_khz=bounds.max_abs_delta_khz;return capture_curve_profile(*data);}
     // Where NVML's nominal board limit is the only power control, that limit is the whole request.
     ProfileJson history_power(){const auto id=history_identity();auto snapshot=std::make_unique<PowerSnapshot>();std::string why;if(!power_capture(*snapshot,why,true))throw std::runtime_error(why);if(snapshot->nominal_only)return history_daily({ControlId::power});ProfileJson rows=ProfileJson::array(),pins=ProfileJson::object();for(const auto& row:python_power_rows(*snapshot)){ProfileJson unit=row.unit?ProfileJson(*row.unit):ProfileJson();rows.push_back({{"policy",row.policy},{"type",row.type},{"channel",row.channel},{"unit",unit},{"minimum",row.minimum},{"maximum",row.maximum},{"requested",row.requested},{"board",row.board},{"named_current",row.named_current},{"writable",row.writable},{"consistent",row.consistent}});}for(size_t i=0;i<snapshot->pin_ids.size();++i)pins[std::to_string(snapshot->pin_ids[i])]=snapshot->pin_values[i];ProfileJson doc={{"schema",2},{"scope","power_action"},{"saved_at","prewrite"},{"saved_ts",std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count()},{"device",{{"name",id.name},{"vbios",id.vbios},{"driver",id.driver},{"uuid",id.uuid},{"slot",id.slot}}},{"incomplete",ProfileJson::array()},{"power_action",{{"board_mw",snapshot->board},{"rows",rows},{"pins",pins}}}};(void)parse_python_power_profile(doc);return doc;}
-    ProfileJson history_timing(const ProfileJson& document){if(!timings_)throw std::runtime_error("Timing service unavailable");const auto id=history_identity();const auto current=history_timing_pinned_?timings_->capture_pinned():timings_->capture();const auto normalized=normalize_timing_profile(document,id,current);auto fields=validate_timing_profile(normalized,id,current);for(auto& request:fields){const auto field=std::find_if(current.fields.begin(),current.fields.end(),[&](const auto& f){return f.name==request.field;});if(field==current.fields.end())throw std::runtime_error("Selected timing field unavailable");const auto word=std::find_if(current.broadcast.begin(),current.broadcast.end(),[&](const auto& w){return w.name==field->reg;});if(word==current.broadcast.end())throw std::runtime_error("Selected timing word unavailable");request.value=(word->value>>field->lo)&field->maximum;}return capture_timing_profile(id,current,fields);}
+    ProfileJson history_timing(const ProfileJson& document){if(!timings_)throw std::runtime_error("Timing service unavailable");const auto id=history_identity();const auto current=timings_->capture();const auto normalized=normalize_timing_profile(document,id,current);auto fields=validate_timing_profile(normalized,id,current);for(auto& request:fields){const auto value=timing_value(current,request.field);if(!value)throw std::runtime_error("Selected timing field unavailable");request.value=*value;}return capture_timing_profile(id,current,fields);}
     ProfileJson history_components(const std::vector<ProfileComponent>& components){
         std::vector<ProfileComponent> saved;bool power=false;
         const auto add_power=[&]{if(!power){saved.push_back({"Coupled power before write",history_power()});power=true;}};
@@ -2484,6 +2502,7 @@ class Client final : public IBackend {
             if(scope==ProfileScope::daily||scope==ProfileScope::python_tuning){const auto id=history_identity();const auto document=scope==ProfileScope::python_tuning?import_python_tuning(component.document,id):component.document;std::vector<ControlId> selected;for(const auto& pair:{std::pair<const char*,ControlId>{"memory",ControlId::memory},{"boost",ControlId::boost}})if(document["controls"].contains(pair.first))selected.push_back(pair.second);
                 // Before Pascal the core offset is one request of its own, not an edit of the curve.
                 const bool core=document["controls"].contains("core"),core_offset=core&&pre_pascal_architecture();if(core_offset)selected.push_back(ControlId::core);
+                if(document["controls"].contains("power_target"))saved.push_back({"Power limit before write",history_power_target()});
                 if(!selected.empty())saved.push_back({component.name,history_daily(selected)});if(document["controls"].contains("fan"))saved.push_back({"Fan policies before write",history_fan()});if(core&&!core_offset)saved.push_back({"Curve before core edit",history_curve()});if(document.contains("advanced"))for(const auto& entry:document["advanced"]){AdvancedId key;const auto kind=entry.at("kind").get<std::string>();key.kind=kind=="clock_domain"?AdvancedKind::clock_domain:kind=="nvvdd"?AdvancedKind::nvvdd:AdvancedKind::msvdd;key.domain=entry.at("domain").get<uint32_t>();saved.push_back({component.name,history_advanced(key)});}continue;}
             if(scope==ProfileScope::scoped||scope==ProfileScope::python_rails){auto snapshot=scoped_capture();const auto document=scope==ProfileScope::python_rails?import_python_rail_profile(component.document,snapshot):component.document;const auto plan=plan_scoped_profile(document,snapshot);std::vector<ScopedKey> keys;for(const auto& step:plan.steps)if(step.key.kind==ScopedKey::Kind::rail)keys.push_back(step.key);if(!keys.empty())saved.push_back({component.name,capture_scoped_profile(snapshot,keys)});continue;}
             if(scope==ProfileScope::curve){saved.push_back({component.name,history_curve()});continue;}
@@ -2568,8 +2587,15 @@ class Client final : public IBackend {
             if (cmd.operation == Command::Operation::save_scoped_profile) {
                 if (cmd.profile_path.empty()) throw std::runtime_error("Choose a profile path");
                 auto wanted = captured;
-                if (const auto raise = outside_raise()) for (auto& row : wanted.entries)
-                    if (row.key.kind == ScopedKey::Kind::rail) row.value = raise->without(row.key.rail, row.key.field, row.value);
+                const auto& selection = cmd.scoped_profile->selection;
+                if (std::any_of(selection.begin(), selection.end(), [](const auto& key) { return key.kind == ScopedKey::Kind::rail; })) {
+                    const auto own = own_raise(), other = outside_raise();
+                    for (auto& row : wanted.entries) if (row.key.kind == ScopedKey::Kind::rail) {
+                        for (const auto* raise : {&own, &other})
+                            if (*raise) row.value = (*raise)->without(row.key.rail, row.key.field, row.value);
+                        if (tuning_) row.value = tuning_->without_steady(row.key.rail, row.key.field, static_cast<int32_t>(row.value), true);
+                    }
+                }
                 write_profile(cmd.profile_path, capture_scoped_profile(wanted, cmd.scoped_profile->selection));
                 result.ok = true; result.message = "Selected configured rail/power requests saved; omitted controls are unchanged. Loading previews; Apply is explicit."; return result;
             }
@@ -2609,6 +2635,7 @@ class Client final : public IBackend {
                     const auto& row = rails[step.key.rail]; const auto& field = row.fields[step.key.field];
                     Undo saved{}; saved.control = ControlId::count; saved.rail_entry = true;
                     saved.rail = {static_cast<int>(step.key.rail), step.key.field, *row.type, *field.requested_uv};
+                    saved.voltage_direction = step.command.value * 1000.0 > step.before ? 1 : -1;
                     undo_.back().group.push_back(saved); appended = true;
                 } else if (!power_recorded) { undo_.back().group.push_back(power_undo); power_recorded = true; appended = true; }
                 // Existing writers re-read target, geometry, gate and range. Stop
@@ -2641,7 +2668,33 @@ class Client final : public IBackend {
         return result;
     }
 
+    // The values of the saved change that the running BIOS has. After a crash or restart a saved change can be left
+    // while the original BIOS runs. Reads the image only when there is a saved change.
+    BiosClockValues running_bios_clocks() {
+        const auto inspected=power_weights_->inspect_receipt();
+        if(!inspected.ok)throw std::runtime_error(inspected.message);
+        const auto saved=power_weights_->state().receipt;
+        if(!saved||!saved->is_pascal_clocks())return {};
+        const auto now=capture_weight_state(false,true);
+        if(now.image_availability!=VoltagePolicyAvailability::available)
+            throw std::runtime_error(now.image_message.empty()?"the running BIOS could not be read":now.image_message);
+        if(now.image==saved->image)return {};
+        if(now.image!=derive_weight_receipt(*saved).clock_plan.image)throw std::runtime_error("the running BIOS differs from the saved change");
+        return changed_bios_clocks(*saved);
+    }
+    // For the result of a load: BIOS clocks need a driver restart, which only the window offers.
+    std::string bios_clocks_note(const Command& cmd) {
+        if(!cmd.catalog_profile||cmd.expert||!power_weights_)return {};
+        try{
+            const auto wanted=profile_bios_clocks(*cmd.catalog_profile);
+            if(!wanted||same_bios_clocks(*wanted,running_bios_clocks()))return {};
+            return "; BIOS clocks and limits differ from this profile and were left alone, because they need a driver restart";
+        }catch(const std::exception& e){return std::string("; BIOS clocks and limits were not compared: ")+e.what();}
+    }
     ProfileJson capture_full_document(const Command& cmd,std::vector<std::pair<uint32_t,std::string>>* derived=nullptr) {
+        std::optional<BiosClockValues> bios_clocks;std::string bios_problem;
+        if(uint32_t family=0;power_weights_&&api_.frequency.architecture&&retry(api_.frequency.architecture,gpu_,&family)==DC_OK&&clock_override_architecture(family))
+            try{bios_clocks=running_bios_clocks();}catch(const std::exception& e){bios_problem=e.what();}
         if(!api_.lock||!api_.unlock||api_.lock(gpu_)!=DC_OK)throw std::runtime_error("Could not lock GPU for full capture");
         struct Unlock{CoreApi& api;dc_gpu* gpu;~Unlock(){api.unlock(gpu);}}unlock{api_,gpu_};
             auto id=std::make_unique<dc_gpu_identity>();if(!identity(*id))throw std::runtime_error("Fresh full-profile adapter identity unavailable");
@@ -2653,35 +2706,39 @@ class Client final : public IBackend {
                 {"volt_boost_pct",nullptr},{"fan_pct",nullptr},{"fan_manual",nullptr},{"fan_control_state",nullptr},{"vf_deltas",nullptr},{"vf_applicable",true},{"incomplete",ProfileJson::array()},
                 {"rail_limits_mv",ProfileJson::object()},{"rail_limits_uv",ProfileJson::object()},{"nvvdd_offset_mv",nullptr},{"msvdd_offsets_mv",ProfileJson::object()},{"clock_domain_offsets_mhz",ProfileJson::object()},{"i2c",nullptr}};
             const auto missing=[&](const std::string& message){doc["incomplete"].push_back(message);};
+            if(bios_clocks)doc["bios_clocks"]=encode_bios_clocks(*bios_clocks);
+            else if(!bios_problem.empty())missing("BIOS clocks NOT captured ("+bios_problem+")");
             auto caps=std::make_unique<dc_capabilities>();caps->size=sizeof(*caps);const bool has_caps=retry(api_.capabilities,gpu_,caps.get())==DC_OK&&caps->size==sizeof(*caps);
             if(has_caps&&(caps->present&DC_C_MEM_TYPE_ID))doc["device"]["mem_type_id"]=caps->mem_type_id;
             for(const bool memory:{false,true}){dc_offset_range value{};const auto status=retry(api_.range,gpu_,memory?2u:0u,&value);if(status==DC_OK&&value.present){if(memory){doc["mem_off_units"]=value.current;dc_mem_offset_scale scale{};
                     if(retry(api_.scale,gpu_,&scale)==DC_OK&&scale.scale&&std::memchr(scale.unit,0,sizeof(scale.unit))){doc["mem_off_scale"]=scale.scale;doc["mem_off_true_mhz"]=double(value.current)/scale.scale;}else missing("Memory offset scale NOT captured");
                 }else doc["core_off_mhz"]=value.current;}
                 else if((has_caps&&(memory?caps->mem_off_range.present:caps->core_off_range.present))||status==DC_E_FAILED)missing(memory?"Memory offset NOT captured":"Core offset NOT captured");}
-            uint32_t architecture=0;const bool known_arch=retry(api_.frequency.architecture,gpu_,&architecture)==DC_OK;const bool vf_applicable=!known_arch||!DC_ARCH_BEFORE_MAXWELL(architecture);doc["vf_applicable"]=vf_applicable;
-            if(vf_applicable){auto curve=std::make_unique<dc_vf_delta_snapshot>();std::vector<dc_vf_point> points;std::string why;if(curve_table(*curve,points,why)){ProfileJson deltas=ProfileJson::object();for(uint32_t i=0;i<curve->count;++i)deltas[std::to_string(curve->deltas[i].idx)]=curve->deltas[i].delta_khz;doc["vf_deltas"]=std::move(deltas);}else missing("V/F delta table NOT captured ("+why+")");}
+            const bool pre_pascal=pre_pascal_architecture(); // no curve and no power policies of its own there, so none are missing
+            const bool vf_applicable=!pre_pascal;doc["vf_applicable"]=vf_applicable;
+            if(vf_applicable){auto curve=std::make_unique<dc_vf_delta_snapshot>();std::vector<dc_vf_point> points;std::string why;if(curve_table(*curve,points,why)){if(tuning_)tuning_->without_steady(*curve);ProfileJson deltas=ProfileJson::object();for(uint32_t i=0;i<curve->count;++i)deltas[std::to_string(curve->deltas[i].idx)]=curve->deltas[i].delta_khz;doc["vf_deltas"]=std::move(deltas);}else missing("V/F delta table NOT captured ("+why+")");}
             dc_cl_statics statics{};statics.size=sizeof(statics);if(has_caps){if(caps->present&DC_C_PL_MIN){statics.pl_min_state=DC_CL_STATIC_VALUE;statics.pl_min_mw=caps->pl_min_mw;}if(caps->present&DC_C_PL_MAX){statics.pl_max_state=DC_CL_STATIC_VALUE;statics.pl_max_mw=caps->pl_max_mw;}if(caps->present&DC_C_PL_DEF){statics.pl_def_state=DC_CL_STATIC_VALUE;statics.pl_def_mw=caps->pl_def_mw;}}
             if(api_.power){int32_t has=0;uint32_t board=0;dc_error error{};error.size=sizeof(error);if(retry(api_.power,gpu_,&statics,&has,&board,&error)==DC_OK&&has&&board&&board!=UINT32_MAX)doc["power_limit_mw"]=board;else if(has_caps&&(caps->present&(DC_C_PL_MIN|DC_C_PL_MAX))==(DC_C_PL_MIN|DC_C_PL_MAX))missing("Configured power limit NOT captured");}
+            if(doc["power_limit_mw"].is_null()&&api_.power_target){dc_power_target target{};std::string why;if(!power_target_read(target,why))missing("Power limit NOT captured ("+why+")");else if(target.present)doc["power_target_pcm"]=target.current;}
             const auto current_problem=[&](int which){if(!api_.current_limit_error)return std::string{};char message[2048]{};size_t needed=0;if(api_.current_limit_error(gpu_,which,message,sizeof(message),&needed)!=DC_OK||needed>sizeof(message)||!std::memchr(message,0,sizeof(message)))return std::string("Current-limit diagnostics unreadable");return std::string(message);};
-            if(api_.current_limits){auto rows=std::make_unique<std::array<dc_current_row,32>>();for(auto& r:*rows)r.size=sizeof(r);uint32_t count=0;const auto status=retry(api_.current_limits,gpu_,confirm_clamp,this,rows->data(),32u,&count);const auto problem=current_problem(DC_CL_READ_ERROR);
+            if(api_.current_limits&&!pre_pascal){auto rows=std::make_unique<std::array<dc_current_row,32>>();for(auto& r:*rows)r.size=sizeof(r);uint32_t count=0;const auto status=retry(api_.current_limits,gpu_,confirm_clamp,this,rows->data(),32u,&count);const auto problem=current_problem(DC_CL_READ_ERROR);
                 if(status==DC_OK&&count<=32){std::set<uint32_t> seen;for(uint32_t i=0;i<count;++i){const auto& r=(*rows)[i];if(r.policy>=32||!seen.insert(r.policy).second){missing("Current-limit row identity NOT captured");continue;}
                     // A named current above its maximum was derived by the driver from the board
                     // request, which is saved and derives it again.
                     if(r.maximum_ma>0&&r.minimum_ma<=r.maximum_ma&&r.requested_ma>r.maximum_ma&&r.requested_ma<UINT32_MAX){if(derived){const auto end=static_cast<const char*>(std::memchr(r.label,0,sizeof(r.label)));derived->push_back({r.policy,end&&end!=r.label?std::string(r.label,end):"Policy "+std::to_string(r.policy)});}continue;}
                     doc["current_limits_ma"][std::to_string(r.policy)]=r.requested_ma;}}else if(status!=DC_E_UNAVAILABLE&&status!=DC_E_UNRECOGNIZED)missing("Current limits NOT captured");if(!problem.empty())missing("Current limits NOT captured ("+problem+")");const auto note=current_problem(DC_CL_ERROR);if(!note.empty())doc["current_limits_note"]=note;}
-            if(api_.policy_read&&api_.power){auto rows=std::make_unique<std::array<dc_policy_row,32>>();for(auto& r:*rows)r.size=sizeof(r);uint32_t count=0;dc_error error{};error.size=sizeof(error);PolicyInputs inputs{this,statics};const auto status=retry(api_.policy_read,gpu_,confirm_clamp,this,policy_inputs,&inputs,rows->data(),32u,&count,&error);const auto problem=current_problem(DC_CL_READ_ERROR);
+            if(api_.policy_read&&api_.power&&!pre_pascal){auto rows=std::make_unique<std::array<dc_policy_row,32>>();for(auto& r:*rows)r.size=sizeof(r);uint32_t count=0;dc_error error{};error.size=sizeof(error);PolicyInputs inputs{this,statics};const auto status=retry(api_.policy_read,gpu_,confirm_clamp,this,policy_inputs,&inputs,rows->data(),32u,&count,&error);const auto problem=current_problem(DC_CL_READ_ERROR);
                 if(status==DC_OK&&count<=32&&problem.empty()){ProfileJson policies=ProfileJson::object(),pins=ProfileJson::object(),labels=ProfileJson::object();std::set<uint32_t> seen;
                     for(uint32_t i=0;i<count;++i){const auto& r=(*rows)[i];if(r.policy>=32||r.type>255||r.channel>255||r.requested<0||r.requested>UINT32_MAX||!seen.insert(r.policy).second){missing("Power policy identity/request NOT captured");continue;}const auto key=std::to_string(r.policy);if(r.writable&&r.consistent&&(r.unit==0||r.unit==1))policies[key]={{"value",r.requested},{"channel",r.channel},{"type",r.type}};
                         if(cmd.annotation_snapshot){ScopedCurrent row;row.key=ScopedKey::policy_request(r.policy);row.binding=policy_binding(r);row.channel=r.channel;row.policy_type=r.type;row.fresh=true;const auto label=cmd.annotation_snapshot->get({id->uuid,id->slot},row);if(!label.empty())labels[key]={{"name",label},{"channel",r.channel},{"type",r.type}};}}
                     if(api_.pins_get){uint32_t ids[32]{};int64_t values[32]{};uint32_t n=0;if(api_.pins_get(gpu_,ids,values,32,&n)==DC_OK&&n<=32){std::set<uint32_t> unique;for(uint32_t k=0;k<n;++k){const auto found=std::find_if(rows->begin(),rows->begin()+count,[&](const auto& r){return r.policy==ids[k];});if(found==rows->begin()+count||values[k]<0||values[k]>UINT32_MAX||!unique.insert(ids[k]).second){missing("Power policy pin NOT captured");continue;}pins[std::to_string(ids[k])]={{"value",values[k]},{"channel",found->channel},{"type",found->type}};}}else missing("Power policy pins NOT captured");}
                     doc["power_policies"]=std::move(policies);if(!pins.empty())doc["power_policy_pins"]=std::move(pins);if(!labels.empty())doc["power_policy_names"]=std::move(labels);
-                }else if(!problem.empty()||(status!=DC_E_UNAVAILABLE&&status!=DC_E_UNRECOGNIZED))missing("Power policies NOT captured"+(problem.empty()?std::string{}:" ("+problem+")"));}
+                }else if(!problem.empty()||(status!=DC_E_UNAVAILABLE&&status!=DC_E_UNRECOGNIZED&&!(status==DC_E_FAILED&&error.kind==DC_ERR_UNSUPPORTED)))missing("Power policies NOT captured"+(problem.empty()?std::string{}:" ("+problem+")"));}
             if(api_.fan_state){auto fans=std::make_unique<dc_fan_state>();fans->size=sizeof(*fans);const auto status=retry(api_.fan_state,gpu_,fans.get());if(status==DC_OK&&fans->count){try{auto captured=capture_fan_profile(*id,*fans);doc["fan_control_state"]=captured["fan_control_state"];doc["fan_pct"]=fans->fans[0].level;bool uniform=true;for(uint32_t i=1;i<fans->count;++i)uniform=uniform&&fans->fans[i].manual==fans->fans[0].manual;if(uniform)doc["fan_manual"]=fans->fans[0].manual!=0;}catch(const std::exception& e){missing(std::string("Fan policy NOT captured (")+e.what()+")");}}else if(status==DC_E_FAILED||(has_caps&&(caps->present&(DC_C_FAN_MIN|DC_C_FAN_MAX))))missing("Fan policy NOT captured");}
             if(api_.boost){int32_t value=0;if(retry(api_.boost,gpu_,&value)==DC_OK&&value>=0&&value<=100)doc["volt_boost_pct"]=value;}
             constexpr const char* rail_names[]={"reliability","alt_reliability","overvoltage","vmin"};dc_rails_limit_set limits{};limits.size=sizeof(limits);const bool limits_ok=retry(api_.rails.limits,gpu_,&limits)==DC_OK&&limits.size==sizeof(limits)&&!(limits.present&~3u);dc_rails_hold_record hold{};hold.size=sizeof(hold);const auto hold_reader=api_.rails.hold?api_.rails.hold:api_.tuning.headroom_record;const bool hold_ok=retry(hold_reader,gpu_,&hold)==DC_OK&&hold.size==sizeof(hold)&&(hold.present==0||(hold.present==1&&hold.rail>=0&&hold.rail<2));
             const auto other_raise=outside_raise();
-            for(int rail=0;rail<2;++rail){uint32_t fields=0;if(!api_.rails.fields||retry(api_.rails.fields,gpu_,rail,&fields)!=DC_OK||fields!=4)continue;if(!limits_ok||!(limits.present&(1u<<rail))||!limits.rails[rail].has_base){missing("Per-rail limits NOT captured (rail "+std::to_string(rail)+")");continue;}if((hold_reader&&!hold_ok)||(!hold_reader&&tuning_&&tuning_->state().headroom)){missing("Per-rail user requests NOT captured (headroom record unreadable)");continue;}ProfileJson raw=ProfileJson::object(),absolute=ProfileJson::object();bool valid=true;for(uint32_t f=0;f<4;++f){const auto& r=limits.rails[rail];const double n=r.fields[f]*1000;const auto rounded=std::nearbyint(n);if(!std::isfinite(n)||rounded<INT32_MIN||rounded>INT32_MAX||std::abs(n-rounded)>0.000001||!std::isfinite(r.base[f])){valid=false;break;}int32_t value=static_cast<int32_t>(rounded);if(hold_ok&&hold.present&&hold.rail==rail&&hold.has_written[f]&&hold.has_prior[f]&&value==hold.written_uv[f])value=hold.prior_uv[f];if(other_raise)value=static_cast<int32_t>(other_raise->without(rail,f,value));raw[rail_names[f]]=value;absolute[rail_names[f]]=r.base[f]+double(value)/1000;}if(valid){doc["rail_limits_uv"][std::to_string(rail)]=std::move(raw);doc["rail_limits_mv"][std::to_string(rail)]=std::move(absolute);}else missing("Per-rail limits NOT captured (invalid signed request)");}
+            for(int rail=0;rail<2;++rail){uint32_t fields=0;if(!api_.rails.fields||retry(api_.rails.fields,gpu_,rail,&fields)!=DC_OK||fields!=4)continue;if(!limits_ok||!(limits.present&(1u<<rail))||!limits.rails[rail].has_base){missing("Per-rail limits NOT captured (rail "+std::to_string(rail)+")");continue;}if((hold_reader&&!hold_ok)||(!hold_reader&&tuning_&&tuning_->state().headroom)){missing("Per-rail user requests NOT captured (headroom record unreadable)");continue;}ProfileJson raw=ProfileJson::object(),absolute=ProfileJson::object();bool valid=true;for(uint32_t f=0;f<4;++f){const auto& r=limits.rails[rail];const double n=r.fields[f]*1000;const auto rounded=std::nearbyint(n);if(!std::isfinite(n)||rounded<INT32_MIN||rounded>INT32_MAX||std::abs(n-rounded)>0.000001||!std::isfinite(r.base[f])){valid=false;break;}int32_t value=static_cast<int32_t>(rounded);if(hold_ok&&hold.present&&hold.rail==rail&&hold.has_written[f]&&hold.has_prior[f]&&value==hold.written_uv[f])value=hold.prior_uv[f];if(other_raise)value=static_cast<int32_t>(other_raise->without(rail,f,value));if(tuning_)value=tuning_->without_steady(rail,f,value,true);raw[rail_names[f]]=value;absolute[rail_names[f]]=r.base[f]+double(value)/1000;}if(valid){doc["rail_limits_uv"][std::to_string(rail)]=std::move(raw);doc["rail_limits_mv"][std::to_string(rail)]=std::move(absolute);}else missing("Per-rail limits NOT captured (invalid signed request)");}
             auto domain_requests=std::make_unique<dc_clkdom_requests>();domain_requests->size=sizeof(*domain_requests);const bool requests_ok=retry(api_.clkdom_requests,gpu_,domain_requests.get())==DC_OK&&domain_requests->size==sizeof(*domain_requests)&&domain_requests->count<=DC_CLKDOM_SLOTS;
             std::set<uint32_t> controls;if(api_.clkdom_controls){uint32_t selected[DC_CLKDOM_SLOTS]{};size_t n=0;if(retry(api_.clkdom_controls,gpu_,selected,static_cast<size_t>(DC_CLKDOM_SLOTS),&n)==DC_OK&&n<=DC_CLKDOM_SLOTS){for(size_t i=0;i<n;++i)if(selected[i]<32&&selected[i]!=0)controls.insert(selected[i]);}else missing("Clock-domain selection NOT captured");}
             if(api_.clkdom_domains&&api_.clkdom_offered){uint32_t selected[DC_CLKDOM_SLOTS]{};size_t n=0;if(retry(api_.clkdom_domains,gpu_,selected,static_cast<size_t>(DC_CLKDOM_SLOTS),&n)==DC_OK&&n<=DC_CLKDOM_SLOTS&&std::find(selected,selected+n,2u)!=selected+n&&api_.clkdom_offered(gpu_,2))controls.insert(2);}
@@ -2715,6 +2772,11 @@ class Client final : public IBackend {
             auto doc = capture_full_document(cmd, &derived);
             out.message = cmd.return_captured_profile ? "Full tune captured" : "Full tune saved; no settings applied";
             if (!derived.empty()) out.message += "; " + derived_current_note(derived);
+            std::string left_out;
+            for (const auto& row : last_.advanced_controls)
+                if (row.state.stock_writable && (row.id.kind == AdvancedKind::direct_clock || row.id.kind == AdvancedKind::driver_voltage || row.id.kind == AdvancedKind::xbar_ratio))
+                    left_out += (left_out.empty() ? "" : ", ") + row.label;
+            if (!left_out.empty()) out.message += "; not saved in profiles: " + left_out;
             if (!doc["incomplete"].empty()) out.message += "; incomplete: " + doc["incomplete"].dump();
             deliver_capture(cmd, std::move(doc), out);
             out.omitted_derived_currents = std::move(derived);
@@ -2738,16 +2800,27 @@ class Client final : public IBackend {
             else if (!id.uuid[0]) { result.message = "A verified GPU UUID is required for native profiles"; return result; }
             if (save) doc = {{"format", "druta-native-daily"}, {"version", 1}, {"target", {{"uuid", id.uuid}, {"slot", id.slot}}}, {"controls", ProfileJson::object()}};
             else {
+                if (doc.is_object() && (!doc.contains("format") || doc["format"] != "druta-native-daily"))
+                    throw std::runtime_error("this file holds no daily settings; load it from the profile list or with Profile catalog > Choose profile files");
                 const bool v1 = keys_are(doc, {"format", "version", "target", "controls"}) && doc["version"] == 1;
                 const bool v2 = keys_are(doc, {"format", "version", "target", "controls", "advanced"}) && doc["version"] == 2 && doc["advanced"].is_array();
                 if ((!v1 && !v2) || doc["format"] != "druta-native-daily" || !doc["version"].is_number_integer() || !keys_are(doc["target"], {"uuid", "slot"}) || doc["target"]["uuid"] != id.uuid || doc["target"]["slot"] != id.slot || !doc["controls"].is_object() || (doc["controls"].empty() && (!v2 || doc["advanced"].empty()))) throw std::runtime_error("invalid profile format or target adapter");
-                for (auto it = doc["controls"].begin(); it != doc["controls"].end(); ++it) if (it.key() != "power" && it.key() != "memory" && it.key() != "core" && it.key() != "fan" && it.key() != "boost") throw std::runtime_error("unknown profile control");
+                for (auto it = doc["controls"].begin(); it != doc["controls"].end(); ++it) if (it.key() != "power" && it.key() != "power_target" && it.key() != "memory" && it.key() != "core" && it.key() != "fan" && it.key() != "boost") throw std::runtime_error("unknown profile control");
             }
             std::vector<ProfileItem> items; std::string included, omitted;
+            if (save || doc["controls"].contains("power_target")) {
+                ProfileItem item; std::string why;
+                if (power_target_item(save ? nullptr : &doc["controls"]["power_target"], item, why)) {
+                    if (verify && same_power_target(item.data["value"].get<int64_t>(), item.undo.value)) item.changed = false;
+                    if (save) { included = "power limit"; doc["controls"]["power_target"] = item.data; } else if (item.changed) items.push_back(std::move(item));
+                } else if (!save) throw std::runtime_error("power limit: " + why);
+            }
             for (const auto& spec : {std::pair<ControlId, const char*>{ControlId::power, "power"}, {ControlId::memory, "memory"}, {ControlId::boost, "boost"}, {ControlId::fan, "fan"}, {ControlId::core, "core"}}) {
                 if (!save && !doc["controls"].contains(spec.second)) continue;
                 ProfileItem item; std::string why; const ProfileJson* desired = save ? nullptr : &doc["controls"][spec.second];
-                if (!profile_item(spec.first, desired, item, why)) { if (!save) throw std::runtime_error(std::string(spec.second) + ": " + why); if (!omitted.empty()) omitted += "; "; omitted += std::string(spec.second) + " (" + why + ")"; continue; }
+                if (!profile_item(spec.first, desired, item, why)) { if (!save) throw std::runtime_error(std::string(spec.second) + ": " + why);
+                    if (spec.first == ControlId::power && doc["controls"].contains("power_target")) continue; // saved in percent
+                    if (!omitted.empty()) omitted += "; "; omitted += std::string(spec.second) + " (" + why + ")"; continue; }
                 if(memory_originals&&spec.first==ControlId::memory){const auto original=std::find_if(memory_originals->begin(),memory_originals->end(),[](const auto& p){return p.control==ControlId::memory;});
                     if(original==memory_originals->end()||item.undo.value!=original->value||item.undo.scale!=original->scale)throw std::runtime_error("Memory request changed during catalog preparation; original baseline retained");
                     item.command.expected_request_raw=original->value;
@@ -2758,12 +2831,22 @@ class Client final : public IBackend {
                 read_advanced(true); ProfileJson advanced = ProfileJson::array();
                 for (const auto& entry : last_.advanced_controls) {
                     Undo captured{}; std::string why;
-                    if (entry.id.kind == AdvancedKind::xbar_ratio) { if (!omitted.empty()) omitted += "; "; omitted += "XBAR ratio (not saved in profiles)"; continue; }
-                    if (entry.id.kind == AdvancedKind::direct_clock || entry.id.kind == AdvancedKind::driver_voltage) { if (entry.state.stock_writable) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (not saved in profiles)"; } continue; }
+                    if (entry.id.kind == AdvancedKind::xbar_ratio) { if (!omitted.empty()) omitted += "; "; omitted += "XBAR/SYS ratio (not saved in profiles)"; continue; }
+                    if (entry.id.kind == AdvancedKind::power_target) continue; // with the controls above
+                    if (listed_request(entry.id.kind)) { if (entry.state.stock_writable) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (not saved in profiles)"; } continue; }
                     if (entry.state.availability != Availability::available || !entry.state.writable || !advanced_capture(entry.id, captured, why) || !advanced_preflight(entry.id, captured.value, captured, why)) { if (!omitted.empty()) omitted += "; "; omitted += entry.label + " (" + (why.empty() ? "not currently qualified" : why) + ")"; continue; }
                     const char* kind = entry.id.kind == AdvancedKind::clock_domain ? "clock_domain" : entry.id.kind == AdvancedKind::nvvdd ? "nvvdd" : "msvdd";
                     advanced.push_back({{"kind", kind}, {"domain", entry.id.domain}, {"value", captured.value}, {"unit", entry.id.kind == AdvancedKind::clock_domain ? "kHz" : "uV"}});
                     if (!included.empty()) included += ", "; included += entry.label;
+                }
+                // The row that RTX 50 hides at zero: saved, so that loading the profile takes a later request back,
+                // which needs no XOC.
+                Undo hidden{}; std::string why; const AdvancedId memory{AdvancedKind::clock_domain, 2};
+                if (clock_architecture_ == 10u &&
+                    std::none_of(last_.advanced_controls.begin(), last_.advanced_controls.end(), [&](const auto& row) { return advanced_equal(row.id, memory); }) &&
+                    advanced_capture(memory, hidden, why) && hidden.value == 0) {
+                    advanced.push_back({{"kind", "clock_domain"}, {"domain", 2}, {"value", 0}, {"unit", "kHz"}});
+                    if (!included.empty()) included += ", "; included += "Additional memory offset";
                 }
                 if (!advanced.empty()) { doc["version"] = 2; doc["advanced"] = std::move(advanced); }
             } else if (doc["version"] == 2) {
@@ -2796,11 +2879,18 @@ class Client final : public IBackend {
             if(verify){result.ok=items.empty();result.message=result.ok?"Final selected Daily / Advanced requests verified":"A selected Daily / Advanced request changed after another component";return result;}
             if(preflight){result.ok=true;result.message="Daily / Advanced profile fresh preflight passed";return result;}
             if (items.empty()) { result.ok = true; result.message = python_profile ? "Python tuning action already matches current request" : "Profile already matches current requests; core curve is not saved"; return result; }
+            // More voltage comes before the clocks that need it, less voltage after them.
+            for (auto& item : items) {
+                const auto& advanced = item.command.advanced;
+                if (advanced ? advanced->kind != AdvancedKind::nvvdd && advanced->kind != AdvancedKind::msvdd : item.command.control != ControlId::boost) continue;
+                item.undo.voltage_direction = item.command.value * (advanced ? 1000.0 : 1.0) > item.undo.value ? 1 : -1;
+            }
+            std::stable_sort(items.begin(), items.end(), [](const auto& a, const auto& b) { return a.undo.voltage_direction > b.undo.voltage_direction; });
             // Only changed items are written, so an unchanged gated control does not block.
             if (hold_owned()) {
                 std::string gated;
                 for (const auto& item : items) if (!hold_compatible(item.command)) {
-                    const std::string name = item.command.advanced ? (item.command.advanced->kind == AdvancedKind::clock_domain ? "clock-domain offset" : "voltage offset") : label(item.command.control);
+                    const std::string name = item.command.advanced ? (item.command.advanced->kind == AdvancedKind::clock_domain ? "clock-domain offset" : item.command.advanced->kind == AdvancedKind::power_target ? "power limit" : "voltage offset") : label(item.command.control);
                     if (gated.find(name) == std::string::npos) gated += (gated.empty() ? "" : ", ") + name;
                 }
                 if (!gated.empty()) { result.message = "Release the owned V/F hold before loading this profile; it changes " + gated + ". No writes issued"; return result; }
@@ -2825,7 +2915,43 @@ class Client final : public IBackend {
         std::optional<VoltageTablesPlan> voltage_tables;std::optional<VoltageLimitsPlan> voltage_limits;
         std::optional<PowerSavingPlan> power_saving;std::optional<ClockGatingPlan> clock_gating;
         std::vector<Undo> memory_originals;
+        int voltage=0; // +1: belongs before the clocks, -1: after them
     };
+    static bool voltage_target(const std::string& t) {
+        return t.compare(0,5,"rail:")==0||t=="voltage:boost"||t=="voltage:nvvdd-offset"||t.rfind("voltage:msvdd-offset:",0)==0;
+    }
+    struct VoltagePart { ProfileJson document; int direction; };
+    // A part that only sets voltages: first what it raises or keeps (+1), then what it lowers (-1), each if there is any.
+    // Any other part stays whole (0), and so does one whose present values cannot be read (+1) or that is written in one packet.
+    std::vector<VoltagePart> voltage_parts(const ProfileJson& document,bool one_packet) {
+        const auto targets=inspect_profile(document).targets;
+        if(targets.empty()||!std::all_of(targets.begin(),targets.end(),voltage_target))return {{document,0}};
+        ProfileJson up=document,down=document;bool any_up=false,any_down=false;
+        const auto lowered=[&](double now,double wanted){(wanted<now?any_down:any_up)=true;return wanted<now;};
+        const auto format=document.value("format",ProfileJson());
+        if(format=="druta-native-daily"){
+            if(document["controls"].contains("boost")){int32_t now=0;if(!api_.boost||retry(api_.boost,gpu_,&now)!=DC_OK)return {{document,1}};
+                (lowered(now,document["controls"]["boost"]["value"].get<double>())?up:down)["controls"].erase("boost");}
+            if(document.contains("advanced")){up["advanced"]=down["advanced"]=ProfileJson::array();for(const auto& entry:document["advanced"]){
+                Undo now{};std::string why;AdvancedId id{};id.kind=entry["kind"]=="nvvdd"?AdvancedKind::nvvdd:AdvancedKind::msvdd;id.domain=entry["domain"].get<uint32_t>();
+                if(!advanced_capture(id,now,why))return {{document,1}};
+                (lowered(now.value,entry["value"].get<double>())?down:up)["advanced"].push_back(entry);
+            }}
+        }else if(format=="druta-native-scoped"){
+            const auto steps=plan_scoped_profile(document,scoped_capture()).steps;up["entries"]=down["entries"]=ProfileJson::array();
+            for(const auto& entry:document["entries"]){
+                const auto key=ScopedKey::rail_field(entry["rail"].get<uint32_t>(),entry["field"].get<uint32_t>());
+                const auto step=std::find_if(steps.begin(),steps.end(),[&](const auto& s){return s.key==key;});
+                if(step==steps.end())return {{document,1}};
+                (lowered(double(step->before),double(step->value))?down:up)["entries"].push_back(entry);
+            }
+        }else return {{document,1}};
+        if(one_packet)return {{document,any_down&&!any_up?-1:1}};
+        std::vector<VoltagePart> parts;
+        if(any_up)parts.push_back({std::move(up),1});
+        if(any_down)parts.push_back({std::move(down),-1});
+        return parts.empty()?std::vector<VoltagePart>{{document,1}}:parts;
+    }
     std::vector<Undo> catalog_memory_originals(const ProfileJson& document){
         const auto info=inspect_profile(document);const bool selected=std::any_of(info.targets.begin(),info.targets.end(),[](const auto& t){return t=="clock:memory"||t=="clock:domain:2";});
         if(!selected)return {};dc_gpu_identity id{};if(!identity(id))throw std::runtime_error("Memory profile identity changed");
@@ -2852,10 +2978,10 @@ class Client final : public IBackend {
         // explicit memory request, inspect the same selected fields through a
         // freshly qualified top-band preview; never rewrite saved metadata or
         // use this inspection to authorize a timing SET in the new band.
-        result.ok=identity(id)&&current.ok&&current.no_change&&current.slot==plan.slot&&current.codename==plan.codename&&current.helper_token==plan.helper_token&&current.fields.size()==plan.fields.size();
+        result.ok=identity(id)&&current.ok&&current.no_change&&current.slot==plan.slot&&current.codename==plan.codename&&current.fields.size()==plan.fields.size();
         for(size_t i=0;result.ok&&i<plan.fields.size();++i){const auto& expected=plan.fields[i];const auto& actual=current.fields[i];
             result.ok=actual.field==expected.field&&actual.reg==expected.reg&&actual.offset==expected.offset&&actual.mask==expected.mask&&actual.value==expected.value;}
-        result.message=result.ok?"Selected timing values and original geometry verified in the current qualified band":"Final selected timing values, helper, geometry or qualified band differ";return result;
+        result.message=result.ok?"Selected timing values and original geometry verified in the current qualified band":"Final selected timing values, geometry or qualified band differ";return result;
     }
     static bool memory_receipt(const Undo& item){
         if(item.control==ControlId::memory||(item.advanced_entry&&item.advanced.kind==AdvancedKind::clock_domain&&item.advanced.domain==2))return true;
@@ -2886,18 +3012,28 @@ class Client final : public IBackend {
             throw std::runtime_error("Full-tune adapter UUID or slot differs");
         if(!id.uuid[0])throw std::runtime_error("Full-tune import requires a fresh paired adapter UUID");
     }
-    std::vector<ProfileComponent> expand_full_tune(const ProfileComponent& component) {
+    // A card without a readable policy table takes the saved board power through its watt limit alone.
+    bool board_power_alone(const ProfileJson& source) {
+        const auto saved=[&](const char* key){const auto it=source.find(key);return it!=source.end()&&!it->is_null()&&!it->empty();};
+        if(!saved("power_limit_mw")||saved("power_policies")||saved("current_limits_ma")||saved("power_policy_pins"))return false;
+        PowerSnapshot now;std::string why;return power_capture(now,why,true)&&now.nominal_only;
+    }
+    std::vector<ProfileComponent> expand_full_tune(const ProfileComponent& component,const std::set<std::string>& unchanged={}) {
         const auto info=describe_python_full_profile(component.document);const auto& source=python_full_source(component.document);
         dc_gpu_identity id{};if(!identity(id))throw std::runtime_error("Fresh full-tune identity unavailable");full_target(source,id);
         std::vector<ProfileComponent> out;const ProfileJson target={{"uuid",id.uuid},{"slot",id.slot}};
         const auto present=[&](const char* name){return source.contains(name)&&!source[name].is_null();};
         for(const auto& selected:info.targets){
-            if(selected=="annotation:power"||selected=="power:*"||selected=="i2c:controller"||(selected=="clock:core"&&present("vf_deltas")&&!source["vf_deltas"].empty())){
+            if(unchanged.count(selected)||selected==bios_clock_target)continue;
+            catalog_failed_targets_={selected};
+            const bool board_alone=selected=="power:*"&&board_power_alone(source);
+            if(selected=="annotation:power"||(selected=="power:*"&&!board_alone)||selected=="i2c:controller"||(selected=="clock:core"&&present("vf_deltas")&&!source["vf_deltas"].empty())){
                 out.push_back({component.name+" / "+selected,select_python_full_profile(component.document,{selected})});continue;
             }
             ProfileJson doc={{"format","druta-native-daily"},{"version",2},{"target",target},{"controls",ProfileJson::object()},{"advanced",ProfileJson::array()}};
             auto& controls=doc["controls"];auto& advanced=doc["advanced"];
-            if(selected=="clock:core"){
+            if(board_alone)controls["power"]={{"value",full_integer(source["power_limit_mw"])},{"unit","mW"}};
+            else if(selected=="clock:core"){
                 if(present("clock_domain_offsets_mhz")&&source["clock_domain_offsets_mhz"].contains("0"))
                     advanced.push_back({{"kind","clock_domain"},{"domain",0},{"value",full_integer(source["clock_domain_offsets_mhz"]["0"],1000)},{"unit","kHz"}});
                 else controls["core"]={{"value",full_integer(source.at("core_off_mhz"))},{"unit","MHz"}};
@@ -2908,7 +3044,8 @@ class Client final : public IBackend {
                 if(!same_memory&&!present("mem_off_true_mhz"))throw std::runtime_error("Memory type differs and full tune has only historical driver units");
                 const auto value=present("mem_off_units")&&same_memory?full_integer(source["mem_off_units"]):full_integer(source.at("mem_off_true_mhz"),scale.scale);
                 controls["memory"]={{"value",value},{"unit",scale.unit},{"scale",scale.scale}};
-            }else if(selected=="voltage:boost")controls["boost"]={{"value",full_integer(source.at("volt_boost_pct"))},{"unit","%"}};
+            }else if(selected==power_target_name)controls["power_target"]={{"value",full_integer(source.at("power_target_pcm"))},{"unit","m%"}};
+            else if(selected=="voltage:boost")controls["boost"]={{"value",full_integer(source.at("volt_boost_pct"))},{"unit","%"}};
             else if(selected=="fan:policy"){
                 if(present("fan_control_state"))doc={{"format","druta-native-fan"},{"version",1},{"target",target},{"fan_control_state",source["fan_control_state"]}};
                 else {if(!present("fan_manual"))throw std::runtime_error("Full-tune fan duty has no saved control policy");const bool manual=source["fan_manual"].get<bool>();if(manual&&!present("fan_pct"))throw std::runtime_error("Full-tune manual fan request has no saved level");
@@ -2925,7 +3062,7 @@ class Client final : public IBackend {
                 doc["entries"][0]["value"]=value;
             }else throw std::runtime_error("Full-tune target has no typed adapter: "+selected);
             out.push_back({component.name+" / "+selected,std::move(doc)});
-        }return out;
+        }catalog_failed_targets_.clear();return out;
     }
     PythonPowerProfile full_power_profile(const ProfileJson& document) {
         const auto& source=python_full_source(document);dc_gpu_identity id{};PowerSnapshot current;std::string why;
@@ -2977,6 +3114,41 @@ class Client final : public IBackend {
         }else stage_curve_profile(document,*snapshot,draft);
         Command command;command.operation=Command::Operation::apply_curve;command.expected_curve=points;command.expected_curve_freq_div=deltas.freq_div;command.expected_curve_layout=std::make_shared<const dc_vf_layout>(layout);
         for(const auto& point:draft.draft())command.curve_deltas.push_back({point.idx,point.delta_khz});return command;
+    }
+    // The core offset saved beside the curve of a full tune, as this card takes it. The curve points already hold it
+    // and decide the clocks; without this write the driver goes on reporting its earlier offset.
+    std::optional<int32_t> saved_core_offset(const ProfileJson& document, dc_offset_range& now) {
+        if(!is_python_full_profile(document)||!api_.set_offset||!api_.range||!api_.clock_step)return {};
+        const auto& source=python_full_source(document);uint32_t grid=0;int32_t measured=0;
+        if(!source.contains("core_off_mhz")||source["core_off_mhz"].is_null())return {};
+        const auto wanted=source["core_off_mhz"].get<double>();
+        if(retry(api_.range,gpu_,0u,&now)!=DC_OK||!now.present||retry(api_.clock_step,gpu_,&grid,&measured)!=DC_OK||!grid||wanted<now.low)return {};
+        if(wanted==now.current)return now.current;
+        return static_cast<int32_t>(core_bin(std::min<double>(wanted,now.high),grid,now.low));
+    }
+    // The curve of a full tune, after its core offset. One Undo entry holds the offset and the whole earlier curve.
+    ActionResult catalog_curve_action(const CatalogPrepared& plan) {
+        auto command=is_python_full_profile(plan.document)?*plan.curve:catalog_curve_command(plan.document);
+        if(command.curve_deltas.empty()){ActionResult same;same.ok=true;same.message="Curve already matches";return same;}
+        dc_offset_range before{};const auto offset=saved_core_offset(plan.document,before);
+        if(!offset||*offset==before.current)return curve_action(command,false);
+        ActionResult result=curve_action(command,false,true);if(!result.ok)return result;
+        auto saved=std::make_unique<Undo>();std::string why;saved->control=ControlId::core;saved->value=before.current;
+        saved->core_curve_captured=curve_table(saved->curve,saved->curve_points,why,&saved->curve_layout);
+        if(!saved->core_curve_captured){result={};result.message="Complete V/F curve snapshot unavailable; no write issued: "+why;return result;}
+        before_history("load-profile",[this]{return history_curve();},false);
+        remember(*saved);const auto entries=undo_.size();
+        dc_outcome out{};dc_offset_range after{};
+        // The driver flattens the curve to the offset here; the saved points follow at once.
+        const auto status=api_.set_offset(gpu_,0u,*offset,0,&out);
+        const bool stored=retry(api_.range,gpu_,0u,&after)==DC_OK&&after.present&&after.current==*offset;
+        std::vector<dc_vf_point> points;dc_vf_delta_snapshot curve{};
+        if(!curve_table(curve,points,why)){result={};result.may_have_changed=true;result.message="V/F readback unavailable after the core offset; Undo retained: "+why;return result;}
+        for(auto& expected:command.expected_curve)for(const auto& point:points)if(point.idx==expected.idx)expected.delta_khz=point.delta_khz;
+        result=curve_action(command,false);result.may_have_changed=true;
+        while(undo_.size()>entries)undo_.pop_back(); // the entry above covers the curve too
+        if(result.ok&&(status!=DC_OK||!out.ok||!stored)){result.ok=false;result.message=std::string("Core offset not confirmed; Undo retained")+(out.message[0]?std::string(": ")+out.message:"");}
+        return result;
     }
     ActionResult catalog_power_action(PythonPowerProfile& saved,bool preflight,bool verify=false) {
         ActionResult out;PowerSnapshot current;std::string why;dc_gpu_identity id{};
@@ -3139,7 +3311,61 @@ class Client final : public IBackend {
         summary += " " + limit_summary;
         return compose_profiles({{"NVVDD limits", std::move(*limits_document)}, {"Tuning", std::move(tuning)}});
     }
+    // What a full tune saved for one of its targets; null when it saved nothing.
+    static ProfileJson full_part(const ProfileJson& source,const std::string& target){
+        const auto at=[&](const char* key,const std::string& row=std::string()){
+            auto value=source.value(key,ProfileJson());if(!row.empty())value=value.is_object()?value.value(row,ProfileJson()):ProfileJson();
+            return value.is_object()&&value.empty()?ProfileJson():value;};
+        std::vector<ProfileJson> parts;
+        if(target=="power:*")parts={at("power_limit_mw"),at("current_limits_ma"),at("power_policies"),at("power_policy_pins")};
+        else if(target=="clock:core")parts={at("core_off_mhz"),at("vf_deltas"),at("clock_domain_offsets_mhz","0")};
+        else if(target=="clock:memory")parts={at("mem_off_units"),at("mem_off_scale")};
+        else if(target==power_target_name)parts={at("power_target_pcm")};
+        else if(target=="voltage:boost")parts={at("volt_boost_pct")};
+        else if(target=="voltage:nvvdd-offset")parts={at("nvvdd_offset_mv")};
+        else if(target=="fan:policy")parts={at("fan_control_state")};
+        else if(target.compare(0,21,"voltage:msvdd-offset:")==0)parts={at("msvdd_offsets_mv",target.substr(21))};
+        else if(target.compare(0,13,"clock:domain:")==0)parts={at("clock_domain_offsets_mhz",target.substr(13))};
+        else if(target.compare(0,5,"rail:")==0&&target.size()==8){
+            constexpr const char* fields[]={"reliability","alt_reliability","overvoltage","vmin"};const auto field=static_cast<unsigned>(target[7]-'0');
+            const auto rail=at("rail_limits_uv",target.substr(5,1));if(field<4&&rail.is_object())parts={rail.value(fields[field],ProfileJson())};}
+        if(std::all_of(parts.begin(),parts.end(),[](const auto& p){return p.is_null();}))return nullptr;
+        return parts;
+    }
+    // Adds the failed targets of a full tune that the card already has exactly as saved.
+    bool already_set(const Command& cmd,std::set<std::string>& unchanged){
+        if(catalog_failed_targets_.empty()||!cmd.catalog_profile||cmd.expert)return false;
+        try{
+            for(const auto& component:flatten_profile_collection(*cmd.catalog_profile)){
+                if(!is_python_full_profile(component.document))continue;
+                const auto targets=describe_python_full_profile(component.document).targets;
+                if(!std::all_of(catalog_failed_targets_.begin(),catalog_failed_targets_.end(),[&](const auto& t){return std::find(targets.begin(),targets.end(),t)!=targets.end()&&!unchanged.count(t);}))continue;
+                const auto now=capture_full_document(cmd);
+                for(const auto& target:catalog_failed_targets_){const auto saved=full_part(python_full_source(component.document),target);if(saved.is_null()||saved!=full_part(now,target))return false;}
+                unchanged.insert(catalog_failed_targets_.begin(),catalog_failed_targets_.end());return true;
+            }
+        }catch(const std::exception&){}
+        return false;
+    }
+    // A full tune saves everything it can read, also what this card cannot write. Such a part stops the load only
+    // when it would have to change something.
     ActionResult catalog_action(const Command& cmd) {
+        std::set<std::string> unchanged;
+        for(;;){
+            catalog_failed_targets_.clear();
+            lowered_offsets_.clear();lower_offsets_=!cmd.expert;
+            auto result=catalog_run(cmd,unchanged);
+            if(result.ok||result.may_have_changed||!already_set(cmd,unchanged)){
+                if(result.ok&&!unchanged.empty()){
+                    std::string names;for(const auto& target:unchanged)names+=(names.empty()?"":", ")+target;
+                    result.message+="; already as saved and not writable now, so left alone: "+names;
+                }
+                if(result.ok)result.message+=lowered_offsets_note()+bios_clocks_note(cmd);
+                return result;
+            }
+        }
+    }
+    ActionResult catalog_run(const Command& cmd,const std::set<std::string>& unchanged) {
         ActionResult result;const bool preflight=cmd.operation==Command::Operation::preflight_catalog_profile;
         if(!cmd.catalog_profile && !(cmd.expert && preflight)){result.message="No staged catalog document";return result;}
         if(catalog_grouping_){result.message="A catalog transaction is already active";return result;}
@@ -3176,17 +3402,22 @@ class Client final : public IBackend {
                 document = std::make_shared<const ProfileJson>(std::move(fresh));
             } else document = std::make_shared<const ProfileJson>(follow_card(*document, last_.identity.uuid, last_.identity.slot));
             const auto loaded=flatten_profile_collection(*document);std::vector<ProfileComponent> components;std::vector<CatalogPrepared> plans;
-            for(const auto& component:loaded){if(is_python_full_profile(component.document)){auto expanded=expand_full_tune(component);components.insert(components.end(),expanded.begin(),expanded.end());}else components.push_back(component);}
+            for(const auto& component:loaded){if(is_python_full_profile(component.document)){auto expanded=expand_full_tune(component,unchanged);components.insert(components.end(),expanded.begin(),expanded.end());}else components.push_back(component);}
+            if(components.empty()){finish();result.ok=true;result.message="Nothing to change";return result;}
             bool has_controller=false,has_icx=false;
             for(const auto& component:components){const auto info=inspect_profile(component.document);if(!info.valid)throw std::runtime_error(info.error);
                 has_controller=has_controller||std::find(info.targets.begin(),info.targets.end(),"i2c:controller")!=info.targets.end();
                 has_icx=has_icx||info.scope==ProfileScope::icx;}
             if(has_icx&&has_controller)throw std::runtime_error("iCX and a second controller cannot share one catalog ownership lifecycle");
             const bool has_voltage_controller=has_controller||has_icx;
-            if(has_voltage_controller){
+            // One part that sets voltages and clocks has the right order inside, but not towards the other parts.
+            const bool mixed=components.size()>1&&std::any_of(components.begin(),components.end(),[](const auto& component){
+                const auto targets=inspect_profile(component.document).targets;const auto n=std::count_if(targets.begin(),targets.end(),voltage_target);
+                return n&&size_t(n)!=targets.size();});
+            if(has_voltage_controller||mixed){
                 // Validate whole documents before splitting their voltage and
                 // clock/power requests. No subset may hide a malformed field.
-                for(auto& component:components){const auto info=inspect_profile(component.document);ActionResult checked;checked.ok=true;
+                for(auto& component:components){const auto info=inspect_profile(component.document);catalog_failed_targets_=info.targets;ActionResult checked;checked.ok=true;
                     if(info.scope==ProfileScope::python_tuning){dc_gpu_identity id{};if(!identity(id))throw std::runtime_error("Profile identity changed");component.document=import_python_tuning(component.document,id);}
                     if(info.scope==ProfileScope::daily||info.scope==ProfileScope::python_tuning)checked=profile_action(cmd,&component.document,true);
                     else if(info.scope==ProfileScope::scoped)checked=scoped_action(cmd,&component.document,true);
@@ -3194,6 +3425,7 @@ class Client final : public IBackend {
                 }
                 components=split_controller_dependencies(components);
             }
+            catalog_failed_targets_.clear();
             // Recheck semantic overlaps after the legacy source has been bound
             // to current units. Expansion is read-only and precedes all writes.
             (void)compose_profiles(components);
@@ -3207,8 +3439,9 @@ class Client final : public IBackend {
             const bool timing_memory=timing&&memory;const bool freeze_memory=timing_memory||has_voltage_controller;
             const bool hardware=std::any_of(components.begin(),components.end(),[](const auto& p){return !annotation_only(p.document);});
             if(hardware&&i2c_session_&&i2c_session_->holds_clock())throw std::runtime_error("Release the owned I2C request and clock clamp before other catalog tuning");
-            // Board power, policies, fan and memory keep the hold; anything else needs it released first.
-            if(hardware&&hold_owned())for(const auto& component:components){if(annotation_only(component.document))continue;const auto info=inspect_profile(component.document);
+            // Board power, policies, fan, memory and timings keep the hold; anything else needs it released first,
+            // which the hold of Boost Lock+ is by itself before the first write.
+            if(hardware&&hold_owned()&&!tuning_->state().yields())for(const auto& component:components){if(annotation_only(component.document))continue;const auto info=inspect_profile(component.document);
                 const auto gated=std::find_if(info.targets.begin(),info.targets.end(),[](const std::string& t){return !hold_compatible_target(t);});
                 if(gated!=info.targets.end())throw std::runtime_error("Release the owned V/F hold before applying this profile; it includes "+*gated);}
             // Coalesce disjoint feedback bounds and VF flags before whole
@@ -3221,7 +3454,7 @@ class Client final : public IBackend {
             std::vector<ClockGatingRequest> gating_requests;std::shared_ptr<const ClockGatingData> gating_data;
             // Validate every component against fresh state before opening an
             // Undo group or dispatching any selected write.
-            for(const auto& component:components){CatalogPrepared plan;plan.name=component.name;plan.document=component.document;plan.scope=inspect_profile(plan.document).scope;ActionResult checked;
+            for(const auto& component:components){CatalogPrepared plan;std::optional<I2cProfilePlan> i2c_after;plan.name=component.name;plan.document=component.document;catalog_failed_targets_=inspect_profile(component.document).targets;plan.scope=inspect_profile(plan.document).scope;ActionResult checked;
                 if(plan.scope==ProfileScope::power_saving){
                     if(!power_saving_)throw std::runtime_error("Power saving service unavailable");
                     if(!saving_data)saving_data=std::make_shared<PowerSavingData>(power_saving_->read(31));
@@ -3268,7 +3501,7 @@ class Client final : public IBackend {
                     }
                     if(selected==std::vector<std::string>{"power:*"}){plan.power=full_power_profile(plan.document);plan.scope=ProfileScope::python_power;checked=catalog_power_action(*plan.power,true);}
                     else if(selected==std::vector<std::string>{"clock:core"}){plan.scope=ProfileScope::curve;plan.curve=catalog_curve_command(plan.document);checked=curve_action(*plan.curve,false,true);}
-                    else if(selected==std::vector<std::string>{"i2c:controller"}){if(!i2c_session_)throw std::runtime_error("I2C session unavailable");plan.i2c.emplace();checked=i2c_session_->preflight_i2c_profile(python_full_source(plan.document).at("i2c"),*plan.i2c);last_.i2c=i2c_session_->data();}
+                    else if(selected==std::vector<std::string>{"i2c:controller"}){if(!i2c_session_)throw std::runtime_error("I2C session unavailable");plan.i2c.emplace();checked=i2c_session_->preflight_i2c_profile(python_full_source(plan.document).at("i2c"),*plan.i2c,&i2c_after.emplace());plan.voltage=plan.i2c->voltage_direction;last_.i2c=i2c_session_->data();}
                     else throw std::runtime_error("Unexpected unexpanded full-tune target");
                 }
                 else if(plan.scope==ProfileScope::daily||plan.scope==ProfileScope::python_tuning)checked=profile_action(cmd,&plan.document,true);
@@ -3279,16 +3512,24 @@ class Client final : public IBackend {
                 else if(plan.scope==ProfileScope::icx){if(!i2c_session_)throw std::runtime_error("I2C session unavailable");plan.icx.emplace();checked=i2c_session_->preflight_icx_profile(plan.document,*plan.icx);last_.i2c=i2c_session_->data();}
                 else if(plan.scope==ProfileScope::fan)checked=fan_profile_action(&plan.document,{},true);
                 else if(plan.scope==ProfileScope::timing||plan.scope==ProfileScope::legacy_timing){
-                    if(!timings_)throw std::runtime_error("Select a qualified timing helper first");
+                    if(!timings_)throw std::runtime_error("The memory timings of this card are unavailable");
                     dc_gpu_identity id{};const auto fresh=timings_->capture();if(!identity(id))throw std::runtime_error("Timing identity changed");
                     if(plan.scope==ProfileScope::legacy_timing){plan.document=normalize_timing_profile(plan.document,id,fresh);plan.scope=ProfileScope::timing;}
                     const auto requests=validate_timing_profile(plan.document,id,fresh);plan.timing=timings_->preview(requests);checked.ok=plan.timing->ok;checked.message=plan.timing->message;
                 }else throw std::runtime_error("No typed catalog executor for "+std::string(profile_scope_name(plan.scope)));
                 if(!checked.ok)throw std::runtime_error(component.name+": "+checked.message);
-                if(plan.i2c && components.size()!=1 && i2c_session_->data().needs_clock_clamp)
+                if(plan.i2c && components.size()!=1 && i2c_session_->data().needs_clock_clamp && !is_board_voltage_profile(python_full_source(plan.document).at("i2c")))
                     throw std::runtime_error("This controller profile owns a clock clamp and requires separate application");
-                if(freeze_memory)plan.memory_originals=catalog_memory_originals(plan.document);plans.push_back(std::move(plan));
+                if(plan.scope==ProfileScope::daily||plan.scope==ProfileScope::scoped){
+                    auto parts=voltage_parts(plan.document,cmd.expert&&plan.scope==ProfileScope::scoped);
+                    for(size_t i=1;i<parts.size();++i){auto rest=plan;rest.document=std::move(parts[i].document);rest.voltage=parts[i].direction;plans.push_back(std::move(rest));}
+                    plan.document=std::move(parts[0].document);plan.voltage=parts[0].direction;
+                }
+                if(freeze_memory)plan.memory_originals=catalog_memory_originals(plan.document);
+                if(i2c_after&&i2c_after->state){auto after=plan;after.i2c=i2c_after;after.voltage=i2c_after->voltage_direction;plans.push_back(std::move(after));}
+                plans.push_back(std::move(plan));
             }
+            catalog_failed_targets_.clear();
             if(!integral_requests.empty()){
                 CatalogPrepared plan;plan.scope=ProfileScope::power_integral;plan.name="Selected power feedback bounds";
                 plan.integral=power_integral_->preview(integral_requests);last_.power_integral=std::make_shared<PowerIntegralData>(power_integral_->data());
@@ -3345,23 +3586,23 @@ class Client final : public IBackend {
             std::stable_sort(plans.begin(),plans.end(),[&](const auto& a,const auto& b){const auto rank=[&](const auto& p){
                 // Preserve the released voltage-before-clocks dependency order.
                 // Qualified controller profiles here acquire no clock hold.
+                if(p.voltage<0)return 35;
                 if(p.i2c)return -6;
                 // iCX retains its floor clamp. Complete ordinary requests first;
                 // final readback must still qualify them under that clamp.
                 if(p.scope==ProfileScope::icx)return 50;
                 if(p.voltage_policy&&p.voltage_policy->selection==voltage_admission)return p.voltage_policy->values?-10:40;
                 if(cmd.expert && p.scope==ProfileScope::scoped)return -8;
-                if(has_voltage_controller){const auto dependency=inspect_profile(p.document);
-                    for(const auto& t:dependency.targets)if(t.compare(0,5,"rail:")==0||t=="voltage:nvvdd-offset"||t.rfind("voltage:msvdd-offset:",0)==0)return -8;}
+                if(p.voltage>0)return -8;
                 if(timing_memory&&p.scope==ProfileScope::timing)return -5;
                 if(p.scope==ProfileScope::curve)return 30;const auto info=inspect_profile(p.document);
                 if(timing_memory)for(const auto& t:info.targets)if(t=="clock:memory"||t=="clock:domain:2")return 25;
-                for(const auto& t:info.targets)if(t=="power:board")return 0;
+                for(const auto& t:info.targets)if(t=="power:board"||t==power_target_name)return 0;
                 for(const auto& t:info.targets)if(t.compare(0,13,"power:policy:")==0)return 20;return 10;};return rank(a)<rank(b);});
             const bool full_origin=std::any_of(loaded.begin(),loaded.end(),[](const auto& c){return is_python_full_profile(c.document);});
             HistoryScope history(*this,"load-profile",[this,&loaded,&cmd,full_origin]{return full_origin?capture_full_document(cmd):history_components(loaded);},!full_origin||cmd.unattended);
-            // Capture selected timing history before entering the helper commit pin.
-            if(std::any_of(plans.begin(),plans.end(),[](const auto& p){return p.timing&&!p.timing->no_change;})){ensure_timing_backup(false);before_history("load-profile",[]{return ProfileJson();});}
+            // Save the timings before the first write of the group.
+            if(std::any_of(plans.begin(),plans.end(),[](const auto& p){return p.timing&&!p.timing->no_change;})){ensure_timing_backup();before_history("load-profile",[]{return ProfileJson();});}
             auto aggregate=std::make_unique<Undo>();aggregate->control=ControlId::count;aggregate->timing_memory_group=timing_memory;remember(*aggregate);aggregate_index=undo_.size()-1;grouped=true;catalog_grouping_=true;catalog_memory_guard_=freeze_memory;
             for(auto& plan:plans){ActionResult action;
                 if(catalog_i2c_plan_){const auto verified=i2c_session_->verify_i2c_profile(*catalog_i2c_plan_);last_.i2c=i2c_session_->data();
@@ -3369,7 +3610,7 @@ class Client final : public IBackend {
                 if(freeze_memory&&!plan.memory_originals.empty())verify_catalog_memory_originals(plan.memory_originals);
                 if(plan.scope==ProfileScope::daily||plan.scope==ProfileScope::python_tuning)action=profile_action(cmd,&plan.document,false,false,freeze_memory?&plan.memory_originals:nullptr);
                 else if(plan.scope==ProfileScope::scoped)action=scoped_action(cmd,&plan.document);
-                else if(plan.scope==ProfileScope::curve){auto fresh=is_python_full_profile(plan.document)?*plan.curve:catalog_curve_command(plan.document);if(fresh.curve_deltas.empty()){action.ok=true;action.message="Curve already matches";}else action=curve_action(fresh,false);}
+                else if(plan.scope==ProfileScope::curve)action=catalog_curve_action(plan);
                 else if(plan.scope==ProfileScope::python_power)action=catalog_power_action(*plan.power,false);
                 else if(plan.scope==ProfileScope::fan)action=fan_profile_action(&plan.document,{});
                 else if(plan.scope==ProfileScope::power_saving){
@@ -3407,7 +3648,7 @@ class Client final : public IBackend {
                     if(entry&&!applied.may_have_changed)undo_.erase(undo_.begin()+*entry);last_.voltage_policies=std::make_shared<VoltagePolicyData>(voltage_policy_->state());
                 }
                 else if(plan.i2c){
-                    std::optional<size_t> entry;const auto journal=[&](const I2cProfileReceipt& receipt){before_history("load-profile",[]{return ProfileJson();});auto saved=std::make_unique<Undo>();saved->control=ControlId::count;saved->catalog_i2c=receipt;remember(*saved);entry=undo_.size()-1;};
+                    std::optional<size_t> entry;const auto journal=[&](const I2cProfileReceipt& receipt){before_history("load-profile",[]{return ProfileJson();});auto saved=std::make_unique<Undo>();saved->control=ControlId::count;saved->catalog_i2c=receipt;saved->voltage_direction=plan.voltage;remember(*saved);entry=undo_.size()-1;};
                     action=i2c_session_->apply_i2c_profile(*plan.i2c,journal);last_.i2c=i2c_session_->data();if(entry&&!action.may_have_changed)undo_.erase(undo_.begin()+*entry);
                     if(action.ok)catalog_i2c_plan_=plan.i2c;
                 }
@@ -3416,12 +3657,11 @@ class Client final : public IBackend {
                     action=i2c_session_->apply_icx_profile(*plan.icx,journal);last_.i2c=i2c_session_->data();if(entry&&!action.may_have_changed)undo_.erase(undo_.begin()+*entry);
                 }
                 else if(plan.scope==ProfileScope::timing){
-                    std::optional<size_t> entry;const auto before=[&](const TimingBatchPlan& saved){TimingHistoryScope pinned(*this);ensure_timing_backup(true);before_history("load-profile",[]{return ProfileJson();});if(!entry){auto u=std::make_unique<Undo>();u->control=ControlId::count;u->catalog_timing=saved;remember(*u);entry=undo_.size()-1;}else undo_[*entry].catalog_timing=saved;};
+                    std::optional<size_t> entry;const auto before=[&](const TimingBatchPlan& saved){ensure_timing_backup();before_history("load-profile",[]{return ProfileJson();});if(!entry){auto u=std::make_unique<Undo>();u->control=ControlId::count;u->catalog_timing=saved;remember(*u);entry=undo_.size()-1;}else undo_[*entry].catalog_timing=saved;};
                     const auto applied=timings_->apply(*plan.timing,before);action.ok=applied.ok;action.may_have_changed=applied.may_have_changed;action.message=applied.message;
                     if(entry){if(applied.undo)undo_[*entry].catalog_timing=applied.undo;else if(!applied.may_have_changed)undo_.erase(undo_.begin()+*entry);}
                     note_timing_edit(applied.undo);
-                    timing_data_.snapshot=timings_->capture();++timing_data_.capture_revision;timing_data_.message=action.message;timing_data_.message_ok=action.ok;
-                    timing_data_.message_source=TimingViewData::Source::other;timing_data_.capture_note.clear();last_.timings=std::make_shared<TimingViewData>(timing_data_);
+                    timing_result(action.ok,action.message);
                 }
                 result.may_have_changed=result.may_have_changed||action.may_have_changed;fold();
                 if(!action.ok)throw std::runtime_error(plan.name+": "+action.message);
@@ -3440,7 +3680,7 @@ class Client final : public IBackend {
                 else if(plan.scope==ProfileScope::voltage_limits){const auto checked=voltage_limits_->verify(*plan.voltage_limits);verified.ok=checked.ok;verified.message=checked.message;}
                 else if(plan.scope==ProfileScope::power_integral){const auto checked=power_integral_->verify(*plan.integral);verified.ok=checked.ok;verified.message=checked.message;last_.power_integral=std::make_shared<PowerIntegralData>(power_integral_->data());}
                 else if(plan.scope==ProfileScope::voltage_policy){auto expected=*plan.voltage_policy;expected.expected=expected.values;const auto checked=voltage_policy_->preview(expected);verified.ok=checked.ok;verified.message=checked.message;last_.voltage_policies=std::make_shared<VoltagePolicyData>(voltage_policy_->state());}
-                else if(plan.scope==ProfileScope::curve){const auto current=catalog_curve_command(plan.document);verified.ok=true;if(is_python_full_profile(plan.document))verified.ok=current.expected_curve_freq_div==plan.curve->expected_curve_freq_div&&same_curve_mapping(plan.curve->expected_curve,current.expected_curve,current.expected_curve_freq_div)&&same_curve_layout(*plan.curve->expected_curve_layout,*current.expected_curve_layout);for(const auto& d:current.curve_deltas){const auto p=std::find_if(current.expected_curve.begin(),current.expected_curve.end(),[&](const auto& x){return x.idx==d.idx;});if(p==current.expected_curve.end()||p->delta_khz!=d.delta_khz)verified.ok=false;}verified.message="Final selected curve deltas or qualified geometry differ";}
+                else if(plan.scope==ProfileScope::curve){const auto current=catalog_curve_command(plan.document);verified.ok=true;if(is_python_full_profile(plan.document))verified.ok=current.expected_curve_freq_div==plan.curve->expected_curve_freq_div&&same_curve_mapping(plan.curve->expected_curve,current.expected_curve,current.expected_curve_freq_div)&&same_curve_layout(*plan.curve->expected_curve_layout,*current.expected_curve_layout);for(const auto& d:current.curve_deltas){const auto p=std::find_if(current.expected_curve.begin(),current.expected_curve.end(),[&](const auto& x){return x.idx==d.idx;});if(p==current.expected_curve.end()||p->delta_khz!=d.delta_khz)verified.ok=false;}dc_offset_range offset{};const auto core=saved_core_offset(plan.document,offset);if(core&&*core!=offset.current)verified.ok=false;verified.message="Final selected curve deltas, core offset or qualified geometry differ";}
                 else if(plan.scope==ProfileScope::timing){dc_gpu_identity id{};const auto fresh=timings_->capture();if(!identity(id))throw std::runtime_error("Final timing identity changed");const auto requests=validate_timing_profile(plan.document,id,fresh);const auto comparison=timings_->preview(requests);verified.ok=comparison.ok&&comparison.no_change;verified.message="Final selected timing fields differ or are stale";}
                 else if(plan.i2c){verified=i2c_session_->verify_i2c_profile(*plan.i2c);last_.i2c=i2c_session_->data();}
                 else if(plan.scope==ProfileScope::icx){verified=i2c_session_->verify_icx_profile(*plan.icx);last_.i2c=i2c_session_->data();}
@@ -3469,21 +3709,22 @@ class Client final : public IBackend {
         if(saved.catalog_integral){if(!power_integral_)return false;const auto checked=power_integral_->verify(*saved.catalog_integral,true);last_.power_integral=std::make_shared<PowerIntegralData>(power_integral_->data());return checked.ok;}
         if(saved.catalog_voltage_policy){if(!voltage_policy_)return false;const auto checked=voltage_policy_->verify(*saved.catalog_voltage_policy,true);last_.voltage_policies=std::make_shared<VoltagePolicyData>(voltage_policy_->state());return checked.ok;}
         if(saved.catalog_timing){if(!timings_)return false;std::vector<TimingRequest> requests;for(const auto& f:saved.catalog_timing->fields)requests.push_back({f.field,f.prior});
-            const auto now=timings_->preview(requests);if(!now.ok||!now.no_change||now.helper_token!=saved.catalog_timing->helper_token||now.slot!=saved.catalog_timing->slot||now.codename!=saved.catalog_timing->codename)return false;
+            const auto now=timings_->preview(requests);if(!now.ok||!now.no_change||now.slot!=saved.catalog_timing->slot||now.codename!=saved.catalog_timing->codename)return false;
             for(const auto& f:saved.catalog_timing->fields){const auto n=std::find_if(now.fields.begin(),now.fields.end(),[&](const auto& x){return x.field==f.field;});if(n==now.fields.end()||n->mask!=f.mask||n->offset!=f.offset||n->reg!=f.reg)return false;}return true;
         }
         if(saved.rail_entry){if(!rail_service_)return false;return rail_undo_current(saved.rail,rail_service_->read());}
         if(saved.advanced_entry&&listed_request(saved.advanced.kind)){auto current=std::make_unique<Undo>();std::string why;bool listed=true;
             if(!listed_capture(saved.advanced,*current,why,&listed))return !listed;
             // The driver may program a clock slightly off the request; its own write already checked that.
-            return saved.advanced.kind==AdvancedKind::direct_clock ? (current->value!=0)==(saved.value!=0) : current->value==saved.value;}
+            return saved.advanced.kind==AdvancedKind::direct_clock ? (current->value!=0)==(saved.value!=0) :
+                saved.advanced.kind==AdvancedKind::power_target ? same_power_target(current->value,saved.value) : current->value==saved.value;}
         if(saved.advanced_entry){auto current=std::make_unique<Undo>();std::string why;return advanced_capture(saved.advanced,*current,why)&&current->value==saved.value&&layout_equal(current->advanced_layout,saved.advanced_layout);}
         if(saved.curve_entry||(saved.control==ControlId::core&&saved.core_curve_captured)){dc_vf_delta_snapshot curve{};dc_vf_layout layout{};std::vector<dc_vf_point> points;std::string why;
             if(!curve_table(curve,points,why,&layout)||!same_curve(curve,saved.curve)||!same_curve_layout(layout,saved.curve_layout)||!same_curve_mapping(saved.curve_points,points,curve.freq_div))return false;
             if(saved.control==ControlId::core){dc_offset_range range{};if(retry(api_.range,gpu_,0u,&range)!=DC_OK||!range.present||!core_restored(saved.value,range))return false;}return true;
         }
         if(saved.control==ControlId::core){dc_offset_range range{};return retry(api_.range,gpu_,0u,&range)==DC_OK&&range.present&&core_restored(saved.value,range);}
-        if(saved.control==ControlId::memory){dc_offset_range range{};dc_mem_offset_scale scale{};const auto step=api_.step?static_cast<int32_t>(api_.step(gpu_)):0;return retry(api_.range,gpu_,2u,&range)==DC_OK&&range.present&&(range.current==saved.value||(step&&range.current==saved.value/step*step))&&retry(api_.scale,gpu_,&scale)==DC_OK&&scale.scale==saved.scale;}
+        if(saved.control==ControlId::memory){dc_offset_range range{};const auto step=api_.step?static_cast<int32_t>(api_.step(gpu_)):0;return retry(api_.range,gpu_,2u,&range)==DC_OK&&range.present&&(range.current==saved.value||(step&&range.current==saved.value/step*step));}
         if(saved.control==ControlId::boost){int32_t current=0;return retry(api_.boost,gpu_,&current)==DC_OK&&current==saved.value;}
         if(saved.control==ControlId::fan){
             dc_gpu_identity fan_id{};dc_fan_state live{};live.size=sizeof(live);
@@ -3502,9 +3743,10 @@ class Client final : public IBackend {
     }
 
     bool hold_owned() const { return tuning_ && tuning_->state().maintenance_needed(); }
-    // Board power, policies, fan and memory offset leave the held point and its headroom alone.
+    // Board power, policies, fan, memory offset and timings leave the held point and its headroom alone.
     static bool hold_compatible_undo(const Undo& u) {
-        if (u.curve_entry || u.core_curve_captured || u.advanced_entry || u.rail_entry || u.catalog_timing || u.catalog_icx ||
+        if ((u.advanced_entry && u.advanced.kind==AdvancedKind::power_target) || u.catalog_timing) return true;
+        if (u.curve_entry || u.core_curve_captured || u.advanced_entry || u.rail_entry || u.catalog_icx ||
             u.catalog_i2c || u.catalog_integral || u.catalog_voltage_policy || u.catalog_voltage_tables || u.catalog_voltage_limits ||
             u.catalog_power_saving || u.catalog_clock_gating || u.max_hold_only || u.takes_hold) return false;
         if (u.control==ControlId::power || u.control==ControlId::fan || u.control==ControlId::memory) return true;
@@ -3516,9 +3758,59 @@ class Client final : public IBackend {
     bool hold_compatible(const Command& cmd) const {
         using Op=Command::Operation;
         if (cmd.operation==Op::apply || cmd.operation==Op::stock)
-            return !cmd.rail && !cmd.advanced && (cmd.power_policy || cmd.control==ControlId::power || cmd.control==ControlId::fan || cmd.control==ControlId::memory);
+            return !cmd.rail && (cmd.advanced ? cmd.advanced->kind==AdvancedKind::power_target : cmd.power_policy || cmd.control==ControlId::power || cmd.control==ControlId::fan || cmd.control==ControlId::memory);
         if (cmd.operation==Op::undo) return !undo_.empty() && hold_compatible_undo(undo_.back());
         return cmd.operation==Op::load_profile || cmd.operation==Op::apply_scoped_profile || cmd.operation==Op::apply_catalog_profile;
+    }
+    // Writes that leave the point of Boost Lock+ the highest one. A core offset moves
+    // every point alike, so the held clock follows it.
+    bool keeps_max_point(const Command& cmd) const {
+        using Op=Command::Operation;
+        switch (cmd.operation) {
+        case Op::save_profile: return true;
+        case Op::apply: case Op::stock:
+            return hold_compatible(cmd) || (!cmd.rail && !cmd.advanced && !cmd.power_policy && cmd.control==ControlId::core);
+        case Op::undo: {
+            if (undo_.empty()) return true;
+            const auto& u=undo_.back();
+            return hold_compatible_undo(u) || (u.control==ControlId::core && !u.curve_entry && !u.advanced_entry && !u.rail_entry && !u.max_hold_only && !u.takes_hold);
+        }
+        default: return is_timing_operation(cmd.operation);
+        }
+    }
+    // While the clock is kept steady, the card carries requests that are not the user's. What captures,
+    // compares or changes the curve or a voltage limit waits until they are off; the rest leaves them alone.
+    bool keeps_steady(const Command& cmd) const {
+        using Op=Command::Operation;
+        switch (cmd.operation) {
+        case Op::release_hold: case Op::hold_max_point: case Op::reset_controls: // these take them off themselves
+        case Op::restore_raised_limits: case Op::keep_raised_limits: case Op::set_xoc: case Op::set_rail_mode:
+        case Op::frequency_lock_refresh: case Op::read_tuning_support:
+        case Op::refresh_perf_diagnostics: case Op::refresh_power_arbitration:
+        case Op::power_integral_read: case Op::voltage_policy_read: case Op::voltage_tables_read: case Op::voltage_limits_read:
+        case Op::power_saving_read: case Op::clock_gating_read: case Op::power_weights_read: case Op::power_weights_preview:
+        case Op::power_weights_inspect: case Op::maxwell_power_read: case Op::maxwell_power_preview:
+        case Op::firmware_feedback_preview: case Op::pascal_clock_read: case Op::pascal_timing_read:
+            return true;
+        case Op::gpu_task: return !cmd.enabled;
+        case Op::apply: case Op::stock: return hold_compatible(cmd);
+        case Op::undo: return undo_.empty() || hold_compatible_undo(undo_.back());
+        default: return is_timing_operation(cmd.operation) || is_i2c_operation(cmd.operation);
+        }
+    }
+    // Runs this write without the hold of Boost Lock+, which is asked for again afterwards.
+    ActionResult make_way(const Command& cmd) {
+        const auto boost=[this]() -> std::optional<int32_t> { int32_t now=0; if (!api_.boost || retry(api_.boost,gpu_,&now)!=DC_OK) return {}; return now; };
+        const auto before=boost();
+        const auto way=yield_hold(); if (!way.ok) return way;
+        auto done=execute_request(cmd); done.may_have_changed|=way.may_have_changed;
+        // The hold follows a voltage limit that the user set anew, also with a profile or Undo.
+        if (tuning_ && boost()!=before) { tuning_->follow_limit(); last_.tuning=tuning_->state(); }
+        return done;
+    }
+    ActionResult yield_hold() {
+        const auto r=tuning_->yield(); last_.tuning=tuning_->state();
+        ActionResult out; out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message; return out;
     }
     // Limits raised by another window's hold or left by a crashed one are nobody's choice:
     // profiles take the values from before.
@@ -3529,9 +3821,18 @@ class Client final : public IBackend {
         const auto* raise=state.marker.outside();
         return raise ? std::optional<HeadroomRaise>(*raise) : std::nullopt;
     }
+    // The same for the raise of this window's own hold. Throws when it cannot be told.
+    std::optional<HeadroomRaise> own_raise() {
+        const auto reader = api_.rails.hold ? api_.rails.hold : api_.tuning.headroom_record;
+        if (!reader && !(tuning_ && tuning_->state().headroom)) return {};
+        dc_rails_hold_record hold{}; hold.size = sizeof(hold);
+        if (!reader || retry(reader, gpu_, &hold) != DC_OK)
+            throw std::runtime_error("The limits a V/F hold may have raised could not be read; rail limits were not saved. Try again or release the hold");
+        return hold.present ? std::optional<HeadroomRaise>(headroom_raise(hold)) : std::nullopt;
+    }
     ActionResult release_hold() {
         ActionResult out; out.ok=true;
-        if (!tuning_ || !maintenance_needed()) { out.message="No owned V/F hold"; return out; }
+        if (!tuning_ || (!maintenance_needed() && !tuning_->state().yielded)) { out.message="No owned V/F hold"; return out; }
         const auto r=tuning_->release(); last_.tuning=tuning_->state();
         out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message; return out;
     }
@@ -3562,7 +3863,12 @@ class Client final : public IBackend {
             out.ok=last_.frequency.tables_current || last_.frequency.legacy_known;
             out.message=last_.frequency.message; return out;
         }
-        const bool legacy=cmd.operation==Command::Operation::frequency_legacy_p0_max_fan;
+        if (cmd.operation==Command::Operation::frequency_adaptive_clocking) {
+            const auto r=frequency_->set_adaptive(cmd.enabled); last_.frequency=frequency_->data();
+            out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message; return out;
+        }
+        const bool with_fan=cmd.operation==Command::Operation::frequency_legacy_p0_max_fan;
+        const bool legacy=with_fan || cmd.operation==Command::Operation::frequency_legacy_p0;
         if (legacy ? (!last_.frequency.legacy_known || !last_.frequency.legacy_available) : !last_.frequency.nvml_capable) {
             out.message=last_.frequency.message; return out;
         }
@@ -3592,27 +3898,27 @@ class Client final : public IBackend {
         }
         // Capture the fan Undo before changing either half of this combined action.
         dc_fan_snapshot fan_before{};
-        if (legacy) {
+        if (with_fan) {
             dc_fan_capabilities caps{}; caps.size=sizeof(caps);
             if (!api_.fan_set || !api_.fan_restore || retry(api_.fan_caps,gpu_,&caps)!=DC_OK || !caps.manual ||
                 caps.min>100 || caps.max!=100 || !capture_fan(fan_before)) {
                 out.message="Fresh manual fan capability and captured requests are required for P0 + maximum fan"; return out;
             }
         }
-        if(legacy)before_history("p0-max-fan",[this]{return history_fan();});
+        if(with_fan)before_history("p0-max-fan",[this]{return history_fan();});
         std::string i2c_released;
         if (i2c_session_ && i2c_session_->holds_clock()) {
             out=i2c_session_->release(); last_.i2c=i2c_session_->data(); if (!out.ok) return out;
             i2c_released="I2C: "+out.message+"; ";
         }
-        if (tuning_ && tuning_->state().maintenance_needed()) { out=release_hold(); if (!out.ok) { out.message=i2c_released+out.message; return out; } drop_released_hold_entries(); }
+        if (tuning_ && (tuning_->state().maintenance_needed() || tuning_->state().yielded)) { out=release_hold(); if (!out.ok) { out.message=i2c_released+out.message; return out; } drop_released_hold_entries(); }
         const bool retained_legacy=frequency_->data().ownership.mode==FrequencyLockMode::legacy_p0 &&
             frequency_->data().ownership.confirmed && !frequency_->data().ownership.recovery;
         const auto r=legacy ? frequency_->hold_legacy_p0() :
             cmd.operation==Command::Operation::frequency_lock_max ? frequency_->lock_max() :
             frequency_->apply(cmd.frequency_min_mhz,cmd.frequency_max_mhz);
         last_.frequency=frequency_->data(); out.ok=r.ok; out.may_have_changed|=r.may_have_changed; out.message=i2c_released+r.message;
-        if (legacy && out.ok) {
+        if (with_fan && out.ok) {
             // The established fan path independently captures and verifies its
             // request immediately before writing, retaining its typed Undo.
             Command fan; fan.operation=Command::Operation::apply; fan.control=ControlId::fan; fan.value=100;
@@ -3684,6 +3990,139 @@ class Client final : public IBackend {
         ++hold_request_serial_;
         const auto r=tuning_->hold(6,static_cast<uint32_t>(std::llround(point->volt_mv*1000)),cmd.hold_headroom,cmd.headroom_margin_mv,xoc,allow_skipped_headroom);
         last_.tuning=tuning_->state(); out.ok=r.ok; out.may_have_changed|=r.may_have_changed; out.message=r.message; return out;
+    }
+    // Boost Lock+: the highest clock of the curve at a voltage the card allows now, at the lowest
+    // voltage that has it. Limits are not raised for it. steady: see steady_clock.h.
+    struct MaxPoint { dc_vf_point point{}; double ceiling_mv=0; std::optional<SteadyPlan> plan; };
+    std::optional<MaxPoint> find_max_point(double cap_mv, bool steady, std::string& why) {
+        dc_vf_delta_snapshot snap{}; std::vector<dc_vf_point> points;
+        if (!curve_table(snap,points,why)) { why="The highest V/F point is not held: the curve or GPU identity is unavailable. "+why; return {}; }
+        const auto ceiling=max_hold_ceiling_mv();
+        if (!ceiling) { why="The highest V/F point is not held: the voltage limit cannot be read"; return {}; }
+        const double cap=cap_mv>0 ? std::min(cap_mv,*ceiling) : *ceiling;
+        const dc_vf_point* point=nullptr;
+        for (const auto& p:points)
+            if (p.volt_mv>0 && p.volt_mv<=cap && p.freq_mhz>0 && (!point || p.freq_mhz>point->freq_mhz || (p.freq_mhz==point->freq_mhz && p.volt_mv<point->volt_mv))) point=&p;
+        if (!point) { why="The highest V/F point is not held: no curve point is within the voltage limit"; return {}; }
+        MaxPoint found{*point,*ceiling,{}};
+        if (steady && !(found.plan=steady_plan(points,snap.freq_div,point->volt_mv,why))) { why="The clock is not kept steady: "+why; return {}; }
+        return found;
+    }
+    // The voltage boost at 100 %, if that brings a higher point of the curve within the voltage limit.
+    // Otherwise it is put back. Its Undo entry is that of the user's own request.
+    std::optional<MaxPoint> boost_max_point(const MaxPoint& now, ActionResult& out) {
+        int32_t percent=0;
+        if (!api_.boost || !api_.boost_set || retry(api_.boost,gpu_,&percent)!=DC_OK || percent<0 || percent>=100) return {};
+        ActionResult wrote;
+        try { wrote=execute_request({Command::Operation::apply,ControlId::boost,100}); }
+        catch (const std::exception&) { return {}; }  // no backup of the request now, so it is not written
+        out.may_have_changed|=wrote.may_have_changed;
+        std::string why;
+        for (int attempt=0; wrote.ok && attempt<10; ++attempt) {  // the driver may show the new limit a moment later
+            if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (auto higher=find_max_point(0,true,why); higher && higher->point.freq_mhz>now.point.freq_mhz) return higher;
+        }
+        if (wrote.may_have_changed) undo_max_point_boost();
+        return {};
+    }
+    void undo_max_point_boost() {
+        if (undo_.empty() || undo_.back().control!=ControlId::boost) return;
+        Command undo; undo.operation=Command::Operation::undo; execute_request(undo);
+    }
+    ActionResult max_point_action(double cap_mv, bool steady) {
+        ActionResult out;
+        // Not when the hold only comes back after a write: that may have been the user's own voltage boost.
+        const bool kept=tuning_ && tuning_->state().steady_kept, first=steady && !kept;
+        const bool was_steady=tuning_ && tuning_->state().steady; const double flat_mhz=was_steady ? tuning_->state().steady_mhz : 0;
+        // The curve is needed as the user set it. The hold only makes way in here, so that it can still come
+        // back if a step fails.
+        if (tuning_ && tuning_->state().steady) { out=yield_hold(); if (!out.ok) return out; out.ok=false; out.message.clear(); }
+        const bool released=out.may_have_changed;
+        dc_gpu_identity id{}; std::string why;
+        if (!tuning_ || !identity(id)) { out.message="The highest V/F point is not held: the GPU identity is unavailable"; return out; }
+        auto top=find_max_point(cap_mv,steady,why);
+        // The driver may show the flat part a moment longer, and its lowest point is not the highest one.
+        for (int attempt=0; attempt<4 && was_steady && top && std::abs(top->point.freq_mhz-flat_mhz)<=1; ++attempt) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(40)); top=find_max_point(cap_mv,steady,why);
+        }
+        if (!top) { out.message=why; return out; }
+        // A lock of another owner refuses the hold, so nothing is raised for it.
+        bool unread=false; const bool free=!first || hold_owned() || locks_clear(why,false,unread);
+        const bool raised=tuning_->state().headroom;
+        if (hold_owned()) { out=yield_hold(); if (!out.ok) return out; }
+        out.may_have_changed|=released;
+        if (raised) {
+            // The hold before had raised the voltage limits, and the point was chosen within those. The
+            // driver may show the lower limit a moment later.
+            const double ceiling=top->ceiling_mv;
+            for (int attempt=0; attempt<4 && top && top->ceiling_mv>=ceiling; ++attempt) {
+                if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                top=find_max_point(cap_mv,steady,why);
+            }
+            if (!top) { out.ok=false; out.message=why; return out; }
+        }
+        bool boosted=false;
+        if (first && free) if (auto higher=boost_max_point(*top,out)) { top=std::move(higher); cap_mv=0; boosted=true; }
+        const auto& point=top->point; auto& plan=top->plan;
+        ++hold_request_serial_; drop_released_hold_entries();
+        const auto before=tuning_->state();
+        TuningResult r; r.ok=true;
+        const auto step=[&](const TuningResult& next){ r.ok=next.ok; r.may_have_changed|=next.may_have_changed; r.message=next.message; return next.ok; };
+        for (int attempt=0; plan && step(tuning_->flatten(*plan)); ++attempt) {
+            std::string off; std::optional<SteadyPlan> corrected;
+            if (steady_top(*plan,corrected,off)) break;
+            if (!corrected || attempt==3) { r.ok=false; r.message="The clock is not kept steady: the top of the V/F curve did not become flat"+off; break; }
+            if (!step(tuning_->yield())) break;  // back to the user's own curve in between, so that the record always fits
+            plan=std::move(corrected);
+        }
+        if (r.ok) {
+            const bool held=step(tuning_->hold(6,static_cast<uint32_t>(std::llround(point.volt_mv*1000)),false,0,false));
+            // The first voltage limit stays the upper bound when the hold is taken again.
+            tuning_->mark_max_point(cap_mv>0 ? cap_mv : top->ceiling_mv);
+            if (held && plan) step(tuning_->raise_floor());
+        }
+        tuning_->mark_steady(r.ok ? steady : kept);
+        if (!r.ok) {
+            const auto undone=tuning_->yield(); r.may_have_changed|=undone.may_have_changed; if (!undone.ok) r.message+="; "+undone.message;
+            tuning_->resume_yield(before);  // one that was only to come back may still do so
+        }
+        last_.tuning=tuning_->state(); out.ok=r.ok; out.may_have_changed|=r.may_have_changed; out.message=r.message;
+        if (r.ok) {
+            char text[128];
+            // The loss is small on an ordinary curve, but not where it drops steeply just below the held point.
+            if (plan) std::snprintf(text,sizeof(text),"Clock kept steady: %.0f MHz at %.0f mV, %.0f MHz below the top of the curve",plan->mhz,point.volt_mv,std::max(0.0,point.freq_mhz-plan->mhz));
+            else std::snprintf(text,sizeof(text),"Highest V/F point held: %.0f MHz at %.0f mV",point.freq_mhz,point.volt_mv);
+            out.message=text;
+        }
+        if (boosted && r.ok) out.message+="; voltage boost raised to 100 %";
+        else if (boosted && !maintenance_needed()) undo_max_point_boost();
+        return out;
+    }
+    std::optional<SteadyPlan> steady_plan(const std::vector<dc_vf_point>& points, uint32_t freq_div, double hold_mv, std::string& why) {
+        uint32_t step=0; int32_t measured=0; dc_request_envelopes bounds{}; bounds.size=sizeof(bounds);
+        if (retry(api_.clock_step,gpu_,&step,&measured)!=DC_OK) step=0;
+        if (retry(api_.envelopes,&bounds)!=DC_OK) bounds.max_abs_delta_khz=0;
+        dc_rails_limit_set limits{}; limits.size=sizeof(limits); dc_rails_state_set state{}; state.size=sizeof(state); int32_t floor_uv=0;
+        if (retry(api_.rails.limits,gpu_,&limits)!=DC_OK || !(limits.present&1u) || !limits.rails[0].has_base || !exact_rail_uv(limits.rails[0].fields[3],floor_uv) ||
+            retry(api_.rails.state,gpu_,&state)!=DC_OK || !(state.present&1u)) { why="the core voltage limits cannot be read"; return std::nullopt; }
+        return plan_steady(points,freq_div,step,bounds.max_abs_delta_khz,hold_mv,floor_uv,state.rails[0].vmin,why);
+    }
+    // The evaluated curve is one clock from the start of the flat part up. Otherwise: a plan that makes up
+    // for the difference, if there is one, and the first point that is off.
+    bool steady_top(const SteadyPlan& plan, std::optional<SteadyPlan>& corrected, std::string& off) {
+        auto snap=std::make_unique<dc_vf_delta_snapshot>(); std::vector<dc_vf_point> points; std::string why;
+        bool read=false;
+        for (int attempt=0; attempt<5; ++attempt) {  // the driver may evaluate the curve a moment later
+            if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            if (!(read=curve_table(*snap,points,why))) continue;
+            const auto wrong=std::find_if(points.begin(),points.end(),[&](const auto& p){ return p.volt_mv>=plan.from_mv && std::abs(p.freq_mhz-plan.mhz)>1; });
+            if (wrong==points.end()) return true;
+            char text[96]; std::snprintf(text,sizeof(text)," (%.0f mV: %.0f instead of %.0f MHz)",wrong->volt_mv,wrong->freq_mhz,plan.mhz); off=text;
+        }
+        uint32_t grid=0; int32_t measured=0; dc_request_envelopes bounds{}; bounds.size=sizeof(bounds);
+        if (read && retry(api_.clock_step,gpu_,&grid,&measured)==DC_OK && retry(api_.envelopes,&bounds)==DC_OK)
+            corrected=correct_steady(plan,points,snap->freq_div,grid,bounds.max_abs_delta_khz);
+        return false;
     }
     std::optional<double> max_hold_ceiling_mv() {
         if (!api_.rails.limits || !api_.hold_ceiling) return std::nullopt;
@@ -3859,7 +4298,9 @@ class Client final : public IBackend {
                 okay=false; report("V/F point hold",false,"Hold skipped: "+capture_error);
             } else {
                 hold.expected_curve_freq_div=updated.freq_div;
-                const auto r=hold_action(hold,true);
+                const auto before=tuning_->state(); const auto r=hold_action(hold,true);
+                // Refused: a hold that made way for Max it still comes back.
+                if (!maintenance_needed()) { tuning_->resume_yield(before); last_.tuning=tuning_->state(); }
                 okay=okay && r.ok; result.may_have_changed|=r.may_have_changed;
                 // A group that took the hold is not hold-compatible, so its Undo releases the hold first.
                 if (r.may_have_changed && tuning_->state().maintenance_needed()) {
@@ -3879,16 +4320,18 @@ class Client final : public IBackend {
     }
     ActionResult reset_action() {
         ActionResult out; std::string why;
+        timing_keep_=false; timing_kept_.clear();
         if (!api_.reset_all || !api_.lock || !api_.unlock || api_.lock(gpu_)!=DC_OK) { out.message="Reset interfaces unavailable"; return out; }
         struct Unlock { CoreApi& a; dc_gpu* g; ~Unlock(){a.unlock(g);} } lock{api_,gpu_};
         dc_gpu_identity id{}; if (!identity(id)) { out.message="GPU identity unavailable"; return out; }
         std::string i2c_failure; // An unreachable controller keeps its own request. Only a held clock stands in the way of the rest.
-        if (i2c_session_ && i2c_session_->owned()) {
+        const bool board_voltages=i2c_session_ && i2c_session_->board_selected(); // these follow the clocks below
+        if (i2c_session_ && i2c_session_->owned() && !board_voltages) {
             out=i2c_session_->release(); last_.i2c=i2c_session_->data();
             if (!out.ok && i2c_session_->holds_clock()) return out;
             if (!out.ok) i2c_failure=out.message;
         }
-        if (maintenance_needed()) { out=release_hold(); if (!out.ok) return out; }
+        if (maintenance_needed() || (tuning_ && tuning_->state().yielded)) { out=release_hold(); if (!out.ok) return out; }
         bool xoc=false; if (!effective_xoc(xoc)) { out.ok=false; out.message="XOC state unavailable"; return out; }
         const auto fresh=read(true); Undo saved{}; saved.control=ControlId::count; std::string omitted;
         bool core_captured=false;
@@ -3899,11 +4342,11 @@ class Client final : public IBackend {
             Undo fan{}; fan.control=c; ProfileItem item;
             if (c==ControlId::fan ? api_.fan_restore && captured([&]{ return capture_fan(fan.fan); }) : captured([&]{ return profile_item(c,nullptr,item,why); }))
                 saved.group.push_back(c==ControlId::fan ? fan : item.undo);
-            else { if (!omitted.empty()) omitted+=", "; omitted+=label(c); }
+            else if (fresh.controls[static_cast<size_t>(c)].availability!=Availability::unsupported) { if (!omitted.empty()) omitted+=", "; omitted+=label(c); }
             if (c==ControlId::core) core_captured=!saved.group.empty();
         }
         Undo curve{}; curve.control=ControlId::count; curve.curve_entry=true;
-        if (!core_captured) { if (captured([&]{ return curve_table(curve.curve,curve.curve_points,why,&curve.curve_layout); })) saved.group.push_back(curve); else { if (!omitted.empty()) omitted+=", "; omitted+="V/F curve"; } }
+        if (!core_captured) { if (captured([&]{ return curve_table(curve.curve,curve.curve_points,why,&curve.curve_layout); })) saved.group.push_back(curve); else if (!pre_pascal_architecture()) { if (!omitted.empty()) omitted+=", "; omitted+="V/F curve"; } }
         for (const auto& a:fresh.advanced_controls) { Undo u{};
             if (captured([&]{ return listed_request(a.id.kind) ? listed_capture(a.id,u,why) : advanced_capture(a.id,u,why) && advanced_preflight(a.id,u.value,u,why); })) saved.group.push_back(u);
             else { if (!omitted.empty()) omitted+=", "; omitted+=a.label; } }
@@ -3919,12 +4362,17 @@ class Client final : public IBackend {
         PolicyInputs inputs{this,power_statics()}; out.may_have_changed=true;
         dc_status status=DC_E_FAILED;
         before_full_history("reset-all");
+        if (board_voltages) i2c_session_->reset_board(true); // whatever fails here is tried again, and reported, below
         try { status=api_.reset_all(gpu_,confirm_clamp,this,policy_inputs,&inputs,reset_statics,this,xoc?1:0,steps.data(),static_cast<uint32_t>(steps.size()),&count,&writes,&error); }
         catch (...) { count=0; }
         out.ok=status==DC_OK && count<=steps.size() && i2c_failure.empty(); out.message.clear();
         if (!i2c_failure.empty()) { out.message="\nI2C controller: "+i2c_failure; out.steps.push_back({"I2C controller",false,i2c_failure}); }
         if (count<=steps.size()) for (uint32_t i=0;i<count;++i) { out.ok=out.ok && steps[i].ok!=0; out.message+="\n"+std::string(steps[i].name)+": "+steps[i].message;
             out.steps.push_back({steps[i].name,steps[i].ok!=0,steps[i].message}); }
+        if (board_voltages) {
+            const auto board=i2c_session_->reset_board(false); last_.i2c=i2c_session_->data();
+            out.ok=out.ok && board.ok; out.message+="\nI2C voltages: "+board.message; out.steps.push_back({"I2C voltages",board.ok,board.message});
+        }
         // Keep only changed or unreadable requests. An untouched field does not
         // become ours to replay merely because Reset inspected it.
         if (!saved.group.empty() && !undo_.empty()) {
@@ -3944,6 +4392,17 @@ class Client final : public IBackend {
             };
             auto& group=undo_.back().group;
             group.erase(std::remove_if(group.begin(),group.end(),unchanged),group.end());
+            // Which way Reset moved each voltage, for the order Undo sends them in.
+            for (auto& item:group) {
+                std::optional<int64_t> now; int64_t was=item.value;
+                if (item.rail_entry) { was=item.rail.requested_uv; now=rail_now[static_cast<size_t>(item.rail.rail)].fields[item.rail.field].requested_uv; }
+                else if (item.advanced_entry) {
+                    const auto kind=item.advanced.kind; Undo after{};
+                    if (kind==AdvancedKind::driver_voltage ? listed_capture(item.advanced,after,why) :
+                        (kind==AdvancedKind::nvvdd || kind==AdvancedKind::msvdd) && advanced_capture(item.advanced,after,why)) now=after.value;
+                } else if (item.control==ControlId::boost && !item.curve_entry) { ProfileItem after; if (profile_item(ControlId::boost,nullptr,after,why)) now=after.undo.value; }
+                if (now && *now!=was) item.voltage_direction=*now>was ? 1 : -1;
+            }
             // Reset also returned policies nobody had pinned in this session. Undo sends those that can be sent back.
             for (auto& item:group) if (item.control==ControlId::power)
                 for (const auto& row:item.power.rows)
@@ -3964,122 +4423,131 @@ class Client final : public IBackend {
             note_timing_edit(item.group,issued); note_timing_edit(item.completed,issued);
         }
     }
-    void note_timing_edit(const std::optional<TimingBatchPlan>& issued) {
+    // Any timing write other than Keep applying itself ends what that keeps.
+    void note_timing_edit(const std::optional<TimingBatchPlan>& issued, bool keeping=false) {
         if (!issued) return;
         if (timing_undo_) note_timing_writes(*timing_undo_,*issued);
         note_timing_edit(undo_,*issued);
+        if (!keeping) timing_kept_.clear();
+    }
+    static constexpr const char* no_timings="The memory timings of this card are unavailable";
+    void publish_timings() {
+        timing_data_.undo_available=timing_undo_.has_value();
+        timing_data_.keep_applying=timing_keep_;
+        timing_data_.initial.clear();
+        if (timings_ && timings_->initial_snapshot()) for (const auto& field:timings_->initial_snapshot()->fields)
+            if (const auto value=timing_value(*timings_->initial_snapshot(),field.name)) timing_data_.initial.push_back({field.name,*value});
+        last_.timings=std::make_shared<TimingViewData>(timing_data_);
+    }
+    void read_timings() {
+        if (!timings_) { timing_data_.available=false; timing_data_.read_error=no_timings; return; }
+        auto fresh=timings_->capture();
+        timing_data_.read_error=fresh.ok ? std::string() : fresh.message;
+        if (fresh.ok) { timing_data_.snapshot=std::move(fresh); timing_data_.driver={TimingDriverStatus::ready,{}}; }
+        else if (api_.timing_driver_info) timing_data_.driver=api_.timing_driver_info();
+    }
+    void timing_result(bool ok, const std::string& message) {
+        read_timings();
+        timing_data_.message=message; timing_data_.message_ok=ok; ++timing_data_.revision;
+        publish_timings();
+    }
+    // Every poll reads the registers. Clocks and identity are read with them only
+    // when something differs from the values on the page.
+    void poll_timings() {
+        if (!timings_ || !timing_device_) { if (timing_data_.available) { read_timings(); publish_timings(); } return; }
+        const auto& shown=timing_data_.snapshot;
+        const auto words=timing_device_->read();
+        const auto& t=last_.telemetry;
+        // The same failure as on the page, usually no driver: nothing new to find out.
+        if (!words.ok && !words.error.empty() && words.error==timing_data_.read_error) { publish_timings(); return; }
+        const bool same=words.ok && shown.ok && timing_data_.read_error.empty() && words.words.size()==shown.broadcast.size() &&
+            std::equal(words.words.begin(),words.words.end(),shown.broadcast.begin(),[](const auto& a,const auto& b){return a.first==b.name&&a.second==b.value;}) &&
+            last_.telemetry_valid && (t.present&DC_T_PSTATE) && (t.present&DC_T_MEM) && shown.pstate_after==t.pstate && shown.memory_after_mhz==t.mem &&
+            // Values read while the clocks were still changing count for neither state.
+            ((t.pstate!=0 && t.pstate!=2) || (shown.memory_clock_stable && shown.pstate_before==shown.pstate_after));
+        if (!same) read_timings();
+        if (timing_keep_ && !timing_kept_.empty() && timing_data_.read_error.empty() && timing_data_.snapshot.top_band &&
+            std::any_of(timing_kept_.begin(),timing_kept_.end(),[&](const auto& kept){return timing_value(timing_data_.snapshot,kept.field)!=kept.value;}))
+            keep_timings();
+        publish_timings();
+    }
+    void keep_timings() {
+        const auto result=timings_->apply(timings_->preview(timing_kept_));
+        note_timing_edit(result.undo,true);
+        read_timings();
+        if (result.ok) timing_keep_failures_=0;
+        else if (++timing_keep_failures_<3) return;
+        else { timing_keep_=false; timing_keep_failures_=0; }
+        timing_data_.message=result.ok ? "The card had loaded other timings; yours were applied again" : "Keep applying was turned off. "+result.message;
+        timing_data_.message_ok=result.ok; ++timing_data_.revision;
     }
     ActionResult timing_action(const Command& cmd) {
+        using Operation=Command::Operation;
         ActionResult out;
-        const auto filed_revision=timing_data_.capture_revision;
-        auto publish = [&] {
-            timing_data_.undo_available = timing_undo_.has_value();
-            timing_data_.initial_available = timings_ && timings_->initial_snapshot().has_value();
-            timing_data_.identity=opened_;
-            if(timing_data_.snapshot.ok && !timing_data_.snapshot.helper_token.empty()) timing_data_.helper_token=timing_data_.snapshot.helper_token;
-            last_.timings = std::make_shared<TimingViewData>(timing_data_);
-        };
-        if (cmd.operation == Command::Operation::timings_select_helper || cmd.operation==Command::Operation::timings_forget_helper) {
-            if (timing_undo_) { out.message = "Undo the selected timing edit before changing helpers"; return out; }
-            if(timing_owner_!=TimingOwner::none||timing_data_.capture_hold_pending||timing_data_.capture_workload_pending||timing_data_.capture_running||(timing_cuda_&&timing_cuda_->pending())){out.message="Release owned timing capture resources before changing helpers";return out;}
-            if(cmd.operation==Command::Operation::timings_forget_helper){timing_backup_token_.clear();timing_backup_path_.clear();timings_.reset();timing_transport_.reset();timing_data_={};out.ok=true;out.message="Timing helper cleared; saved registration may now be forgotten";publish();return out;}
-            if (cmd.timing_helper_path.empty()) { out.message = "Select an absolute nvtune helper path"; return out; }
-            auto transport = make_timing_transport(cmd.timing_helper_path);
-            std::string why;
-            if (!transport || !transport->pin(why)) { out.message = why.empty() ? "Helper could not be opened" : why; return out; }
-            const auto helper_token=transport->token(); transport->unpin();
-            timing_backup_token_.clear();timing_backup_path_.clear();timings_.reset(); timing_transport_ = std::move(transport); timing_data_ = {};
-            timing_data_.helper_path = cmd.timing_helper_path;
-            timing_data_.helper_token=helper_token;
-            TimingsApi a; a.identity=api_.identity; a.telemetry=api_.telemetry; a.capabilities=api_.capabilities; a.lock=api_.lock; a.unlock=api_.unlock;
-            timings_ = std::make_unique<TimingsService>(a,gpu_,opened_,*timing_transport_);
-            out.ok=true; out.message="Timing helper selected; Read fields captures this adapter";
-        } else if (cmd.operation==Command::Operation::timings_release_capture_hold) { out=release_timing_capture_resources();
-        } else if (!timings_) { out.message="Choose the nvtune helper first";
-        } else if (cmd.operation==Command::Operation::timings_capture_p0) { out=capture_p0(cmd);
-        } else if (cmd.operation == Command::Operation::timings_read) {
-            timing_data_.preview.reset();
-            timing_data_.batch_preview.reset(); ++timing_data_.capture_revision;
-            auto fresh=timings_->capture(); out.ok=fresh.ok; out.message=fresh.message;
-            if (fresh.ok) timing_data_.snapshot=std::move(fresh);
-            else { timing_data_.snapshot.ok=false; timing_data_.snapshot.message=out.message; }
-        } else if (cmd.operation == Command::Operation::timings_preview) {
-            timing_data_.batch_preview.reset();
-            timing_data_.preview=timings_->preview(cmd.timing_field,cmd.timing_value);
-            out.ok=timing_data_.preview->ok; out.message=timing_data_.preview->message;
-        } else if (cmd.operation == Command::Operation::timings_apply) {
-            if (!timing_data_.preview || !timing_data_.preview->ok || timing_data_.preview->field!=cmd.timing_field || timing_data_.preview->value!=cmd.timing_value) {
-                out.message="Preview the selected field and value before Apply";
-            } else {
-                const auto earlier=timing_undo_;
-                // Command::enabled carries the "Write despite range warnings" box.
-                const auto r=timings_->apply(*timing_data_.preview,[&](const TimingPlan& p) { TimingHistoryScope pinned(*this);ensure_timing_backup(true);before_full_history("timing-write");merge_timing_undo(timing_undo_,timing_undo_record(p)); publish(); },cmd.enabled?TimingRange::user_override:TimingRange::enforce);
-                out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message;
-                if (!r.may_have_changed) timing_undo_=earlier;
-                else if (r.undo) note_timing_edit(timing_undo_record(*r.undo));
-                timing_data_.preview.reset();
-                if (r.may_have_changed) timing_data_.snapshot=timings_->capture();
-            }
-        } else if (cmd.operation == Command::Operation::timings_undo) {
-            if (!timing_undo_) { out.message="No timing edit to undo";
-            } else {
-                const auto r=timings_->restore(*timing_undo_);
-                out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message;
-                note_timing_edit(r.undo);
-                if (r.ok) timing_undo_.reset();
-                timing_data_.preview.reset(); timing_data_.batch_preview.reset();
-                timing_data_.snapshot=timings_->capture(); ++timing_data_.capture_revision;
-            }
-        } else if (cmd.operation == Command::Operation::timings_preview_batch) {
-            timing_data_.preview.reset();
-            if (!cmd.timing_editor) { out.message="No staged timing fields"; }
-            else {
-                timing_data_.batch_preview=timings_->preview(cmd.timing_editor->fields);
-                out.ok=timing_data_.batch_preview->ok; out.message=timing_data_.batch_preview->message;
-            }
-        } else if (cmd.operation == Command::Operation::timings_apply_batch || cmd.operation == Command::Operation::timings_restore_initial) {
-            const bool initial=cmd.operation==Command::Operation::timings_restore_initial;
-            bool matched=initial;
-            if (!initial && cmd.timing_editor && timing_data_.batch_preview && timing_data_.batch_preview->ok) {
-                const auto& plans=timing_data_.batch_preview->fields;
-                const auto& requests=cmd.timing_editor->fields;
-                matched=plans.size()==requests.size();
-                for (const auto& plan:plans) if (matched) {
-                    matched=std::count_if(requests.begin(),requests.end(),[&](const auto& request) {
-                        return request.field==plan.field && request.value==plan.value;
-                    })==1;
-                }
-            }
-            if (!matched) { out.message="Preview every staged timing field before Apply"; }
-            else {
-                const auto earlier=timing_undo_;
-                const auto before=[&](const TimingBatchPlan& saved) { TimingHistoryScope pinned(*this);ensure_timing_backup(true);before_full_history("timing-write");timing_undo_=earlier;merge_timing_undo(timing_undo_,saved); publish(); };
-                const auto r=initial ? timings_->restore_initial(before) : timings_->apply(*timing_data_.batch_preview,before,cmd.enabled?TimingRange::user_override:TimingRange::enforce);
-                out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message;
-                // Restore initial replaces the record; its own Undo goes back to the edit.
-                timing_undo_=initial&&r.ok?std::optional<TimingBatchPlan>{}:earlier;
-                if (r.undo) merge_timing_undo(timing_undo_,*r.undo);
-                note_timing_edit(r.undo);
-                timing_data_.batch_preview.reset(); timing_data_.preview.reset();
-                if (r.may_have_changed) { timing_data_.snapshot=timings_->capture(); ++timing_data_.capture_revision; }
-            }
-        } else if (cmd.operation == Command::Operation::timings_save_profile) {
-            try {
-                if (cmd.profile_path.empty() || !cmd.timing_editor) throw std::runtime_error("Choose timing fields and a profile path");
-                auto fresh=timings_->capture(); dc_gpu_identity id{};
-                if (!fresh.ok || !identity(id)) throw std::runtime_error(fresh.ok ? "GPU identity unavailable" : fresh.message);
-                timing_data_.snapshot=fresh; ++timing_data_.capture_revision;
-                write_profile(cmd.profile_path,capture_timing_editor_profile(id,fresh,cmd.timing_editor->fields));
-                out.ok=true; out.message="Timing profile saved; loading stages fields for explicit Preview and Apply";
-            } catch (const std::exception& error) { out.message=std::string("Timing profile save failed: ")+error.what(); }
+        const auto done=[&]{ timing_result(out.ok,out.message); return out; };
+        if (cmd.operation==Operation::timings_start_driver) {
+            if (!api_.timing_driver_start) { out.message="The timing driver cannot be started here"; return done(); }
+            const auto started=api_.timing_driver_start(cmd.timing_driver_path);
+            out.ok=started.ok; out.message=started.message; return done();
         }
-        timing_data_.message=out.message; timing_data_.message_ok=out.ok;
-        timing_data_.message_source=cmd.operation==Command::Operation::timings_capture_p0?TimingViewData::Source::capture_p0:
-            cmd.operation==Command::Operation::timings_preview_batch?TimingViewData::Source::batch_preview:TimingViewData::Source::other;
-        // Released 1.9.1 _timings_worker: a later capture clears the induced-load note.
-        if (cmd.operation==Command::Operation::timings_capture_p0) timing_data_.capture_note=out.message;
-        else if (timing_data_.capture_revision!=filed_revision) timing_data_.capture_note.clear();
-        publish(); return out;
+        if (!timings_) { out.message=no_timings; return done(); }
+        const auto earlier=timing_undo_;
+        const auto before=[&](const TimingBatchPlan& saved) {
+            ensure_timing_backup(); before_full_history("timing-write");
+            timing_undo_=earlier; merge_timing_undo(timing_undo_,saved);
+        };
+        const auto finish=[&](const TimingBatchResult& r) { out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message; };
+        switch (cmd.operation) {
+        case Operation::timings_read:
+            read_timings(); out.ok=timing_data_.read_error.empty(); out.message=out.ok ? "Timings read" : timing_data_.read_error;
+            break;
+        case Operation::timings_apply: {
+            if (!cmd.timing_editor || cmd.timing_editor->fields.empty()) { out.message="No timing was changed"; break; }
+            auto kept=timing_kept_;
+            const auto r=timings_->apply(timings_->preview(cmd.timing_editor->fields),before); finish(r);
+            timing_undo_=earlier;
+            if (r.undo) merge_timing_undo(timing_undo_,*r.undo);
+            note_timing_edit(r.undo);
+            if (r.ok) {
+                for (const auto& field:cmd.timing_editor->fields) {
+                    const auto old=std::find_if(kept.begin(),kept.end(),[&](const auto& k){return k.field==field.field;});
+                    if (old==kept.end()) kept.push_back(field); else old->value=field.value;
+                }
+                timing_kept_=std::move(kept); timing_keep_failures_=0;
+            }
+            break;
+        }
+        case Operation::timings_undo: {
+            if (!timing_undo_) { out.message="There is no timing change to undo"; break; }
+            const auto r=timings_->restore(*timing_undo_); finish(r); note_timing_edit(r.undo);
+            if (r.ok) { timing_undo_.reset(); timing_kept_.clear(); out.message=r.may_have_changed ? "The earlier timings are back" : r.message; }
+            break;
+        }
+        case Operation::timings_restore_initial: {
+            const auto r=timings_->restore_initial(before); finish(r);
+            // This replaces the record; its own Undo goes back to the changed timings.
+            timing_undo_=r.ok ? std::optional<TimingBatchPlan>{} : earlier;
+            if (r.undo) merge_timing_undo(timing_undo_,*r.undo);
+            note_timing_edit(r.undo);
+            if (r.ok) { timing_kept_.clear(); if (r.may_have_changed) out.message="The stock timings are back"; }
+            break;
+        }
+        case Operation::timings_keep:
+            timing_keep_=cmd.enabled; timing_keep_failures_=0; out.ok=true;
+            out.message=!timing_keep_ ? "Keep applying is off" : timing_kept_.empty() ? "Keep applying starts with the next Apply timings" : "Keep applying is on";
+            break;
+        case Operation::timings_save_profile:
+            try {
+                if (cmd.profile_path.empty() || !cmd.timing_editor) throw std::runtime_error("choose a file");
+                const auto fresh=timings_->capture(); dc_gpu_identity id{};
+                if (!fresh.ok || !identity(id)) throw std::runtime_error(fresh.ok ? "the card could not be identified" : fresh.message);
+                write_profile(cmd.profile_path,capture_timing_editor_profile(id,fresh,cmd.timing_editor->fields));
+                out.ok=true; out.message="Timings saved";
+            } catch (const std::exception& error) { out.message=std::string("The timings were not saved: ")+error.what(); }
+            break;
+        default: out.message="Unknown timing request"; break;
+        }
+        return done();
     }
 public:
     std::optional<BoardCeilingReadback> read_board_ceiling(){
@@ -4110,8 +4578,7 @@ public:
         }
         return make_power_weight_capture(std::move(capture),opened_,clock_only)(gpu_,registry);
     }
-    explicit Client(CoreApi api,std::unique_ptr<TimingCudaProcess> workload={}) : api_(api),timing_cuda_(std::move(workload)) {}
-    void configure_timing_capture_cancellation(std::function<bool()> cancelled) override {timing_capture_cancelled_=std::move(cancelled);}
+    explicit Client(CoreApi api) : api_(std::move(api)) {}
     void configure_clock_check_cancellation(std::function<bool()> cancelled) override {clock_checks_cancelled_=std::move(cancelled);}
     ~Client() override { close(); }
     PlannerApi planner_api() const override { return api_.planner; }
@@ -4170,6 +4637,7 @@ public:
         i2c_session_ = std::make_unique<I2cSession>(std::move(i2c_api), gpu_, opened_);
         i2c_session_->set_history_callback([this]{before_full_history("i2c");});
         tuning_ = std::make_unique<TuningActions>(api_.tuning, gpu_, opened_);
+        const auto recovered = tuning_->recover_steady();
         frequency_ = std::make_unique<FrequencyLock>(api_.frequency, gpu_, opened_);
         perf_ = std::make_unique<PerfViewService>(api_.perf, gpu_, opened_);
         last_.perf_diagnostics = std::make_shared<PerfViewModel>(perf_->model());
@@ -4232,6 +4700,8 @@ public:
         last_.power_integral = std::make_shared<PowerIntegralData>(power_integral_->data());
         voltage_policy_ = std::make_unique<VoltagePolicyService>(api_.voltage_policy, gpu_, opened_);
         last_.voltage_policies = std::make_shared<VoltagePolicyData>(voltage_policy_->state());
+        if(api_.timing_device&&(timing_device_=api_.timing_device(opened_))!=nullptr)
+            timings_=std::make_unique<TimingsService>(TimingsApi{api_.identity,api_.telemetry,api_.capabilities,api_.lock,api_.unlock},gpu_,opened_,*timing_device_,api_.timing_stock?api_.timing_stock(opened_):TimingStockStore{});
         power_saving_=std::make_unique<PowerSavingService>(api_.power_saving,gpu_,opened_);
         clock_gating_=std::make_unique<ClockGatingService>(api_.clock_gating,gpu_,opened_);
         last_.power_saving=std::make_shared<PowerSavingData>(power_saving_->state());
@@ -4240,6 +4710,7 @@ public:
         if(!tables_api.offsets_api.capture){tables_api.offsets_api.transport=api_.voltage_limits;tables_api.offsets_api.capture=make_voltage_offsets_capture(api_.voltage_evidence,opened_);}
         if(!tables_api.scaffold_read)
             tables_api.scaffold_read=make_voltage_scaffold_provider(api_.voltage_evidence,opened_);
+        tables_api.users=[this](uint32_t rail,uint32_t field,int32_t uv,bool others){ return tuning_ ? tuning_->without_steady(rail,field,uv,others) : uv; };
         voltage_tables_=std::make_unique<VoltageTablesService>(std::move(tables_api),gpu_,opened_);
         auto limits_api=api_.voltage_limits;
         // Keep explicitly injected providers for tests/experiments. Production
@@ -4249,12 +4720,11 @@ public:
         voltage_limits_=std::make_unique<VoltageLimitsService>(std::move(limits_api),gpu_,opened_);
         last_.voltage_tables=std::make_shared<VoltageTablesData>(voltage_tables_->state());
         last_.voltage_limits=std::make_shared<VoltageLimitsData>(voltage_limits_->state());
-        error.clear(); return true;
+        error = recovered.message; return true; // a note, not an error
     }
-    bool auxiliary_cleanup_needed()const override{return clock_test_recovery_domain()||(timing_cuda_&&timing_cuda_->pending())||(power_saving_&&power_saving_->has_owned_requests())||(clock_gating_&&clock_gating_->needs_cleanup());}
+    bool auxiliary_cleanup_needed()const override{return clock_test_recovery_domain()||(power_saving_&&power_saving_->has_owned_requests())||(clock_gating_&&clock_gating_->needs_cleanup());}
     ActionResult prepare_close() override {
         if (clock_test_recovery_domain()) { auto restored = restore_clock_test(); if (!restored.ok) return restored; }
-        if(timing_cuda_&&timing_cuda_->pending()){const auto result=release_timing_capture_resources();if(!result.ok)return result;}
         if(power_saving_&&power_saving_->has_owned_requests()){
             const auto result=power_saving_->release_owned();last_.power_saving=std::make_shared<PowerSavingData>(power_saving_->state());
             if(!result.ok||power_saving_->has_owned_requests()){ActionResult out;out.message=result.message+"; owned requests still require release";out.may_have_changed=result.may_have_changed;return out;}
@@ -4263,30 +4733,19 @@ public:
             const auto result=clock_gating_->close();last_.clock_gating=std::make_shared<ClockGatingData>(clock_gating_->state());
             if(!result.ok||clock_gating_->needs_cleanup()){ActionResult out;out.message=result.message+"; owned requests still require release";out.may_have_changed=result.may_have_changed;return out;}
         }
-        if (timings_ && timings_->pending()) { ActionResult r; r.message="Timing helper is still running; keeping the session open until its exit is confirmed"; return r; }
-        if(timing_owner_!=TimingOwner::none){const auto result=release_timing_hold();if(!result.ok)return result;}
         if (i2c_session_ && i2c_session_->owned()) { auto result=i2c_session_->release(); last_.i2c=i2c_session_->data(); if (!result.ok) return result; }
-        if (tuning_ && tuning_->state().maintenance_needed()) { const auto result=release_hold(); if (!result.ok) return result; }
+        if (tuning_ && tuning_->state().maintenance_needed()) { const auto result=release_hold(); if (!result.ok && !tuning_->left_behind()) return result; }
         if (frequency_ && frequency_->needs_cleanup()) return release_frequency();
         ActionResult result; result.ok=true; return result;
     }
     bool maintenance_needed() const override {
-        if(timing_cuda_&&timing_cuda_->pending())return true;
-        if (timings_ && timings_->pending()) return true;
         if (!tuning_) return false;
-        const auto s=tuning_->state(); return s.owned || s.headroom || s.recovery;
+        return tuning_->state().maintenance_needed();
     }
-    bool timing_exit_pending() const override { return (timing_cuda_&&timing_cuda_->pending())||(timings_&&timings_->pending()); }
     std::optional<TuningState> tuning_state() const override { return tuning_ ? tuning_->state() : TuningState{}; }
     std::optional<FrequencyLockData> frequency_state() const override { return frequency_ ? frequency_->data() : FrequencyLockData{}; }
     ActionResult maintain() override {
         ActionResult out; out.ok=true; if (!maintenance_needed()) return out;
-        if(timing_cuda_&&timing_cuda_->pending()){
-            const auto stopped=timing_cuda_->stop(0,20);timing_data_.capture_workload_pending=timing_cuda_->pending();
-            last_.timings=std::make_shared<TimingViewData>(timing_data_);
-            if(timing_data_.capture_workload_pending){out.ok=false;out.message=stopped.message+"; waiting for owned CUDA worker exit";return out;}
-        }
-        if (timings_ && timings_->pending()) { out.ok=false; out.message="Waiting for timing helper exit; further operations are blocked"; return out; }
         if(!tuning_)return out;
         const auto r=tuning_->maintain(); last_.tuning=tuning_->state();
         out.ok=r.ok; out.may_have_changed=r.may_have_changed; out.message=r.message; return out;
@@ -4303,9 +4762,9 @@ public:
         offset_checks_.clear(); clock_driver_.clear(); clock_vbios_.clear(); verified_xoc_request_mw_.reset(); nominal_board_only_ = false;
         clear_power_capture_error();
         clock_step_measured_ = false; clock_step_khz_ = 0; clock_sample_ = 0;
-        fixed_clocks_ = 0; fixed_clock_reads_ = 0;
-        timing_backup_token_.clear();timing_backup_path_.clear();timings_.reset(); timing_transport_.reset(); timing_undo_.reset(); timing_data_={};
-        timing_owner_=TimingOwner::none;
+        fixed_clocks_ = named_clocks_ = 0; fixed_clock_reads_ = 0;
+        timing_backup_path_.clear();timings_.reset();timing_device_.reset();timing_undo_.reset();timing_data_={};
+        timing_keep_=false;timing_kept_.clear();timing_keep_failures_=0;
         tuning_.reset();
         frequency_.reset();
         perf_.reset();
@@ -4319,6 +4778,7 @@ public:
         i2c_session_.reset(); rail_service_.reset(); rail_mode_ = false; if (gpu_ && api_.close) api_.close(gpu_); gpu_ = nullptr; opened_ = {}; last_ = {}; undo_.clear();
     }
     void set_live_readouts(bool shown) override { live_readouts_ = shown; }
+    void set_rail_readouts(bool shown) override { rail_readouts_ = shown; }
     void set_policy_readouts(bool open) override { policy_readouts_ = open; }
     LiveData read(bool details) override { return read_session(details, false); }
     LiveData rediscover_capabilities() override { return read_session(true, true); }
@@ -4334,7 +4794,7 @@ public:
         last_.hold_available=api_.tuning.lock && api_.tuning.unlock && api_.tuning.identity && api_.tuning.vf_set && api_.tuning.vf_clear && api_.tuning.vf_status && api_.tuning.clock_status && api_.tuning.recovery_pending && api_.tuning.recover;
         last_.reset_controls_available=api_.reset_all && api_.tuning.vf_status && api_.tuning.clock_status;
         last_.timings=std::make_shared<TimingViewData>(timing_data_);
-        if (i2c_session_) last_.i2c=i2c_session_->data();
+        if (i2c_session_) { i2c_session_->poll_live(); last_.i2c=i2c_session_->data(); }
         if (!gpu_) { last_.max_it={}; last_.max_it_available=false; last_.status = valid() ? "No GPU selected" : "The core interface is incomplete or incompatible"; clock_tick(nullptr); return last_; }
         dc_gpu_identity id{}; if (!identity(id)) { last_.original_board_power_range.reset(); last_.max_it={}; last_.max_it_available=false; last_.connected = false; last_.status = "GPU identity read failed or changed"; clock_tick(nullptr); return last_; }
         // Only the explicit capability refresh releases this adapter's cached
@@ -4361,6 +4821,7 @@ public:
         dc_telemetry t{}; t.size = sizeof(t);
         if (retry(api_.telemetry, gpu_, &t) == DC_OK) { last_.telemetry = t; last_.telemetry_valid = true; last_.telemetry_error.clear(); }
         else { last_.telemetry_valid = false; last_.telemetry_error = "Telemetry unavailable"; }
+        poll_timings();
         dc_mem_offset_scale scale{}; const bool scale_ok = api_.scale && retry(api_.scale, gpu_, &scale) == DC_OK && scale.scale && api_.step;
         const uint32_t step = scale_ok ? api_.step(gpu_) : 0;
         for (auto control : {ControlId::core, ControlId::memory}) {
@@ -4450,6 +4911,7 @@ public:
                 }
                 else reason = "Power policy interfaces or lock unavailable";
                 if (captured_ok) { power.writable = true;
+                    const bool retry_pending = power_capture_retry_at_.has_value();
                     clear_power_capture_error();
                     nominal_board_only_ = captured.nominal_only.has_value();
                     if (captured.nominal_only) {
@@ -4458,7 +4920,7 @@ public:
                         power.high = bounds->high_mw / 1000.0;
                         power.stock_writable = st.pl_def_state == DC_CL_STATIC_VALUE && bounds->contains(st.pl_def_mw);
                     }
-                    if(details) refresh_original_board_power_range(captured.rows);
+                    if(details || (retry_pending && !last_.original_board_power_range)) refresh_original_board_power_range(captured.rows);
                     const auto previous_policies = last_.power_policies;
                     last_.power_policies.clear();
                     unsigned candidates = 0; uint32_t candidate_id = 0;
@@ -4500,6 +4962,9 @@ public:
             if (st.pl_def_state == DC_CL_STATIC_VALUE) power.stock = st.pl_def_mw / 1000.0;
         } else {
             failure(power, !api_.power || bounds_unsupported, "Configured power request unavailable");
+            // The capture this read left out is made up for once the board request answers again.
+            if ((details || policy_refresh) && !bounds_unsupported && !power_capture_retry_at_)
+                power_capture_retry_at_ = policy_now + std::chrono::seconds(1);
             if (details || policy_refresh) for (auto& policy:last_.power_policies) {
                 policy.state.availability=Availability::transient;
                 policy.state.detail="Coupled power/current readback unavailable; showing last request";
@@ -4544,15 +5009,23 @@ public:
         }
         // Python refresh_rail_live every tick; the limits listing and boost only
         // with the full read. Display only: no request or preflight uses it.
-        // Only Classic shows these live readouts. Focused can read NVVDD with the
-        // Pascal curve details when the editable limits did not report it.
-        // A readout kept from an earlier Classic read is marked stale until Classic reads again.
+        // Read while Classic or Focused's rail panel shows them. Otherwise NVVDD can be read with
+        // the Pascal curve details when the editable limits did not report it.
+        // A readout kept from an earlier read is marked stale until the next one.
         auto* missing_pascal_cap = pascal_curve_refresh && !last_.pascal_p0_nvvdd_effective_mv
             ? &last_.pascal_p0_nvvdd_effective_mv : nullptr;
-        if (rail_service_ && live_readouts_) {
-            last_.rail_readouts = rail_service_->readouts(details, missing_pascal_cap);
+        if (rail_service_ && (live_readouts_ || rail_readouts_)) {
+            const bool limits = details || rail_limits_due_ > 0;
+            last_.rail_readouts = rail_service_->readouts(limits, missing_pascal_cap);
+            const auto& rows = *last_.rail_readouts;
+            // The core answers DC_OK with an empty list when the driver did not.
+            const bool failed = std::any_of(last_.rail_controls.begin(), last_.rail_controls.end(),
+                [&](const auto& r) { return r.id.rail < rows.size() && !rows[r.id.rail].boost_mv; });
+            if (limits) rail_limits_due_ = !failed ? 0 : details ? 3 : rail_limits_due_ - 1;
         } else {
-            if (last_.rail_readouts) for (auto& readout : *last_.rail_readouts) readout.stale = true;
+            // The boost may change while no page shows it: the next shown read takes the limits with it.
+            rail_limits_due_ = 3;
+            if (last_.rail_readouts) for (auto& readout : *last_.rail_readouts) { readout.skipped = readout.skipped || !readout.stale; readout.stale = true; }
             // A read-only NVVDD cap can be available without the editable rail limits.
             if (rail_service_ && missing_pascal_cap) rail_service_->readouts(false, missing_pascal_cap);
         }
@@ -4561,6 +5034,7 @@ public:
             if (api_.lock && api_.unlock && api_.lock(gpu_) == DC_OK) {
                 dc_vf_layout captured_layout{};
                 const bool complete = curve_table(snapshot, points, why, &captured_layout);
+                if (complete && tuning_) tuning_->without_steady(points, snapshot.freq_div);
                 const bool grid = retry(api_.clock_step, gpu_, &curve_step, &measured) == DC_OK && curve_step; uint32_t max_rise = 0; if (retry(api_.max_rise, gpu_, &max_rise) != DC_OK) max_rise = 0;
                 if (grid) { clock_step_khz_ = curve_step; clock_step_measured_ = measured != 0; }
                 last_.curve_layout = complete ? captured_layout : dc_vf_layout{};
@@ -4623,6 +5097,24 @@ public:
             result.ok=false;result.message+=std::string("; power-label Undo retained: ")+e.what();
         }
         return result;
+    }
+    // After a crash or restart the card runs its original image, but the saved change would still lock the sliders.
+    // Nothing is left to restore then. When that cannot be shown here, Verify clock override stays available.
+    bool close_ended_clock_change(const PowerWeightReceipt& saved) {
+        try {
+            const auto capture = capture_weight_state(true, true);
+            std::optional<PowerWeightReceipt> closed;
+            if (api_.close_ended_clock_receipt) closed = api_.close_ended_clock_receipt(saved, capture);
+            else if (!api_.power_weights.discover_receipt) closed = close_ended_clock_receipt(saved, capture);
+            if (!closed) return false;
+            power_weights_->inspect_receipt();
+            auto shared = std::make_shared<PowerWeightsData>(power_weights_->state());
+            shared->receipt_message = closed->message;
+            shared->receipt = std::make_shared<const PowerWeightReceipt>(std::move(*closed));
+            shared->receipt_from_active_pointer = false;
+            last_.power_weights = std::move(shared);
+            return true;
+        } catch (const std::exception&) { return false; }
     }
     ActionResult pascal_clock_action(const Command& cmd) {
         ActionResult result;
@@ -4716,7 +5208,8 @@ public:
                 last_.pascal_clocks = std::make_shared<const PascalClockTable>(std::move(table));
                 last_.pascal_clock_fresh = true;
                 result.message = "Read the running firmware clock table";
-                if (original_image) last_.pascal_clock_original_receipt = saved->id;
+                if (saved && saved->is_pascal_clocks() && saved->image == displayed_clock_image_ && !close_ended_clock_change(*saved) && original_image)
+                    last_.pascal_clock_original_receipt = saved->id;
                 if (edited_image) last_.pascal_clock_active_receipt = saved->id;
             }
             last_.pascal_clock_availability = Availability::available;
@@ -4746,14 +5239,12 @@ public:
             return restore_clock_test();
         }
         if (recovery_domain) { result.message = "Restore the clock test before another operation."; return result; }
+        if (tuning_ && tuning_->state().steady && tuning_->state().yields() && !keeps_steady(cmd)) {
+            return make_way(cmd);
+        }
         if(cmd.operation==Command::Operation::save_full_profile)return save_full_profile(cmd);
         if((cmd.operation==Command::Operation::apply_catalog_profile||cmd.operation==Command::Operation::preflight_catalog_profile)&&cmd.catalog_profile&&annotation_only(*cmd.catalog_profile))
             return catalog_action(cmd);
-        if(timing_cuda_&&timing_cuda_->pending()&&cmd.operation!=Command::Operation::timings_release_capture_hold){result.message="CUDA worker exit is unconfirmed; release capture resources before another operation";return result;}
-        if (timings_ && timings_->pending() && cmd.operation!=Command::Operation::timings_release_capture_hold) { result.message="Timing helper exit is unconfirmed; further operations are blocked"; return result; }
-        if(timing_owner_!=TimingOwner::none && cmd.operation!=Command::Operation::timings_release_capture_hold) {
-            result.message="Release the retained temporary timing hold before another operation";return result;
-        }
         if(cmd.operation==Command::Operation::preflight_catalog_profile)return catalog_action(cmd);
         // Controller requests must be restored before ordinary tuning, including
         // partial catalog transactions. Completed receipts remain comparison-only
@@ -4769,7 +5260,8 @@ public:
                 result.message="Completed controller restoration changed or is unreadable; grouped Undo retained before other writes";return result;
             }
             for(auto it=aggregate.group.begin();it!=aggregate.group.end();) {
-                if(!it->catalog_i2c&&!it->catalog_icx){++it;continue;}
+                // A board voltage that was raised for the clocks stays until they are back; the group below orders it.
+                if((!it->catalog_i2c&&!it->catalog_icx)||it->voltage_direction){++it;continue;}
                 if(!i2c_session_){result.message="I2C session unavailable; grouped Undo retained";return result;}
                 const auto restored=it->catalog_icx?i2c_session_->restore_icx_profile(*it->catalog_icx):i2c_session_->restore_i2c_profile(*it->catalog_i2c);last_.i2c=i2c_session_->data();
                 result.may_have_changed|=restored.may_have_changed;
@@ -4881,7 +5373,7 @@ public:
             dc_gpu_identity id{}; if (!identity(id) || !api_.clkdom_flags_set || !api_.clkdom_flags) { result.message = "XOC session gate unavailable"; return result; }
             if (api_.clkdom_flags_set(gpu_, cmd.enabled ? 1 : 0, cmd.enabled ? 1 : 0) != DC_OK) { result.message = "XOC session gate update failed"; return result; }
             bool actual = false; if (!current_xoc(actual) || actual != cmd.enabled) { last_.xoc_known = false; result.message = "XOC session gate readback unavailable or mismatched"; return result; }
-            last_.xoc_known = true; last_.xoc_enabled = actual; result.ok = true; result.message = actual ? "XOC session mode enabled" : "XOC session mode disabled"; return result;
+            last_.xoc_known = true; last_.xoc_enabled = actual; if (i2c_session_) { i2c_session_->reread(); last_.i2c = i2c_session_->data(); } result.ok = true; result.message = actual ? "XOC session mode enabled" : "XOC session mode disabled"; return result;
         }
         if (cmd.operation==Command::Operation::release_hold) {
             // The released hold's own entry goes with it. A failed release or a remaining
@@ -4900,7 +5392,8 @@ public:
             if (cmd.profile_path.empty() && !cmd.return_captured_profile) { result.message = "Choose a V/F profile path"; return result; }
             try {
                 // Explicit save captures fresh configured requests, never the UI draft.
-                const auto captured = read(true);
+                auto captured = read(true);
+                if (tuning_) tuning_->without_steady(captured.curve, captured.curve_freq_div, true);
                 deliver_capture(cmd, capture_curve_profile(captured), result);
                 result.message = cmd.return_captured_profile ? "Configured V/F curve captured"
                     : "Configured V/F curve saved. Loading stages a draft; Apply remains explicit.";
@@ -4909,8 +5402,10 @@ public:
         }
         // A release before a refusal or a fresh result still reports that it may have changed requests.
         const auto carry=[&result](ActionResult r){ r.may_have_changed|=result.may_have_changed; return r; };
-        // Max it releases this window's lock itself, after its own checks that write nothing.
-        if ((cmd.operation==Command::Operation::reset_controls || cmd.operation==Command::Operation::hold_curve_point)
+        // Max it releases this window's lock itself, after its own checks that write nothing. The hold of
+        // Boost Lock+ makes way before, so that it comes back if Max it does not get to its own.
+        if ((cmd.operation==Command::Operation::reset_controls || cmd.operation==Command::Operation::hold_curve_point ||
+             cmd.operation==Command::Operation::hold_max_point)
             && frequency_ && frequency_->needs_cleanup()) {
             result=release_frequency(); if (!result.ok) return result;
             result.ok=false;
@@ -4919,7 +5414,7 @@ public:
         if (i2c_session_ && i2c_session_->holds_clock()) {
             // Fan, power and memory requests leave the clamped clock alone.
             const bool tuning=cmd.operation==Command::Operation::apply || cmd.operation==Command::Operation::stock || cmd.operation==Command::Operation::undo;
-            if(!(tuning && hold_compatible(cmd)) && cmd.operation!=Command::Operation::timings_read && cmd.operation!=Command::Operation::save_profile){
+            if(!(tuning && hold_compatible(cmd)) && !is_timing_operation(cmd.operation) && cmd.operation!=Command::Operation::save_profile){
                 result.message="Release the owned I2C request and clock clamp before other tuning writes";return result;}
         } else if (catalog_grouping_ && catalog_i2c_plan_ && i2c_session_ && i2c_session_->owned()) {
             // A profile's later parts follow its own controller request only while that still reads back.
@@ -4928,7 +5423,7 @@ public:
         }
         if (cmd.operation == Command::Operation::verify_clock_offset) return verify_clock_offset(cmd);
         if (cmd.operation == Command::Operation::verify_all_clock_offsets) return verify_all_clock_offsets();
-        if (cmd.operation==Command::Operation::max_it) return carry(max_action(cmd));
+        if (cmd.operation==Command::Operation::max_it) return carry(tuning_ && tuning_->state().yields() ? make_way(cmd) : max_action(cmd));
         if (cmd.operation==Command::Operation::hold_curve_point) {
             const auto serial=hold_request_serial_; const auto r=hold_action(cmd);
             // hold_action also runs inside Max it's group, so only this direct request records the hold.
@@ -4937,6 +5432,7 @@ public:
             }
             return carry(r);
         }
+        if (cmd.operation==Command::Operation::hold_max_point) return carry(max_point_action(cmd.value,cmd.enabled));
         if (cmd.operation==Command::Operation::undo && !undo_.empty() && undo_.back().max_hold_only) {
             // A new manual hold may even use the same voltage as a released Max it hold.
             if (undo_.back().max_hold_only==hold_request_serial_ && maintenance_needed()) result=release_hold();
@@ -4944,12 +5440,17 @@ public:
             if (result.ok) undo_.pop_back();
             return result;
         }
+        // The hold of Boost Lock+ makes way for the rest and is asked for again afterwards.
+        if (tuning_ && tuning_->state().yields() && !keeps_max_point(cmd)) {
+            return carry(make_way(cmd));
+        }
+        const auto blocking_hold=[&]{ return hold_owned() && !tuning_->state().yields(); };
         // Board power, policies, fan and memory keep the hold; other Undo entries release it first.
-        if (cmd.operation==Command::Operation::undo && hold_owned() && (undo_.empty() || !hold_compatible_undo(undo_.back()))) {
+        if (cmd.operation==Command::Operation::undo && blocking_hold() && (undo_.empty() || !hold_compatible_undo(undo_.back()))) {
             result=carry(release_hold()); if (!result.ok) return result;
             result.ok=false; result.message.clear();
         }
-        if (hold_owned() && cmd.operation!=Command::Operation::save_profile && !is_timing_operation(cmd.operation) && !hold_compatible(cmd)) {
+        if (blocking_hold() && cmd.operation!=Command::Operation::save_profile && !is_timing_operation(cmd.operation) && !hold_compatible(cmd)) {
             result.ok=false; result.message="Release the owned V/F hold first; this write can move the held point or its voltage headroom"; return result;
         }
         if (is_timing_operation(cmd.operation)) return timing_action(cmd);
@@ -4958,7 +5459,12 @@ public:
         if (cmd.operation>=Command::Operation::voltage_limits_read && cmd.operation<=Command::Operation::voltage_limits_save)
             return voltage_limits_action(cmd);
         if(cmd.operation==Command::Operation::apply_catalog_profile)return catalog_action(cmd);
-        if (cmd.operation == Command::Operation::save_profile || cmd.operation == Command::Operation::load_profile) return profile_action(cmd);
+        if (cmd.operation == Command::Operation::save_profile || cmd.operation == Command::Operation::load_profile) {
+            lowered_offsets_.clear(); lower_offsets_ = true;
+            auto done = profile_action(cmd);
+            if (done.ok) done.message += lowered_offsets_note();
+            return done;
+        }
         if (cmd.operation == Command::Operation::apply_scoped_profile) return scoped_action(cmd);
         if (cmd.operation == Command::Operation::apply_curve || cmd.operation == Command::Operation::reset_curve) return curve_action(cmd, false);
         if (cmd.operation == Command::Operation::undo && !undo_.empty() && undo_.back().curve_entry) return carry(curve_action(cmd, true));
@@ -4996,10 +5502,9 @@ public:
             if(result.ok)undo_.pop_back();last_.voltage_policies=std::make_shared<VoltagePolicyData>(voltage_policy_->state());return result;
         }
         if(cmd.operation==Command::Operation::undo&&!undo_.empty()&&undo_.back().catalog_timing){
-            if(!timings_){result.message="Timing helper unavailable; catalog Undo retained";return result;}
+            if(!timings_){result.message="The memory timings are unavailable; catalog Undo retained";return result;}
             const auto restored=timings_->restore(*undo_.back().catalog_timing);note_timing_edit(restored.undo);result.ok=restored.ok;result.may_have_changed|=restored.may_have_changed;result.message=restored.message;
-            if(result.ok)undo_.pop_back();timing_data_.snapshot=timings_->capture();++timing_data_.capture_revision;timing_data_.message=result.message;timing_data_.message_ok=result.ok;
-            timing_data_.message_source=TimingViewData::Source::other;timing_data_.capture_note.clear();last_.timings=std::make_shared<TimingViewData>(timing_data_);return result;
+            if(result.ok)undo_.pop_back();timing_result(result.ok,result.message);return result;
         }
         if (cmd.advanced && (cmd.operation == Command::Operation::apply || cmd.operation == Command::Operation::stock)) return advanced_action(cmd, false);
         if (cmd.power_policy && (cmd.operation == Command::Operation::apply || cmd.operation == Command::Operation::stock)) return execute_policy(cmd);
@@ -5018,6 +5523,8 @@ public:
                 // disabled last, and after them when it was enabled first.
                 const bool timing_memory=undo_.back().timing_memory_group;
                 auto it = std::min_element(group.begin(),group.end(),[&](const Undo& a,const Undo& b){const auto rank=[&](const Undo& item){
+                    // Lowered voltages come back before the clocks, raised ones go after them.
+                    if(const int direction=voltage_change(item))return direction<0?-5:15;
                     if(item.catalog_i2c||item.catalog_icx)return -100;
                     if(item.catalog_voltage_policy)return item.catalog_voltage_policy->restoration_order()*10;
                     if(timing_memory){if(memory_receipt(item))return 0;if(timing_receipt(item))return 10;return item.control==ControlId::core?6:5;}
@@ -5162,7 +5669,6 @@ public:
         if (memory) step = api_.step(gpu_); else if (retry(api_.clock_step, gpu_, &core_step, &measured) != DC_OK || !core_step) step = 0;
         if (!step) { result.message = "Offset step unavailable; no write issued"; return result; }
         auto prior_storage=std::make_unique<Undo>();auto& prior=*prior_storage; prior.control = control; prior.value = before.current; prior.scale = scale.scale;
-        if (undoing && memory && undo_.back().scale != scale.scale) { result.message = "Memory offset scale changed; Undo retained with no write issued"; return result; }
         if(undoing&&memory&&undo_.back().attempted_memory&&before.current!=undo_.back().value&&before.current!=*undo_.back().attempted_memory){result.message="Selected memory request changed outside the catalog attempt; Undo retained";return result;}
         if (!memory) {
             const bool saved_curve = undoing && undo_.back().core_curve_captured;
@@ -5235,10 +5741,10 @@ CoreApi with_history(CoreApi api) {
 }
 }
 std::unique_ptr<IBackend> create_core_backend_for_test(CoreApi api) { return std::make_unique<Client>(with_history(std::move(api))); }
-std::unique_ptr<IBackend> create_core_backend_for_test(CoreApi api,std::unique_ptr<TimingCudaProcess> workload) { return std::make_unique<Client>(with_history(std::move(api)),std::move(workload)); }
-std::unique_ptr<IBackend> create_core_backend(std::shared_ptr<HeadroomMarkers> markers) {
+std::unique_ptr<IBackend> create_core_backend(std::shared_ptr<HeadroomMarkers> markers, std::shared_ptr<SteadyRecords> steady) {
     auto api = core_api();
     api.tuning.markers = std::move(markers);
+    api.tuning.steady = std::move(steady);
     return std::make_unique<Client>(std::move(api));
 }
 PowerWeightCapture capture_power_weights_from_core(const std::string& slot,const std::string& uuid,bool registry,bool clock_only,bool timing,bool board_ceiling,bool feedback){

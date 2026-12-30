@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The legacy P0 hold, the PERF diagnostics and clock-BIOS readers, and reset-all.
+#include "backend/nvapi.h"
 #include "fake_driver.h"
 #include "test.h"
 
@@ -127,7 +128,12 @@ struct Reader {
         transport.escape = [this](u32* words, std::size_t count, const druta::win::D3DKMT_ESCAPE& request) -> long {
             CHECK(request.hAdapter == 111 && request.hDevice == 5 && request.Flags == 8 && request.hContext == 6);
             const auto answer = answers.find(words[14]);
-            if (answer == answers.end() || answer->second.size() != 4 * count - 68) return -1;
+            if (answer == answers.end()) return -1;
+            if (answer->second.size() != 4 * count - 68) {
+                words[5] = words[11] = 1;
+                words[16] = 0x1F;
+                return 0;
+            }
             std::memcpy(words + 17, answer->second.data(), answer->second.size());
             words[5] = words[11] = 1;
             const std::size_t index = transport.packets.size() - 1;
@@ -281,7 +287,7 @@ struct Steps {
 };
 
 struct Tuned {
-    explicit Tuned(u32 architecture = 6) {
+    explicit Tuned(u32 architecture = 6) : domains(card, architecture == 10) {
         card.set_nvml_architecture(architecture);
         card.nvml["nvmlDeviceGetPowerManagementLimit"] =
             bind<int(void*, void*)>([this](void*, void* out) { std::memcpy(out, &limit_mw, 4); return 0; });
@@ -296,7 +302,7 @@ struct Tuned {
     Curve curve{card};
     Clocks clocks{card};
     Fans fans{card};
-    ClockDomains domains{card};
+    ClockDomains domains;
     u32 limit_mw = 300000;
     i32 default_state = DC_CL_STATIC_VALUE;
     std::int64_t default_mw = 280000;
@@ -898,6 +904,16 @@ TEST(session_reset_all_returns_every_control_in_order) {
     CHECK(dc_gpu_reset_message_get(gpu, 13, text, sizeof text, &needed) == DC_E_RANGE);
 }
 
+TEST(session_reset_all_names_the_clocks_of_this_generation) {
+    Tuned bench(10);
+    bench.domains.entries[4].freq_khz = 25000;
+    bench.domains.entries[5].freq_khz = 30000;
+    bench.card.open();
+    const Steps steps = bench.reset();
+    CHECK_EQ(steps.at("VIDEO offset"), (Result{true, "VIDEO offset +25 -> +0 MHz (requested; the driver floors to whole clock bins)"}));
+    CHECK_EQ(steps.at("PWR offset"), (Result{true, "PWR offset +30 -> +0 MHz (requested; the driver floors to whole clock bins)"}));
+}
+
 TEST(session_reset_all_reports_unreadable_offsets_and_can_be_repeated) {
     Tuned bench;
     bench.domains.entries[2].freq_khz = 25000;
@@ -946,6 +962,31 @@ TEST(session_reset_all_separates_an_absent_clock_lock_from_a_failed_one) {
         CHECK(steps.at("v/f point lock").ok);  // another mechanism: released either way
         CHECK(bench.card.count("VfLockSet") == 1 && bench.lock.table[0].lockMode == 0);
     }
+    // Older cards have no such lock either, and some of their drivers not even the export.
+    const Result none{true, "NVML frequency lock is not applicable to this generation; nothing to reset"};
+    for (const u32 architecture : {80u, 1u, 2u, 3u}) {
+        for (const int status : {3, 4}) {
+            Tuned old(architecture);
+            old.clocks.reset_status = status;
+            old.card.open();
+            CHECK_EQ(old.reset().at("clock lock"), (status == 3 ? none : Result{false, "reset failed: Insufficient Permissions"}));
+        }
+        Tuned old(architecture);
+        old.card.nvml.erase("nvmlDeviceResetGpuLockedClocks");
+        old.card.open();
+        CHECK_EQ(old.reset().at("clock lock"), none);
+    }
+    {   // without NVML the generation is still known from NVAPI
+        Tuned old(2);
+        old.card.with_nvml = false;
+        old.card.nvapi_struct<nv::GpuArchInfo>(druta::backend::nvapi_id::GetArchInfo, [](nv::GpuArchInfo& info) {
+            if (info.version != nv::nvapi_ver<nv::GpuArchInfo>(2)) return -9;
+            info.architecture = 0xE0;
+            return 0;
+        });
+        old.card.open();
+        CHECK_EQ(old.reset().at("clock lock"), none);
+    }
     Tuned bench(4);
     bench.card.nvml.erase("nvmlDeviceResetGpuLockedClocks");
     bench.lock.get_status = -1;
@@ -954,6 +995,107 @@ TEST(session_reset_all_separates_an_absent_clock_lock_from_a_failed_one) {
     CHECK_EQ(steps.at("clock lock"), (Result{false, "ResetGpuLockedClocks not available"}));
     CHECK(!steps.at("v/f point lock").ok && steps.at("fan").ok);
     CHECK_EQ(bench.card.count("VfLockSet"), 0u);
+}
+
+// ---- adaptive clocking ----
+
+struct Adaptive {
+    explicit Adaptive(Card& card) {
+        card.nvapi[id::PowerMizerGet] = bind<int(void*, u32, u32, u32*)>([this](void*, u32 source, u32 type, u32* out) {
+            CHECK((source == 1 || source == 2) && type == 3);
+            if (get_status[source]) return get_status[source];
+            *out = value[source];
+            return 0;
+        });
+        card.nvapi[id::PowerMizerSet] = bind<int(void*, u32, u32, u32)>([this, &card](void*, u32 source, u32 type, u32 next) {
+            card.log("Adaptive", {source, type, next});
+            if (set_status[source] && next == refuse) return set_status[source];
+            if (kept) value[source] = next;
+            return 0;
+        });
+    }
+    u32 value[3]{0, 7, 7}, refuse = 6;
+    int get_status[3]{}, set_status[3]{};
+    bool kept = true;
+};
+dc_status adaptive_state(dc_gpu* gpu, i32& on) { on = -1; return dc_adaptive_clocking_get(gpu, &on); }
+Result adaptive_set(dc_gpu* gpu, i32 on) {
+    dc_outcome out{};
+    CHECK(dc_adaptive_clocking_set(gpu, on, &out) == DC_OK);
+    return {out.ok != 0, out.message};
+}
+
+TEST(session_adaptive_clocking_sets_both_power_sources) {
+    for (const u32 architecture : {1u, 2u, 3u, 4u}) {
+        P0 bench(architecture);
+        Adaptive adaptive(bench.card);
+        dc_gpu* gpu = bench.card.open();
+        i32 on = -1;
+        CHECK(adaptive_state(gpu, on) == DC_OK && on == 1);
+        CHECK_EQ(adaptive_set(gpu, 0), (Result{true, "adaptive clocking is off"}));
+        CHECK((bench.card.named("Adaptive") == std::vector<Call>{{"Adaptive", {2, 3, 6}}, {"Adaptive", {1, 3, 6}}}));
+        CHECK(adaptive_state(gpu, on) == DC_OK && on == 0);
+        CHECK_EQ(adaptive_set(gpu, 1), (Result{true, "adaptive clocking is on"}));
+        CHECK(adaptive.value[1] == 7 && adaptive.value[2] == 7);
+    }
+    // One source the driver refuses is left alone; the other still works.
+    P0 bench;
+    Adaptive adaptive(bench.card);
+    adaptive.get_status[1] = -104;
+    CHECK(adaptive_set(bench.card.open(), 0).ok && adaptive.value[2] == 6 && adaptive.value[1] == 7);
+}
+
+TEST(session_adaptive_clocking_is_offered_only_where_it_reads) {
+    i32 on = -1;
+    for (const u32 architecture : {5u, 6u, 10u}) {
+        P0 bench(architecture);
+        Adaptive adaptive(bench.card);
+        CHECK(adaptive_state(bench.card.open(), on) == DC_E_UNAVAILABLE);
+        CHECK(!adaptive_set(bench.card.gpu, 0).ok && !bench.card.count("Adaptive"));
+    }
+    {
+        P0 bench;
+        CHECK(adaptive_state(bench.card.open(), on) == DC_E_UNAVAILABLE);  // no interface
+    }
+    P0 bench;
+    Adaptive adaptive(bench.card);
+    dc_gpu* gpu = bench.card.open();
+    adaptive.get_status[1] = adaptive.get_status[2] = -104;
+    CHECK(adaptive_state(gpu, on) == DC_E_UNAVAILABLE);
+    adaptive.get_status[1] = adaptive.get_status[2] = -1;
+    CHECK(adaptive_state(gpu, on) == DC_E_FAILED && !adaptive_set(gpu, 0).ok);
+    adaptive.get_status[1] = adaptive.get_status[2] = 0;
+    adaptive.value[1] = 9;  // not a value the setting knows
+    CHECK(adaptive_state(gpu, on) == DC_E_FAILED && !adaptive_set(gpu, 0).ok && !bench.card.count("Adaptive"));
+    dc_outcome out{};
+    CHECK(dc_adaptive_clocking_set(gpu, 2, &out) == DC_E_ARGUMENT);
+}
+
+TEST(session_adaptive_clocking_puts_a_failed_change_back) {
+    P0 bench;
+    Adaptive adaptive(bench.card);
+    dc_gpu* gpu = bench.card.open();
+    adaptive.set_status[1] = -1;
+    CHECK_EQ(adaptive_set(gpu, 0),
+             (Result{false, "adaptive clocking request failed (NVAPI status -1); the earlier setting is back"}));
+    CHECK(adaptive.value[1] == 7 && adaptive.value[2] == 7);
+    adaptive.set_status[1] = 0;
+    adaptive.kept = false;
+    CHECK(!adaptive_set(gpu, 0).ok);
+}
+
+TEST(session_reset_all_restores_only_a_changed_adaptive_clocking) {
+    Tuned bench(2);
+    Adaptive adaptive(bench.card);
+    adaptive.value[1] = 6;  // the two sources differ to begin with
+    dc_gpu* gpu = bench.card.open();
+    CHECK(!bench.reset().has("adaptive clocking"));
+    CHECK(adaptive_set(gpu, 0).ok && adaptive.value[2] == 6);
+    adaptive.refuse = 7, adaptive.set_status[2] = -1;
+    CHECK(!bench.reset().at("adaptive clocking").ok);
+    adaptive.set_status[2] = 0;
+    CHECK(bench.reset().at("adaptive clocking").ok && adaptive.value[1] == 6 && adaptive.value[2] == 7);
+    CHECK(!bench.reset().has("adaptive clocking"));
 }
 
 TEST(session_reset_all_releases_only_its_own_p0_hold) {
@@ -974,6 +1116,14 @@ TEST(session_reset_all_releases_only_its_own_p0_hold) {
     CHECK_EQ(bench.reset().at("legacy P0 hold"), (Result{true, kReleased}));
     CHECK(!bench.reset().has("legacy P0 hold"));
     CHECK((bench.card.named("ForcePstate") == std::vector<Call>{kRequest, kRelease, kRelease}));
+}
+
+TEST(session_reset_all_has_no_curve_before_pascal) {
+    for (const u32 architecture : {DC_ARCH_FERMI, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, DC_ARCH_PASCAL}) {
+        Tuned bench(architecture);
+        bench.card.open();
+        CHECK(bench.reset().has("vf curve") == (architecture == DC_ARCH_PASCAL));
+    }
 }
 
 TEST(session_reset_all_covers_every_msvdd_request_it_knows_of) {
@@ -1007,7 +1157,7 @@ TEST(session_reset_all_returns_a_changed_xbar_ratio) {
     dc_gpu* gpu = bench.card.open();
     const auto listed = [](const Steps& steps) {
         const auto names = steps.names();
-        return std::count(names.begin(), names.end(), "XBAR ratio") == 1;
+        return std::count(names.begin(), names.end(), "XBAR/SYS ratio") == 1;
     };
     auto ratio = sized<dc_xbar_ratio>();
     dc_outcome out{};
@@ -1015,7 +1165,7 @@ TEST(session_reset_all_returns_a_changed_xbar_ratio) {
     CHECK(!listed(bench.reset()) && ratios.sets.empty());
     CHECK(dc_gpu_xbar_ratio_set(gpu, ratio.relation, 0xF000, &out) == DC_OK && out.ok);
     const Steps steps = bench.reset();
-    CHECK(listed(steps) && steps.at("XBAR ratio").ok);
+    CHECK(listed(steps) && steps.at("XBAR/SYS ratio").ok);
     CHECK_EQ(ratios.relations[1].ratio, 0xE660u);
 }
 
@@ -1035,16 +1185,17 @@ struct SetClocks {
                 else CHECK(pc.w[2 * slot] == 0 && pc.w[2 * slot + 1] == 0);
             }
             sets.push_back(sent);
+            if (lost_readbacks) read_status = -1;
             if (status) return status;
-            if (!ignored) for (const auto& [slot, value] : sent) khz[slot] = value / step * step;
+            if (!ignored) for (const auto& [slot, value] : sent) khz[slot] = slot == off ? 0 : value / step * step;
             return 0;
         });
     }
     std::map<u32, u32> khz{{5, 277000}, {15, 2260000}, {16, 2373000}, {18, 1080000}, {22, 108000}};
     std::vector<std::vector<std::pair<u32, u32>>> sets;
     int status = 0, read_status = 0;
-    u32 step = 1;
-    bool ignored = false;
+    u32 step = 1, off = 32;  // off: the slot that reads nothing after a write
+    bool ignored = false, lost_readbacks = false;
 };
 
 TEST(session_kepler_and_maxwell_set_one_clock_and_give_it_back) {
@@ -1073,6 +1224,9 @@ TEST(session_kepler_and_maxwell_set_one_clock_and_give_it_back) {
         // A divider step lands beside the request; a request the driver ignores is a failure.
         clocks.step = 27000;
         CHECK(set(18, 1200000) && clocks.khz[18] == 1188000 && std::string(out.message).find("requested") != std::string::npos);
+        // Back to a value between two steps: the nearest one is the way back, and nothing stays requested.
+        CHECK(set(5, 324000) && set(5, 0) && clocks.khz[5] == 270000 && read() == DC_OK && !rows[0].requested);
+        clocks.khz[5] = 277000;
         clocks.step = 1;
         clocks.ignored = true;
         CHECK(!set(16, 2500000));
@@ -1089,8 +1243,48 @@ TEST(session_kepler_and_maxwell_set_one_clock_and_give_it_back) {
         CHECK(steps.at("directly set clocks").ok && clocks.khz[18] == 1080000 && clocks.khz[5] == 200000);
         CHECK_EQ(clocks.sets.size(), writes + 1);
 
+        // One lost readback after the write: the rounded value is still this session's, and the way back stays.
+        clocks.step = 27000;
+        clocks.lost_readbacks = true;
+        CHECK(!set(18, 1200000) && std::string(out.message).find("readback failed") != std::string::npos);
+        clocks.lost_readbacks = false;
+        clocks.read_status = 0;
+        CHECK(read() == DC_OK && rows[1].requested && rows[1].khz == 1188000 && rows[1].original == 1080000);
+        CHECK(set(18, 0) && clocks.khz[18] == 1080000 && read() == DC_OK && !rows[1].requested);
+        clocks.lost_readbacks = true;
+        clocks.status = -5;
+        CHECK(!set(18, 1200000));
+        clocks.lost_readbacks = false;
+        clocks.read_status = clocks.status = 0;
+        CHECK(read() == DC_OK && !rows[1].requested && rows[1].khz == 1080000);  // refused: nothing to give back
+        // The same on the way back to an original between two steps: it ends there.
+        clocks.khz[18] = 1085000;
+        CHECK(set(18, 1200000));
+        clocks.lost_readbacks = true;
+        CHECK(!set(18, 0));
+        clocks.lost_readbacks = false;
+        clocks.read_status = 0;
+        CHECK(read() == DC_OK && rows[1].khz == 1080000 && !rows[1].requested && set(18, 0));
+        // A clock the driver moved before the next read is the driver's.
+        clocks.lost_readbacks = true;
+        CHECK(!set(18, 1200000));
+        clocks.lost_readbacks = false;
+        clocks.read_status = 0;
+        clocks.khz[18] = 324000;
+        CHECK(read() == DC_OK && !rows[1].requested);
+        clocks.khz[18] = 1080000;
+        // One that reads nothing after the write is not waited for.
+        clocks.off = 18;
+        CHECK(!set(18, 1200000) && read() == DC_OK && count == 2);
+        clocks.off = 32;
+        clocks.khz[18] = 648000;
+        CHECK(read() == DC_OK && count == 3 && !rows[1].requested);
+        clocks.khz[18] = 1080000;
+        clocks.step = 1;
+        const auto sent = clocks.sets.size();
+
         clocks.read_status = -1;
-        CHECK(read() == DC_E_UNAVAILABLE && !set(5, 300000) && clocks.sets.size() == writes + 1);
+        CHECK(read() == DC_E_UNAVAILABLE && !set(5, 300000) && clocks.sets.size() == sent);
     }
 }
 
@@ -1193,6 +1387,57 @@ TEST(session_driver_voltage_offsets_follow_the_editable_entries) {
         volts.read_status = -1; CHECK(!bench.reset().at("driver voltage offsets").ok); volts.read_status = 0;
         volts.editable = false; CHECK(read() == DC_OK && count == 1 && !set(16, 0));
         volts.read_status = -1; const auto sent = volts.sets.size(); CHECK(read() == DC_E_UNAVAILABLE && !set(8, 1000) && volts.sets.size() == sent);
+    }
+}
+
+// The percent limit of the NVAPI power policies.
+struct PercentLimit {
+    explicit PercentLimit(Card& card) {
+        card.nvapi_struct<druta::backend::PwrPolInfo>(0x34206D86, [this](druta::backend::PwrPolInfo& t) {
+            if (read_status) return read_status;
+            CHECK(t.version == 0x100B8); t.valid = 1; t.count = count;
+            for (int i = 0; i < 4 && i < count; ++i) { t.entries[i].min_pcm = low; t.entries[i].def_pcm = 100000; t.entries[i].max_pcm = high; t.entries[i].pstate = i; }
+            return 0;
+        });
+        card.nvapi_struct<druta::backend::PwrPolStatus>(id::PowerPolStatus, [this](druta::backend::PwrPolStatus& t) {
+            CHECK(t.version == 0x10048); t.count = 1; t.entries[0].target_pcm = now; return 0;
+        });
+        card.nvapi_struct<druta::backend::PwrPolStatus>(0xAD95F5ED, [this](druta::backend::PwrPolStatus& t) {
+            CHECK(t.version == 0x10048 && t.count == 1 && t.entries[0].pstate == 0 && t.entries[0].unk1 == 0 && t.entries[0].unk2 == 0);
+            sets.push_back(t.entries[0].target_pcm);
+            if (set_status) return set_status;
+            if (!ignored) now = t.entries[0].target_pcm == 100000 ? 100000 : t.entries[0].target_pcm + drift;
+            return 0;
+        });
+    }
+    u32 low = 50000, high = 106000, now = 100000, drift = 0; std::uint8_t count = 1;
+    int read_status = 0, set_status = 0; bool ignored = false; std::vector<u32> sets;
+};
+
+TEST(session_percent_power_limit) {
+    for (const u32 architecture : {DC_ARCH_FERMI, DC_ARCH_KEPLER, DC_ARCH_MAXWELL, 6u}) {
+        Tuned bench(architecture); PercentLimit limit(bench.card); dc_gpu* gpu = bench.card.open();
+        dc_power_target t{}; dc_outcome out{};
+        const auto read = [&] { return dc_gpu_power_target(gpu, &t, &out); };
+        const auto set = [&](u32 pcm) { CHECK(dc_gpu_power_target_set(gpu, pcm, &out) == DC_OK); return out.ok != 0; };
+        CHECK(read() == DC_OK && t.present && t.current == 100000 && t.minimum == 50000 && t.original == 100000 && t.maximum == 106000);
+        CHECK(!set(49999) && !set(106001) && set(100000) && limit.sets.empty());
+        CHECK(set(106000) && limit.now == 106000 && limit.sets.size() == 1);
+        limit.drift = 120; CHECK(set(90000) && std::string(out.message).find("requested") != std::string::npos);
+        CHECK(set(90000) && limit.now == 90120); limit.drift = 0;  // the same request again, rounded the same way
+        limit.ignored = true; CHECK(!set(80000)); limit.ignored = false;
+        limit.set_status = -5; CHECK(!set(80000) && std::string(out.message).find("-5") != std::string::npos); limit.set_status = 0;
+        limit.now = 100000; limit.drift = 9000; CHECK(!set(80000) && limit.sets.back() == 100000 && limit.now == 100000); limit.drift = 0;
+        // With a default in watts Reset uses that; without one it resets the percent.
+        CHECK(set(70000)); bench.reset(); CHECK(limit.now == 70000);
+        bench.default_state = DC_CL_STATIC_ABSENT;
+        CHECK(bench.reset().at("power limit").ok && limit.now == 100000 && bench.reset().at("power limit").ok);
+        // No range, no entry, or an ambiguous table: nothing to offer. An unreadable one says so.
+        limit.high = limit.low; CHECK(read() == DC_OK && !t.present && !set(100000)); limit.high = 106000;
+        limit.count = 0; CHECK(read() == DC_OK && !t.present); limit.count = 5; CHECK(read() == DC_E_UNAVAILABLE); limit.count = 1;
+        for (const int none : {-104, -3, -9}) { limit.read_status = none; CHECK(read() == DC_OK && !t.present && !set(80000) && std::string(out.message).find("no adjustable") != std::string::npos); }
+        limit.read_status = -1; const auto sent = limit.sets.size(); CHECK(read() == DC_E_UNAVAILABLE && out.message[0] && !set(80000) && limit.sets.size() == sent);
+        CHECK(!bench.reset().at("power limit").ok);
     }
 }
 

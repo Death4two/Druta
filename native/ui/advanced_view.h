@@ -54,6 +54,8 @@ void draw_mode_bar(const SessionSnapshot& snapshot, bool& unlocked, bool adminis
     bool classic = false, const std::function<void()>& i2c_gate = {}, AdvancedViewState* view = nullptr);
 void draw_advanced_controls(const SessionSnapshot& snapshot, bool unlocked, bool verbose,
     AdvancedViewState& state, std::vector<Command>& commands, bool include_rails = true, bool include_offsets = true, const PolicyAnnotations* annotations = nullptr);
+// The columns of every table of controls in the Focused layout: name, configured value, request, Apply, Reset.
+void focused_control_columns();
 void draw_clock_voltage_offsets(const SessionSnapshot& snapshot, bool unlocked, bool classic,
     AdvancedViewState& state, std::vector<Command>& commands, OffsetGroup group = OffsetGroup::all,
     const std::vector<uint32_t>& replaced = {});
@@ -75,6 +77,10 @@ struct PowerRequestStatus { std::string text; bool warn = false; };
 PowerRequestStatus power_request_status(std::optional<double> requested_w, std::optional<double> enforced_w,
     std::optional<double> native_w, const std::string& feedback = {});
 // Common row services reused by the original Control layout and Focused Daily.
+// The ratios between two clocks (XBAR/SYS ratio), apart from the offsets. False, and nothing drawn, without one.
+bool has_clock_ratios(const SessionSnapshot& snapshot);
+bool draw_clock_ratios(const SessionSnapshot& snapshot, bool unlocked, bool classic,
+    AdvancedViewState& state, std::vector<Command>& commands);
 // in_open_table: Classic emits the rows into the caller's open Clock offsets table.
 void draw_clock_domain_controls(const SessionSnapshot& snapshot, bool unlocked, bool classic,
     AdvancedViewState& state, std::vector<Command>& commands, bool in_open_table = false,
@@ -83,9 +89,12 @@ void draw_clock_domain_controls(const SessionSnapshot& snapshot, bool unlocked, 
 // Limits table, under Power) instead of a table of its own.
 void draw_core_current_limit(const SessionSnapshot& snapshot, bool unlocked, bool classic,
     AdvancedViewState& state, std::vector<Command>& commands, bool in_open_table = false);
+// The board power limit in percent, on cards without one in watts. False, and nothing drawn, on all others.
+bool draw_power_target(const SessionSnapshot& snapshot, bool unlocked, bool classic,
+    AdvancedViewState& state, std::vector<Command>& commands, bool in_open_table = false);
 using RailReadouts = std::array<RailReadout, DC_RAILS_COUNT>;
-// Classic adds rail summary rows for the estimated limits, cap, live and effective values,
-// plus the Link checkbox. Readouts are optional: without
+// Starts with a rail summary: the live and effective values and the estimated cap,
+// in Classic also the estimated limits, plus the Link checkbox. Readouts are optional: without
 // them the live and effective cells read "--".
 void draw_daily_rail_controls(const SessionSnapshot& snapshot, bool unlocked, bool classic,
     AdvancedViewState& state, std::vector<Command>& commands, bool include_offsets = true,

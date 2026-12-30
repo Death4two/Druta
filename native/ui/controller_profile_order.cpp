@@ -17,20 +17,30 @@ std::vector<ProfileComponent> split_controller_dependencies(const std::vector<Pr
     for (const auto& component : components) {
         const auto& document = component.document;
         const auto format = document.value("format", ProfileJson());
-        if (format == "druta-native-daily" && document.at("version") == 2) {
+        if (format == "druta-native-daily") {
+            const bool advanced = document.at("version") == 2;
             auto voltage_entries = ProfileJson::array();
             auto remaining_entries = ProfileJson::array();
-            for (const auto& entry : document.at("advanced")) {
+            auto voltage_controls = ProfileJson::object();
+            auto remaining_controls = document.at("controls");
+            if (remaining_controls.contains("boost")) {
+                voltage_controls["boost"] = remaining_controls["boost"];
+                remaining_controls.erase("boost");
+            }
+            if (advanced) for (const auto& entry : document.at("advanced")) {
                 const auto& kind = entry.at("kind");
                 if (kind == "nvvdd" || kind == "msvdd") voltage_entries.push_back(entry);
                 else remaining_entries.push_back(entry);
             }
-            if (!voltage_entries.empty() && (!document.at("controls").empty() || !remaining_entries.empty())) {
+            if ((!voltage_entries.empty() || !voltage_controls.empty()) && (!remaining_controls.empty() || !remaining_entries.empty())) {
                 auto voltage = document;
-                voltage["controls"] = ProfileJson::object();
-                voltage["advanced"] = std::move(voltage_entries);
+                voltage["controls"] = std::move(voltage_controls);
                 auto remaining = document;
-                remaining["advanced"] = std::move(remaining_entries);
+                remaining["controls"] = std::move(remaining_controls);
+                if (advanced) {
+                    voltage["advanced"] = std::move(voltage_entries);
+                    remaining["advanced"] = std::move(remaining_entries);
+                }
                 result.push_back({component.name + " / voltage requests", std::move(voltage)});
                 result.push_back({component.name + " / other requests", std::move(remaining)});
                 continue;

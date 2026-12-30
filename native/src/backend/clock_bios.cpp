@@ -6,7 +6,7 @@
 #include <cstring>
 
 #include "backend/client_power_controller.h"  // GuardedBuffer (_guarded / _guards)
-#include "backend/gdi.h"
+#include "backend/rm_layouts.h"
 #include "backend/nvapi.h"
 #include "core/mutex.h"
 
@@ -272,7 +272,7 @@ ClockInfoResult ClockBios::info_once(Reader reader) {
     std::uint32_t expected[16];
     for (std::uint32_t i = 0; i < 16; ++i) expected[i] = packet.word(i);
 
-    const EscapeResult escape = escape_raw(gpu_, packet.data(), static_cast<std::uint32_t>(packet.size()),
+    const EscapeResult escape = escape_request(gpu_, packet.data(), static_cast<std::uint32_t>(packet.size()),
                                            transport.fields, transport.linked);
     // `_binding(reader) != identity` comes before the guards here (after them in _control_once).
     const std::optional<ClockIdentity> now = binding(reader, failure);

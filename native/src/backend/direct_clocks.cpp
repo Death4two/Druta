@@ -73,9 +73,17 @@ std::pair<std::vector<DirectClock>, std::string> DirectClocks::read() {
     for (const Slot& s : slots(telemetry_.arch().value_or(0))) {
         const std::uint32_t khz = clocks->w[kPrivABase + kPrivAStride * s.slot];
         auto request = requests_.find(s.slot);
-        if (request != requests_.end() && request->second.stored != khz) {
-            requests_.erase(request);
-            request = requests_.end();
+        if (request != requests_.end()) {
+            Request& sent = request->second;
+            // After a failed readback, the next value is ours when the write was refused or came closer.
+            // On the way back there is nothing left to keep.
+            const bool ours = khz == sent.before || (sent.asked != sent.original &&
+                                                     distance(khz, sent.asked) < distance(sent.before, sent.asked));
+            if (!sent.stored && khz != sent.original && ours) sent.stored = khz;
+            else if (sent.stored != khz) {
+                requests_.erase(request);
+                request = requests_.end();
+            }
         }
         if (!khz) continue;
         const bool requested = request != requests_.end();
@@ -101,7 +109,7 @@ Outcome DirectClocks::set(std::uint32_t slot, std::uint32_t khz) {
     const int status = send(slot, khz);
     const auto [after_rows, after_why] = read();
     const auto after = find(after_rows);
-    requests_[slot] = {before->original, after ? after->khz : khz};
+    requests_[slot] = {before->original, after ? after->khz : after_why.empty() ? khz : 0, khz, before->khz};
     if (status) {
         if (after && after->khz == before->khz && !before->requested) requests_.erase(slot);
         return {false, label + "write failed (status " + std::to_string(status) + ")"};
@@ -121,7 +129,10 @@ Outcome DirectClocks::release(std::uint32_t slot) {
     if (!why.empty() && requests_.count(slot)) return {false, why};
     const auto request = requests_.find(slot);
     if (request == requests_.end()) return {true, "the driver controls this clock; no write needed"};
-    return set(slot, request->second.original);
+    const Outcome back = set(slot, request->second.original);
+    // The divider may land beside the original; that is as far back as this clock goes.
+    if (back.ok) requests_.erase(slot);
+    return back;
 }
 
 Outcome DirectClocks::release_all() {

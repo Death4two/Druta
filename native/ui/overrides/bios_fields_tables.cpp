@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 
 namespace druta::ui::overrides {
 namespace {
@@ -98,9 +99,18 @@ void BiosDecoder::power() {
                                                            : Json()},
               {"required",
                "compare PCI-paired runtime policy index, class translation, channel, units and all three limits"}}}};
+        // What the board limits of these tables are for; other policies keep their number only.
+        const char* purpose = !modern || milliamps != (kind == 7 || kind == 11) ? nullptr
+                              : (kind == 1 && i == 2) || (kind == 13 && i == 7) || (kind == 12 && i == 8)
+                                  ? "board power"
+                              : kind == 11 && i == 9                            ? "board input current"
+                              : kind == 7 && i == 13                            ? "NVVDD current"
+                              : kind == 7 && i == 14                            ? "MSVDD current"
+                                                                                : nullptr;
+        const std::string name = "Policy " + id + (purpose ? std::string(" (") + purpose + ") " : " ");
         std::size_t at = limits;
         for (const char* role : {"minimum", "default", "maximum"}) {
-            add(Field("power." + id + "." + role, "Policy " + id + " " + role, kPowerGroup, at, 'I', unit)
+            add(Field("power." + id + "." + role, name + role, kPowerGroup, at, 'I', unit)
                     .range(0, kLargestLimit)
                     .allow(valid && !inspection_only,
                            inspection_only ? "v30 power class is qualified for read-only inspection only"
@@ -111,6 +121,55 @@ void BiosDecoder::power() {
         if (modern && kind == 13) linked_current(policies, i, !milliamps);
     }
     if (modern || short_v30) power_relationships(policies, short_targets);
+}
+
+// Limits for several states of the power connector. The driver takes the set of the state it finds and
+// reports a limit of that set even where the policy above allows more. A set whose first nibble is 0 is off.
+void BiosDecoder::power_sets() {
+    constexpr std::size_t kPointer = 0xF4;
+    // Version, header size; 5 + 8 * 7 bytes for each of 4 selections; 1 + 8 * 9 bytes for each of 16 sets.
+    constexpr std::uint8_t kSetLayout[] = {0x10, 10, 5, 4, 7, 8, 1, 16, 9, 8};
+    constexpr std::size_t kFirst = 10 + 4 * 61, kSets = 16, kLimits = 8, kSet = 1 + kLimits * 9;
+    const BitToken* pointers = image_.token('P');
+    if (!pointers || pointers->version != 2 || pointers->size < kPointer + 4 ||
+        !image_.dword(pointers->offset + kPointer))
+        return;
+    const std::size_t start = image_.pointer('P', kPointer);
+    image_.own(start, kFirst + kSets * kSet);
+    for (std::size_t i = 0; i < sizeof(kSetLayout); ++i)
+        if (image_.byte(start + i) != kSetLayout[i]) bad_layout("the layout of the power limit sets is not understood");
+
+    std::map<std::string, Json> policies;
+    for (const Json& field : fields_)
+        for (const char* role : {"default", "maximum"})
+            if (field.at("key") == "power." + member(field, "policy").dump() + "." + role)
+                policies.emplace(field.at("key"), field);
+    std::set<std::string> found;
+    for (std::size_t i = 0; i < kSets; ++i) {
+        const std::size_t set = start + kFirst + i * kSet;
+        const int state = image_.byte(set) & 15;
+        if (!state) continue;
+        if (state != 1) bad_layout("a power limit set has an unknown state");
+        for (std::size_t j = 0; j < kLimits; ++j) {
+            const std::size_t at = set + 1 + j * 9;
+            const int kind = image_.byte(at) & 15;
+            if (!kind) continue;
+            const std::uint32_t target = image_.dword(at + 1);
+            if (kind != 1 || target >> 8 > 1) bad_layout("a power limit set has an unknown limit");
+            const std::string role = target >> 8 ? "default" : "maximum", policy = std::to_string(target & 0xFF),
+                              key = "power_set." + std::to_string(i) + "." + policy + "." + role;
+            const auto replaced = policies.find("power." + policy + "." + role);
+            if (replaced == policies.end() || !found.insert(key).second)
+                bad_layout("a power limit set does not match the power policies");
+            const Json& field = replaced->second;
+            add(Field(key, "Power limit set " + std::to_string(i) + ", policy " + policy + " " + role, kPowerGroup,
+                      at + 5, 'I', field.at("units").get<std::string>() == "mA" ? "mA" : "mW")
+                    .range(0, kLargestLimit)
+                    .allow(field.at("capability") == "editable", field.at("reason").get<std::string>())
+                    .with({{"power_set", i}, {"power_set_policy", target & 0xFF}, {"power_set_role", role},
+                           {"range_group", "power_set." + std::to_string(i) + "." + policy}}));
+        }
+    }
 }
 
 // A class 13 policy names, by relationship index, the current policy it scales

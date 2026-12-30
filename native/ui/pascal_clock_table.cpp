@@ -146,17 +146,19 @@ private:
 };
 
 // mask: the bits of a 32-bit word that hold the value, or 0 for the layouts of the clock tables.
-struct LocatedField { PascalClockField field; size_t offset; uint32_t mask = 0; };
+// unit: what one count in those bits is worth.
+struct LocatedField { PascalClockField field; size_t offset; uint32_t mask = 0; int unit = 1; };
 struct Decoded { PascalClockTable table; std::vector<LocatedField> located; };
 
 // GP10x BIOS clock-domain HAL 2 maps indices 0, 1, 3 to GPC2, XBAR2, SYS2.
 // The C v0x10 entry gives the master index and program range; a domain name
 // alone does not identify the writable ratio byte.
-struct Binding { PascalClockDomain domain; unsigned index, program_cap; std::optional<size_t> ratio; };
+// cap_at: the dependent program's own maximum, which holds in every state.
+struct Binding { PascalClockDomain domain; unsigned index, program_cap; std::optional<size_t> ratio; size_t cap_at = 0; };
 struct Programs {
     const Bytes& b;
     Span domains, programs;
-    unsigned count, stride, slots;
+    unsigned count, stride, base, slots;
     size_t row(unsigned i) const { return domains.at + 7 + 9 * i; }
     size_t program(unsigned i) const { return programs.at + 8 + stride * i; }
     std::optional<unsigned> owned_program(unsigned i, unsigned role, unsigned kind) const {
@@ -182,12 +184,12 @@ struct Programs {
             unsigned matches = 0;
             size_t ratio = 0;
             for (unsigned j = 0; j < slots; ++j) {
-                const size_t slot = at + 13 + 3 * j;
+                const size_t slot = at + base + 3 * j;
                 if (b[slot] == i) { ++matches; ratio = slot + 1; }
             }
             const auto domain = i == 1 ? PascalClockDomain::xbar : PascalClockDomain::sys;
             if (matches == 1 && b[ratio] >= minimum_ratio && b[ratio] <= maximum_ratio)
-                out.push_back({domain, i, le16(b, program(*dependent) + 1), ratio});
+                out.push_back({domain, i, le16(b, program(*dependent) + 1), ratio, program(*dependent) + 1});
         }
         return out;
     }
@@ -202,15 +204,16 @@ Programs read_programs(const Directory& dir) {
     require(b[*c] == 0x10 && b[*c + 1] == 7 && b[*c + 2] == 9 && b[*c + 3] == 9 && b[*c + 4] == 2,
             "Unrecognized Pascal clock-domain table or HAL");
     dir.own({*p, 8}, true);
-    const unsigned count = b[*p + 3], slots = b[*p + 5], vf_count = b[*p + 7];
-    require(b[*p] == 0x10 && b[*p + 1] == 8 && b[*p + 2] == 13 &&
+    // The first part of a row has 5 or 13 bytes: the GTX 1080 BIOS leaves out eight that are zero elsewhere.
+    const unsigned base = b[*p + 2], count = b[*p + 3], slots = b[*p + 5], vf_count = b[*p + 7];
+    require(b[*p] == 0x10 && b[*p + 1] == 8 && (base == 5 || base == 13) &&
             b[*p + 4] == 3 && b[*p + 6] == 2 && count && slots && vf_count,
             "Unrecognized Pascal clock program layout");
-    const unsigned stride = 13 + slots * 3 + vf_count * 2;
+    const unsigned stride = base + slots * 3 + vf_count * 2;
     const Span programs{*p, 8 + stride * count};
     dir.own(programs, true);
     require(!domains.overlaps(programs), "Clock domain and program tables overlap");
-    return {b, domains, programs, count, stride, slots};
+    return {b, domains, programs, count, stride, base, slots};
 }
 
 void add_states(Decoded& out, const Directory& dir, const Programs& tables,
@@ -257,6 +260,24 @@ void add_states(Decoded& out, const Directory& dir, const Programs& tables,
             out.located.push_back({{bind.domain, 15 - int(level), int(maximum), int(nominal),
                                     upper}, tuple + 2});
         }
+    }
+}
+
+// The maximum of the XBAR and SYS programs. Only raising it is offered: the state maxima already lower a clock.
+void add_program_maxima(Decoded& out, const std::vector<Binding>& bindings, const PascalClockTable* original) {
+    for (const auto& bind : bindings) {
+        const int cap = int(bind.program_cap);
+        if (!bind.cap_at || !cap || cap > int(frequency_mask)) continue;
+        PascalClockField field{bind.domain, -1, cap, cap, std::min(int(frequency_mask), cap * 2), PascalClockKind::maximum};
+        if (original) {
+            const auto prior = std::find_if(original->fields.begin(), original->fields.end(), [&](const auto& old) {
+                return same_pascal_clock(old, field);
+            });
+            if (prior == original->fields.end()) continue;
+            field.minimum = prior->minimum;
+            field.maximum = prior->maximum;
+        }
+        out.located.push_back({field, bind.cap_at, frequency_mask});
     }
 }
 
@@ -422,7 +443,22 @@ void add_voltage_range(const Directory& dir, std::vector<LocatedField>& fields) 
     }
 }
 
+// The driver keeps a list of the voltages it can request, and a higher request gets the last one. nvlddmkm.sys 391.35
+// builds it at 0x6A1E4C from the same table. The low half of byte 4 is the kind: for 2 (a code on a few wires, at
+// 0x6A35E4) and 3 (a duty cycle, at 0x6A2C2C) the list ends at the maximum in the header.
+int regulator_top(const Directory& dir) {
+    const auto at = dir.pointer('P', 0x0c);
+    if (!at) return 0;
+    const auto& b = dir.bytes;
+    dir.own({*at, 26}, true);
+    const unsigned kind = b[*at + 4] & 15;
+    if (b[*at] != 0x50 || b[*at + 1] < 26 || (kind != 2 && kind != 3)) return 0;
+    const uint32_t low = le32(b, *at + 10) & 0x1fffff, high = le32(b, *at + 14) & 0x1fffff;
+    return low && low < high ? int(high) : 0;
+}
+
 struct VoltageMap { size_t at; unsigned header, stride, count; };
+int voltage_value(uint32_t word) { return int((word & 0x3fffff) ^ 0x200000) - 0x200000; }  // signed 22 bits
 
 // The minimum and maximum of one voltage map row, both signed 22-bit microvolts.
 void add_voltage_row(std::vector<LocatedField>& out, const Bytes& b, const VoltageMap& map, unsigned index, PascalClockField field) {
@@ -438,11 +474,52 @@ void add_voltage_row(std::vector<LocatedField>& out, const Bytes& b, const Volta
     }
 }
 
+// The voltage of each performance state: byte 2 of its row in the performance table (BIT P + 0) names a row of the
+// voltage map. Byte 1 of that row links to another one (255 ends the chain) and the driver adds them up, so the
+// slider stops where the sum reaches the top of the regulator. States that share a row are one entry, and a row that
+// is listed already is left out.
+std::vector<LocatedField> legacy_state_voltage(const Directory& dir, const VoltageMap& map, const std::set<unsigned>& listed) {
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 0, true);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 6}, true);
+    const unsigned header = b[at + 1], row = b[at + 2], stride = row + b[at + 3] * b[at + 4], count = b[at + 5];
+    require(b[at] == 0x40 && header >= 6 && row >= 3 && count <= 16, "Unrecognized performance table layout");
+    dir.own({at, header + count * stride}, true);
+    std::map<unsigned, uint32_t> rows;
+    for (unsigned i = 0; i < count; ++i) {
+        const size_t state = at + header + i * stride;
+        if (b[state] <= 15 && b[state + 2] < map.count && !listed.count(b[state + 2])) rows[b[state + 2]] |= 1u << (15 - b[state]);
+    }
+    for (const auto& [index, states] : rows) {
+        PascalClockField field{PascalClockDomain::volt_state, 0, 0, 0, 0};
+        while (!(states & (1u << field.pstate))) ++field.pstate;
+        field.states = states;
+        const auto link = [&](unsigned from) { return unsigned(b[map.at + map.header + from * map.stride + 1]); };
+        unsigned next = link(index), depth = 0;
+        for (; next < map.count && depth < map.count; next = link(next), ++depth) {
+            const size_t linked = map.at + map.header + next * map.stride;
+            field.added_low += voltage_value(le32(b, linked + 2));
+            field.added_high += voltage_value(le32(b, linked + 6));
+        }
+        if (next != 255) continue;  // the sum is not known
+        std::vector<LocatedField> pair;
+        add_voltage_row(pair, b, map, index, field);
+        add_voltage_range(dir, pair);
+        for (auto& located : pair) located.field.maximum = std::max(pair.back().field.current, located.field.maximum - std::max(field.added_high, 0));
+        out.insert(out.end(), pair.begin(), pair.end());
+    }
+    std::stable_sort(out.begin(), out.end(), [](const auto& x, const auto& y) { return x.field.pstate < y.field.pstate; });
+    return out;
+}
+
 // The clock step table (BIT P + 0x34): rows for the states with their first and last step, then the steps. A step is
 // a doubled GPC clock, two bytes whose meaning is unknown and the voltage map row in byte 4. Steps that no state
 // uses belong to another clock. Several steps can share a row; it is listed once, under the first of them.
 std::vector<LocatedField> legacy_step_voltage(const Directory& dir, std::vector<Span>& tables, const VoltageMap& map,
-                                              const std::set<unsigned>& limit_rows) {
+                                              std::set<unsigned>& listed) {
     std::vector<LocatedField> out;
     const auto pointer = dir.pointer('P', 0x34);
     if (!pointer) return out;
@@ -464,14 +541,17 @@ std::vector<LocatedField> legacy_step_voltage(const Directory& dir, std::vector<
         const size_t step = first + i * step_size;
         const int clock = int(le16(b, step) & frequency_mask);
         const unsigned index = b[step + 4];
-        if (!used[i] || !clock || index >= map.count || limit_rows.count(index)) continue;
+        if (!used[i] || !clock || index >= map.count || listed.count(index)) continue;
         PascalClockField field{PascalClockDomain::volt_step, int(i), 0, 0, 0};
         field.clock = field.clock_top = clock;
         auto& row = rows.try_emplace(index, field).first->second;
         row.clock = std::min(row.clock, clock);
         row.clock_top = std::max(row.clock_top, clock);
     }
-    for (const auto& [index, field] : rows) add_voltage_row(out, b, map, index, field);
+    for (const auto& [index, field] : rows) {
+        add_voltage_row(out, b, map, index, field);
+        listed.insert(index);
+    }
     std::stable_sort(out.begin(), out.end(), [](const auto& x, const auto& y) { return x.field.pstate < y.field.pstate; });
     add_voltage_range(dir, out);
     return out;
@@ -479,7 +559,7 @@ std::vector<LocatedField> legacy_step_voltage(const Directory& dir, std::vector<
 
 // The voltage limits: rows of the voltage map (BIT P + 0x20) that its header names. The driver computes each limit
 // from the chip's leakage and temperature, then holds it between the minimum and maximum of the row.
-// nvlddmkm.sys 391.35 reads this version at 0x6A4E34. The other rows hold the voltages of the clock steps.
+// nvlddmkm.sys 391.35 reads this version at 0x6A4E34. The other rows hold the voltages of the clock steps and states.
 std::vector<LocatedField> legacy_voltage(const Directory& dir, std::vector<Span>& tables) {
     using D = PascalClockDomain;
     std::vector<LocatedField> out;
@@ -498,14 +578,22 @@ std::vector<LocatedField> legacy_voltage(const Directory& dir, std::vector<Span>
         if (index < map.count && rows.insert(index).second) add_voltage_row(out, b, map, index, {domain, 0, 0, 0, 0});
     }
     add_voltage_range(dir, out);
-    try {
-        const auto steps = legacy_step_voltage(dir, tables, map, rows);
-        out.insert(out.end(), steps.begin(), steps.end());
-    } catch (const std::exception&) {}  // an unknown step table leaves the limits editable
+    const auto add = [&](auto read) {  // an unknown table leaves the other voltages editable
+        try {
+            const auto fields = read();
+            out.insert(out.end(), fields.begin(), fields.end());
+        } catch (const std::exception&) {}
+    };
+    add([&] { return legacy_step_voltage(dir, tables, map, rows); });
+    add([&] { return legacy_state_voltage(dir, map, rows); });
     return out;
 }
 
-struct StateTable { Span extent; std::set<int> states; bool memory_band = true; };
+// rows, row, subs and sub: the states of the Tesla word layout and the memory settings behind each.
+struct StateTable {
+    Span extent; std::set<int> states; bool memory_band = true;
+    std::map<int, size_t> rows = {}; unsigned row = 0, subs = 0, sub = 0, voltage = 0;
+};
 
 void add_state(StateTable& table, int level) {
     require(level <= 15 && table.states.insert(15 - level).second, "Unexpected or duplicate legacy performance level");
@@ -524,12 +612,13 @@ StateTable tesla_states(Decoded& out, const Directory& dir, size_t at) {
     const unsigned header = b[at + 1], count = b[at + 2], row = b[at + 3], subs = b[at + 4], sub = b[at + 5];
     require(header >= 11 && count && count <= 16 && row >= (early ? 18u : 29u), "Unrecognized Tesla performance clock layout");
     const unsigned stride = row + subs * sub;
-    StateTable table{{at, header + count * stride}, {}, false};
+    StateTable table{{at, header + count * stride}, {}, false, {}, row, subs, sub, early ? 5u : 7u};
     dir.own(table.extent, true);
     for (unsigned i = 0; i < count; ++i) {
         const size_t start = at + header + i * stride;
         if (b[start] == 0xff) continue;
         add_state(table, b[start]);
+        table.rows.emplace(15 - b[start], start);
         for (const auto& [domain, offset] : words) {
             const int mhz = int(le16(b, start + offset));
             if (mhz && mhz < int(frequency_mask))
@@ -537,6 +626,91 @@ StateTable tesla_states(Decoded& out, const Directory& dir, size_t at) {
         }
     }
     return table;
+}
+
+// The voltage of a Tesla state is a byte in steps of 10 mV. The driver raises it to the next voltage of the
+// BIOS voltage table and never asks for more than the highest one, so those are the choices.
+// nvlddmkm.sys 342.01 reads versions 0x10 to 0x20 at 0x55CD5C and 0x30 at 0x55D2A4 and 0x55DE5C.
+std::vector<LocatedField> tesla_state_voltage(const Directory& dir, std::vector<Span>& tables, const StateTable& perf) {
+    constexpr int unit = 10000;
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 0x10, true);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 5}, true);
+    const unsigned version = b[at];
+    const bool words = version == 0x30;
+    require((version >= 0x10 && version <= 0x12) || version == 0x20 || words, "Unrecognized Tesla voltage table");
+    const unsigned header = version < 0x20 ? 5 : b[at + 1], stride = version < 0x20 ? b[at + 1] : words ? b[at + 2] : b[at + 3],
+        count = words ? b[at + 3] : b[at + 2];
+    require(header >= 5 && stride >= 2 && count, "Unrecognized Tesla voltage table");
+    add_table(dir, tables, {at, header + count * stride});
+    // Two forms of version 0x30 count in 1 mV or take the voltage from elsewhere.
+    require(!words || (!(b[at + 4] & 0x40) && (header < 15 || b[at + 6] == 0xff)), "Unrecognized Tesla voltage table");
+    std::set<int> listed;
+    for (unsigned i = 0; i < count; ++i) {
+        const size_t row = at + header + i * stride;
+        const int code = words ? int(le16(b, row) & 0x3ff) : b[row];
+        if (code && code <= 0xff) listed.insert(code * unit);
+    }
+    require(!listed.empty(), "Empty Tesla voltage table");
+    for (const auto& [pstate, row] : perf.rows) {
+        const int now = b[row + perf.voltage] * unit;
+        if (!now) continue;
+        auto choices = listed;
+        choices.insert(now);
+        PascalClockField field{PascalClockDomain::volt_state, pstate, now, *choices.begin(), *choices.rbegin()};
+        field.step = unit;
+        field.states = 1u << pstate;
+        field.choices.assign(choices.begin(), choices.end());
+        out.push_back({std::move(field), row + perf.voltage, 0xff, unit});
+    }
+    return out;
+}
+
+// The Tesla memory timings: one row for each kind of memory chip and state. The settings behind each state name
+// the row. nvlddmkm.sys 342.01 turns a row into the memory controller's registers at 0xA88E2C; the highest value
+// of each timing here is what its register field holds. CL and WR go into the memory chips too, which know only
+// some values, so those two take only the ones that this BIOS uses.
+std::vector<LocatedField> tesla_timings(const Directory& dir, std::vector<Span>& tables, const StateTable& perf) {
+    using D = PascalClockDomain;
+    struct Column { D domain; unsigned offset; int top; };
+    static constexpr Column columns[]{{D::mem_cl, 2, 0}, {D::mem_rcdrd, 10, 31}, {D::mem_rcdwr, 11, 31}, {D::mem_rp, 9, 63},
+        {D::mem_ras, 7, 63}, {D::mem_rc, 3, 127}, {D::mem_rfc, 5, 127}, {D::mem_rrd, 12, 31}, {D::mem_wr, 0, 0}, {D::mem_wtr, 1, 31}};
+    std::vector<LocatedField> out;
+    const auto pointer = dir.pointer('P', 4, true);
+    if (!pointer) return out;
+    const auto& b = dir.bytes;
+    const size_t at = *pointer;
+    dir.own({at, 4}, true);
+    const unsigned header = b[at + 1], count = b[at + 2], stride = b[at + 3];
+    require(b[at] == 0x10 && header >= 4 && count && stride >= 14 && stride != 17 && stride != 20 && perf.sub >= 2,
+            "Unrecognized Tesla timing table");
+    add_table(dir, tables, {at, header + count * stride});
+    std::map<unsigned, uint32_t> used;  // each row in use, and its states
+    for (const auto& [pstate, row] : perf.rows)
+        for (unsigned i = 0; i < perf.subs; ++i) {
+            const unsigned index = b[row + perf.row + i * perf.sub + 1];
+            if (index < count && b[at + header + index * stride + 2]) used[index] |= 1u << pstate;
+        }
+    for (const auto& column : columns) {
+        std::set<int> known;
+        for (const auto& [index, states] : used) known.insert(b[at + header + index * stride + column.offset]);
+        for (const auto& [index, states] : used) {
+            const size_t offset = at + header + index * stride + column.offset;
+            const int now = b[offset];
+            PascalClockField field{column.domain, int(index), now, std::min(now, 1), std::max(now, column.top)};
+            if (!column.top) {
+                field.minimum = *known.begin();
+                field.maximum = *known.rbegin();
+                field.choices.assign(known.begin(), known.end());
+            }
+            field.states = states;
+            out.push_back({std::move(field), offset, 0xff});
+        }
+    }
+    return out;
 }
 
 // Nine-clock PERF 4.x layout from Druta's decode_kepler_clocks.py (GK104 and GM107 captures), and the other
@@ -595,16 +769,22 @@ void add_legacy_targets(Decoded& out, const Directory& dir, uint32_t architectur
         clock_error = e.what();
         out.located.clear();
     }
+    const auto add = [&](auto read) {
+        try {
+            const auto fields = read();
+            out.located.insert(out.located.end(), fields.begin(), fields.end());
+        } catch (const std::exception&) {}
+    };
+    // The two pointers have these places only in version 1 of BIT P.
+    if (!table.rows.empty() && dir.tokens.at('P').version == 1) {
+        add([&] { return tesla_state_voltage(dir, tables, table); });
+        add([&] { return tesla_timings(dir, tables, table); });
+    }
     if (kepler) {
-        const auto add = [&](auto read) {
-            try {
-                const auto fields = read();
-                out.located.insert(out.located.end(), fields.begin(), fields.end());
-            } catch (const std::exception&) {}
-        };
         if (clock_error.empty()) add([&] { return legacy_boost(dir, tables, table.states); });
         add([&] { return legacy_power(dir, tables); });
         add([&] { return legacy_voltage(dir, tables); });
+        try { out.table.regulator_top = regulator_top(dir); } catch (const std::exception&) {}
         if (out.located.empty()) throw std::runtime_error(clock_error.empty() ? "No firmware clock fields" : clock_error);
     }
     out.table.state_targets = true;
@@ -620,6 +800,7 @@ void add_legacy_targets(Decoded& out, const Directory& dir, uint32_t architectur
                     "Running clock differs from the original target range");
             f.minimum = prior->minimum;
             f.maximum = prior->maximum;
+            f.choices = prior->choices;
         }
         return;
     }
@@ -638,7 +819,8 @@ void add_legacy_targets(Decoded& out, const Directory& dir, uint32_t architectur
             continue;
         }
         int highest = f.current;
-        for (const auto& [peer, unused_at, unused_mask] : out.located) {
+        for (const auto& other : out.located) {
+            const auto& peer = other.field;
             if (peer.domain != f.domain || (peer.kind != f.kind && !(limit_kind(peer.kind) && limit_kind(f.kind)))) continue;
             f.minimum = std::min(f.minimum, peer.current);
             highest = std::max(highest, peer.current);
@@ -676,6 +858,7 @@ Decoded decode(const Bytes& b, uint32_t architecture, const PascalClockTable* or
                 out.located.push_back({{bound.domain, -1, b[*bound.ratio], minimum_ratio, maximum_ratio},
                                        *bound.ratio});
         }
+        add_program_maxima(out, bindings, original);
     } else add_legacy_targets(out, dir, architecture, original);
     require(!out.located.empty(), "No qualified firmware clock fields");
     for (const auto& l : out.located) out.table.fields.push_back(l.field);
@@ -816,6 +999,44 @@ const char* pascal_clock_conflict(const std::vector<PascalClockField>& fields, c
     return nullptr;
 }
 
+namespace {
+constexpr std::pair<PascalClockDomain,const char*> clock_domain_names[]{
+    {PascalClockDomain::gpc,"gpc"},{PascalClockDomain::xbar,"xbar"},{PascalClockDomain::sys,"sys"},
+    {PascalClockDomain::l2,"l2"},{PascalClockDomain::memory,"memory"},{PascalClockDomain::hub,"hub"},
+    {PascalClockDomain::video,"video"},{PascalClockDomain::pwr,"pwr"},{PascalClockDomain::display,"display"},
+    {PascalClockDomain::core,"core"},{PascalClockDomain::shader,"shader"},{PascalClockDomain::host,"host"},
+    {PascalClockDomain::leg,"leg"},{PascalClockDomain::vps,"vps"},{PascalClockDomain::gpu_cache,"gpu_cache"},
+    {PascalClockDomain::power_limit,"power_limit"},{PascalClockDomain::current_limit,"current_limit"},
+    {PascalClockDomain::volt_rel,"volt_rel"},{PascalClockDomain::volt_alt,"volt_alt"},
+    {PascalClockDomain::volt_ov,"volt_ov"},{PascalClockDomain::volt_min,"volt_min"},
+    {PascalClockDomain::volt_step,"volt_step"},{PascalClockDomain::volt_state,"volt_state"},
+    {PascalClockDomain::mem_wr,"mem_wr"},{PascalClockDomain::mem_wtr,"mem_wtr"},{PascalClockDomain::mem_cl,"mem_cl"},
+    {PascalClockDomain::mem_rc,"mem_rc"},{PascalClockDomain::mem_rfc,"mem_rfc"},{PascalClockDomain::mem_ras,"mem_ras"},
+    {PascalClockDomain::mem_rp,"mem_rp"},{PascalClockDomain::mem_rcdrd,"mem_rcdrd"},{PascalClockDomain::mem_rcdwr,"mem_rcdwr"},
+    {PascalClockDomain::mem_rrd,"mem_rrd"}};
+constexpr std::pair<PascalClockKind,const char*> clock_kind_names[]{
+    {PascalClockKind::minimum,"minimum"},{PascalClockKind::maximum,"maximum"},{PascalClockKind::ratio,"ratio"}};
+}
+
+const char* pascal_clock_key(PascalClockDomain domain) {
+    if (const auto* timing = pascal_timing_field(domain)) return timing->key;
+    for (const auto& [value, name] : clock_domain_names) if (value == domain) return name;
+    throw std::runtime_error("Unknown Pascal clock domain");
+}
+const char* pascal_clock_kind_key(PascalClockKind kind) {
+    for (const auto& [value, name] : clock_kind_names) if (value == kind) return name;
+    return nullptr;
+}
+std::optional<PascalClockDomain> pascal_clock_domain(const std::string& key) {
+    for (const auto& [value, name] : clock_domain_names) if (key == name) return value;
+    for (const auto& field : pascal_timing_fields()) if (key == field.key && field.writable) return field.domain;
+    return std::nullopt;
+}
+std::optional<PascalClockKind> pascal_clock_kind(const std::string& key) {
+    for (const auto& [value, name] : clock_kind_names) if (key == name) return value;
+    return std::nullopt;
+}
+
 bool clock_override_architecture(uint32_t architecture) {
     return architecture == DC_ARCH_PASCAL || DC_ARCH_BEFORE_PASCAL(architecture);
 }
@@ -936,6 +1157,22 @@ PascalClockPreview pascal_clock_preview(const PascalClockTable& table,
     return out;
 }
 
+std::optional<PascalClockHold> pascal_clock_hold(const PascalClockTable& table, const std::vector<PascalClockEdit>& edits,
+                                                 PascalClockDomain domain, std::optional<double> p0_peak_mhz) {
+    if (table.state_targets) return {};
+    const auto ratio = pascal_clock_preview(table, edits, domain, 0, p0_peak_mhz);
+    if (!ratio.nominal_mhz) return {};
+    std::optional<PascalClockHold> out;
+    const auto lower = [&](std::optional<double> mhz, bool all_states) {
+        if (mhz && *mhz < *ratio.nominal_mhz && (!out || *mhz < out->mhz)) out = PascalClockHold{*mhz, all_states};
+    };
+    lower(ratio.ceiling_mhz, false);
+    for (const auto& field : table.fields)
+        if (field.domain == domain && field.pstate == -1 && field.kind == PascalClockKind::maximum)
+            if (const auto raw = preview_value(&field, edits)) lower(*raw / 2.0, true);
+    return out;
+}
+
 PascalClockPlan plan_pascal_clocks(const Bytes& image, const std::vector<PascalClockEdit>& edits,
                                   uint32_t architecture, const PascalClockTable* original) {
     try {
@@ -983,9 +1220,14 @@ PascalClockPlan plan_pascal_clocks(const Bytes& image, const std::vector<PascalC
             require(edit.expected == f.current, "Captured clock field changed since inspection");
             require(f.current >= f.minimum && f.current <= f.maximum, "Captured clock exceeds the qualified range");
             require(edit.value >= f.minimum && edit.value <= f.maximum, "Clock setting exceeds the qualified range");
+            require(f.choices.empty() || std::count(f.choices.begin(), f.choices.end(), edit.value), "This BIOS does not use that value");
+            require(edit.value % it->unit == 0, "The value is between two steps");
             if (it->mask) {
-                const uint32_t word = (le32(image, it->offset) & ~it->mask) | (uint32_t(edit.value) & it->mask);
-                for (unsigned j = 0; j < 4; ++j) patched[it->offset + j] = static_cast<uint8_t>(word >> (8 * j));
+                for (unsigned j = 0; j < 4; ++j)
+                    if (const auto mask = static_cast<uint8_t>(it->mask >> (8 * j))) {
+                        const auto byte = static_cast<uint8_t>(uint32_t(edit.value / it->unit) >> (8 * j));
+                        patched[it->offset + j] = static_cast<uint8_t>((image[it->offset + j] & ~mask) | (byte & mask));
+                    }
             } else if (pascal_clock_percent(f.pstate, f.kind)) {
                 patched[it->offset] = static_cast<uint8_t>(edit.value);
             } else if (decoded.table.state_targets) {

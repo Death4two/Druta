@@ -134,12 +134,14 @@ class DefaultLoader final : public Loader {
 public:
     std::unique_ptr<ExportSource> open_nvapi(std::string& error) override {
         const wchar_t* name = kProcessBits == 64 ? L"nvapi64.dll" : L"nvapi.dll";
-        win::DynLib lib(name);
-        if (!lib.ok()) {
-            error = narrow(name) + " not loadable: Windows error " + std::to_string(lib.error());
-            return nullptr;
-        }
-        return std::make_unique<DllSource>(std::move(lib));
+        // The driver puts it into System32. By name alone Windows would also look in the PATH.
+        std::wstring folder;
+        if (!system_directory(folder, error)) return nullptr;
+        if (!absolute_drive_path(folder)) { error = "Windows returned a non-absolute driver directory"; return nullptr; }
+        win::DynLib lib;
+        if (lib.open_path((folder + L"\\" + name).c_str())) return std::make_unique<DllSource>(std::move(lib));
+        error = narrow(name) + " not loadable: Windows error " + std::to_string(lib.error());
+        return nullptr;
     }
 
     // Only driver installation directories, never PATH or the working folder:

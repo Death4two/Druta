@@ -11,62 +11,48 @@
 
 namespace druta::ui {
 namespace {
-bool available(const ProfileLibraryEntry& entry) {
-    return !entry.autosave && !entry.id.empty() && entry.error.empty() && entry.document && entry.description.valid;
+bool available(const ProfileLibraryEntry& entry, const QuickProfileCard& card) {
+    return !entry.autosave && !entry.id.empty() && entry.error.empty() && entry.document && entry.description.valid &&
+        !card.uuid.empty() && same_card(entry.description, card.uuid, card.pci_slot);
 }
 
 struct QuickSettings {
-    QuickProfileSlots slots;
+    QuickProfileSlots shared;         // the five slots of all cards, from before each card had its own
+    std::optional<QuickProfileSlots> own;
     ProfileJson document = {{"version", 1}};
 };
 
-QuickSettings read_settings(const std::wstring& path) {
-    QuickSettings settings;
-    if (!std::filesystem::exists(path)) return settings;
-    settings.document = read_profile(path);
-    const auto& doc = settings.document;
-    auto& slots = settings.slots;
-    if (doc.value("version", 0) != 1 || !doc.contains("slots") ||
-        !doc["slots"].is_array() || doc["slots"].size() != slots.ids.size())
-        throw std::runtime_error("Unrecognized quick profile settings");
+QuickProfileSlots read_slots(const ProfileJson& list) {
+    QuickProfileSlots slots;
+    if (!list.is_array() || list.size() != slots.ids.size()) throw std::runtime_error("Unrecognized quick profile settings");
     for (std::size_t i = 0; i < slots.ids.size(); ++i) {
-        const auto& id = doc["slots"][i].get_ref<const std::string&>();
+        const auto& id = list[i].get_ref<const std::string&>();
         const auto current = slots.ids.begin() + i;
         if (!id.empty() && std::find(slots.ids.begin(), current, id) != current)
             throw std::runtime_error("Duplicate quick profile assignment");
         *current = id;
     }
-    const auto scope = doc.find("save_scope");
-    if (scope != doc.end()) {
-        if (*scope == "daily") slots.save_scope = ProfileScope::daily;
-        else if (*scope == "curve") slots.save_scope = ProfileScope::curve;
-        else if (*scope == "full_tune") slots.save_scope = ProfileScope::full_tune;
-    }
-    const auto slot = doc.find("save_slot");
-    if (slot != doc.end() && slot->is_number_integer() && *slot >= 1 && *slot <= slots.ids.size())
-        slots.save_slot = slot->get<std::size_t>() - 1;
+    return slots;
+}
+
+QuickSettings read_settings(const std::wstring& path, const QuickProfileCard& card) {
+    QuickSettings settings;
+    if (!std::filesystem::exists(path)) return settings;
+    settings.document = read_profile(path);
+    const auto& doc = settings.document;
+    if (doc.value("version", 0) != 1 || !doc.contains("slots")) throw std::runtime_error("Unrecognized quick profile settings");
+    settings.shared = read_slots(doc["slots"]);
+    const auto cards = doc.find("cards");
+    if (cards == doc.end()) return settings;
+    if (!cards->is_object()) throw std::runtime_error("Unrecognized quick profile settings");
+    const auto own = cards->find(card.uuid);
+    if (own != cards->end()) settings.own = read_slots(*own);
     return settings;
 }
 
-void change_save_preferences(QuickSettings& settings, const ToolbarSavePreferenceChange& change) {
-    if (change.scope) {
-        switch (*change.scope) {
-        case ProfileScope::daily: settings.document["save_scope"] = "daily"; break;
-        case ProfileScope::curve: settings.document["save_scope"] = "curve"; break;
-        case ProfileScope::full_tune: settings.document["save_scope"] = "full_tune"; break;
-        default: throw std::invalid_argument("Unknown profile capture scope");
-        }
-        settings.slots.save_scope = change.scope;
-    }
-    if (change.destination_changed) {
-        if (change.slot && *change.slot >= settings.slots.ids.size()) throw std::out_of_range("Invalid quick profile slot");
-        settings.slots.save_slot = change.slot;
-        settings.document["save_slot"] = change.slot ? ProfileJson(*change.slot + 1) : ProfileJson(nullptr);
-    }
-}
-
-void write_settings(const std::wstring& path, QuickSettings& settings) {
-    settings.document["slots"] = settings.slots.ids;
+void write_settings(const std::wstring& path, QuickSettings& settings, const QuickProfileCard& card) {
+    settings.document["slots"] = settings.shared.ids; // an older Druta still reads these
+    settings.document["cards"][card.uuid] = settings.own->ids;
     write_profile(path, settings.document);
 }
 
@@ -116,29 +102,24 @@ void set_slot(QuickProfileSlots& slots, std::size_t slot, const std::string& id)
     else std::swap(slots.ids[slot], *existing);
 }
 
-bool fill_empty_slots(QuickProfileSlots& result, const std::vector<ProfileLibraryEntry>& library) {
-    // A missing portable profile still owns its button until the user replaces it.
-    bool changed = false;
-    auto next = result.ids.begin();
-    for (const auto& entry : library) {
-        next = std::find(next, result.ids.end(), std::string{});
-        if (next == result.ids.end()) break;
-        if (available(entry) && std::find(result.ids.begin(), result.ids.end(), entry.id) == result.ids.end()) {
-            *next++ = entry.id;
-            changed = true;
-        }
-    }
-    return changed;
+// The shared slots that hold a profile of this card, at the same numbers.
+QuickProfileSlots own_part(const QuickProfileSlots& shared, const std::vector<ProfileLibraryEntry>& library,
+                           const QuickProfileCard& card) {
+    QuickProfileSlots own;
+    for (std::size_t i = 0; i < own.ids.size(); ++i)
+        if (std::any_of(library.begin(), library.end(), [&](const auto& entry) {
+                return entry.id == shared.ids[i] && available(entry, card);
+            })) own.ids[i] = shared.ids[i];
+    return own;
 }
 }
 
 ToolbarProfileSaveResult save_toolbar_profile(const ProfileLibraryDirectory& native, const std::wstring& settings,
-    const ToolbarProfileSaveRequest& request, const ProfileJson& captured, const std::string& uuid,
-    const std::string& pci_slot, const std::vector<std::pair<uint32_t, std::string>>& omitted_derived) {
+    const ToolbarProfileSaveRequest& request, const ProfileJson& captured, const QuickProfileCard& card,
+    const std::vector<std::pair<uint32_t, std::string>>& omitted_derived) {
     if (request.scope != ProfileScope::daily && request.scope != ProfileScope::curve && request.scope != ProfileScope::full_tune)
         throw std::runtime_error("Choose Daily / Advanced, V/F curve, or Full tune");
-    if (request.slot && (*request.slot >= QuickProfileSlots{}.ids.size() || !request.expected_slot_id))
-        throw std::runtime_error("Choose the quick profile slot again");
+    if (request.slot >= QuickProfileSlots{}.ids.size()) throw std::runtime_error("Choose the quick profile slot again");
     const bool update = !request.replace_id.empty();
     if (update != request.replace_document.has_value())
         throw std::runtime_error("Review the existing named profile before updating it");
@@ -147,26 +128,34 @@ ToolbarProfileSaveResult save_toolbar_profile(const ProfileLibraryDirectory& nat
         auto description = inspect_profile(document);
         const auto scope = description.scope == ProfileScope::python_full_tune ? ProfileScope::full_tune : description.scope;
         if (!description.valid) throw std::runtime_error("Invalid captured profile: " + description.error);
-        if (scope != request.scope || uuid.empty() || pci_slot.empty() || !same_card(description, uuid, pci_slot))
+        if (scope != request.scope || card.uuid.empty() || card.pci_slot.empty() ||
+            !same_card(description, card.uuid, card.pci_slot))
             throw std::runtime_error("Profile capture scope or target GPU differs from the requested profile");
         return description;
     };
     ToolbarProfileSaveResult result;
     auto& entry = result.entry;
     entry.description = inspect(captured);
+    result.notice = derived_current_note(omitted_derived);
+    const auto note = [&](const std::string& text) { result.notice += (result.notice.empty() ? "" : "; ") + text; };
+    if (!entry.description.incomplete.empty()) note(missing_settings_note(entry.description.incomplete));
     if (request.replace_document) {
         const auto old = saved_controls(*request.replace_document, inspect(*request.replace_document));
         const auto current = saved_controls(captured, entry.description);
         std::set<std::string> derived;
         for (const auto& omitted : omitted_derived) derived.insert("current_limits_ma[" + std::to_string(omitted.first) + "]");
+        std::string dropped;
         for (const auto& control : old) {
-            if (!current.count(control) && !derived.count(control))
+            if (current.count(control) || derived.count(control)) continue;
+            // Its details say nothing more once the controller itself is gone.
+            if (control.compare(0, 4, "i2c ") == 0 && !current.count("i2c:controller")) continue;
+            // After a failed read the old profile may hold the only copy. A control that is just no longer in use may go.
+            if (!entry.description.incomplete.empty())
                 throw std::runtime_error("The new capture omitted " + control + ". Retry or save it under a new name.");
+            dropped += (dropped.empty() ? "" : ", ") + control;
         }
+        if (!dropped.empty()) note("No longer in this profile: " + dropped);
     }
-    result.notice = derived_current_note(omitted_derived);
-    if (!entry.description.incomplete.empty())
-        result.notice += (result.notice.empty() ? "" : "; ") + missing_settings_note(entry.description.incomplete);
     entry.name = profile_library_named_stem(request.name);
     entry.path = profile_library_named_path(native, request.name);
     entry.id = profile_library_id(entry.path);
@@ -177,28 +166,19 @@ ToolbarProfileSaveResult save_toolbar_profile(const ProfileLibraryDirectory& nat
 
     // Use the same lock as quick-slot assignment, from the last slot check through
     // the file commit and pin. A failed capture or stale request cannot move a slot.
-    std::optional<FileUpdateLock> slot_lock;
-    QuickSettings quick;
-    if (request.slot) {
-        slot_lock.emplace(settings);
-        quick = read_settings(settings);
-        if (quick.slots.ids[*request.slot] != *request.expected_slot_id)
-            throw std::runtime_error("The quick profile slot changed. Choose the destination again.");
-    }
+    FileUpdateLock slot_lock(settings);
+    auto quick = read_settings(settings, card);
+    if (!quick.own) quick.own.emplace();
+    if (quick.own->ids[request.slot] != request.expected_slot_id)
+        throw std::runtime_error("The quick profile slot changed. Choose the destination again.");
     if (request.replace_document)
         write_profile(entry.path, captured, ProfileWriteMode::update_only, &*request.replace_document);
     else
         write_profile(entry.path, captured, ProfileWriteMode::create_only);
-    const ToolbarSavePreferenceChange used{request.scope, true, request.slot};
     try {
-        if (request.slot) {
-            set_slot(quick.slots, *request.slot, entry.id);
-            change_save_preferences(quick, used);
-            write_settings(settings, quick);
-            result.slots = std::move(quick.slots);
-        } else {
-            result.slots = remember_toolbar_save_preferences(settings, used);
-        }
+        set_slot(*quick.own, request.slot, entry.id);
+        write_settings(settings, quick, card);
+        result.slots = std::move(quick.own);
     } catch (const std::exception& error) {
         result.settings_error = error.what();  // The named profile is already durable and remains selectable.
     }
@@ -210,39 +190,34 @@ std::wstring quick_profile_settings_path() {
     return (std::filesystem::path(native.path).parent_path() / L"quick-profiles.json").wstring();
 }
 
-QuickProfileSlots load_quick_profiles(const std::wstring& path, const std::vector<ProfileLibraryEntry>& library) {
-    auto settings = read_settings(path);
-    if (!fill_empty_slots(settings.slots, library)) return settings.slots;
+QuickProfileSlots load_quick_profiles(const std::wstring& path, const std::vector<ProfileLibraryEntry>& library,
+                                      const QuickProfileCard& card) {
+    if (card.uuid.empty()) return {};
+    auto settings = read_settings(path, card);
+    if (settings.own) return *settings.own;
+    if (own_part(settings.shared, library, card).ids == QuickProfileSlots{}.ids) return {};
     FileUpdateLock lock(path);
-    settings = read_settings(path);
-    if (fill_empty_slots(settings.slots, library)) write_settings(path, settings);
-    return settings.slots;
-}
-
-QuickProfileSlots remember_toolbar_save_preferences(const std::wstring& path, const ToolbarSavePreferenceChange& change) {
-    FileUpdateLock lock(path);
-    auto settings = read_settings(path);
-    if ((change.scope && change.scope != settings.slots.save_scope) ||
-        (change.destination_changed && change.slot != settings.slots.save_slot)) {
-        change_save_preferences(settings, change);
-        write_settings(path, settings);
+    settings = read_settings(path, card);
+    if (!settings.own) {
+        settings.own = own_part(settings.shared, library, card);
+        write_settings(path, settings, card);
     }
-    return settings.slots;
+    return *settings.own;
 }
 
 QuickProfileSlots assign_quick_profile(const std::wstring& path, const std::vector<ProfileLibraryEntry>& library,
-                                      std::size_t slot, const std::string& profile_id) {
+                                      const QuickProfileCard& card, std::size_t slot, const std::string& profile_id) {
     if (slot >= QuickProfileSlots{}.ids.size()) throw std::out_of_range("Invalid quick profile slot");
     if (std::none_of(library.begin(), library.end(), [&](const auto& entry) {
-            return entry.id == profile_id && available(entry);
+            return entry.id == profile_id && available(entry, card);
         }))
         throw std::runtime_error("Choose an available named profile");
 
     FileUpdateLock lock(path);
-    auto settings = read_settings(path);
-    fill_empty_slots(settings.slots, library);
-    set_slot(settings.slots, slot, profile_id);
-    write_settings(path, settings);
-    return settings.slots;
+    auto settings = read_settings(path, card);
+    if (!settings.own) settings.own = own_part(settings.shared, library, card);
+    set_slot(*settings.own, slot, profile_id);
+    write_settings(path, settings, card);
+    return *settings.own;
 }
 }

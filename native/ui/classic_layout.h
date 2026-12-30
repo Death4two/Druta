@@ -67,7 +67,8 @@ inline void same_line_button_if_fits(const char* label) {
     same_line_if_fits(ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2);
 }
 // Released 1.9.1 druta.py ACCENT and DIM text colours.
-inline const ImVec4 classic_accent_text{74.0f / 255, 163.0f / 255, 1, 1};
+// Neon puts its own accent here for the frame.
+inline ImVec4 classic_accent_text{74.0f / 255, 163.0f / 255, 1, 1};
 inline const ImVec4 classic_dim_text{139.0f / 255, 144.0f / 255, 153.0f / 255, 1};
 inline void push_classic_mono() {
     ImGui::PushFont(classic_fonts.classic || !classic_fonts.mono_plain ? classic_fonts.mono : classic_fonts.mono_plain, 14.0f);

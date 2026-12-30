@@ -297,14 +297,16 @@ TEST(host_command_lines_survive_quoting) {
     const Json receipt = saved_receipt(machine, "prepared");
     const std::vector<std::wstring> odd{L"plain", L"", L" two words ", L"C:\\dir\\", L"C:\\my dir\\", L"a\"b", L"\\\"", L"\\\\\"\\\\",
                                         L"%PATH%", L"^&|<>", L"\x00E9\x4E2D", L"\""};
-    launch_helper(receipt, true, odd);
+    launch_helper(receipt, HelperAction::restore, odd);
     const Json arguments = machine.recorded();
     Json expected{"--registry-overrides", receipt["path"], "restore", kSlot, std::to_string(GetCurrentProcessId()),
                   "--relaunch"};
     for (const std::wstring& one : odd) expected.push_back(utf8(one));
     CHECK_EQ(arguments, expected);
-    launch_helper(receipt, false, {});
+    launch_helper(receipt, HelperAction::apply, {});
     CHECK_EQ(machine.recorded().size(), 5u);
+    launch_helper(receipt, HelperAction::restore_all, {});
+    CHECK_EQ(machine.recorded().at(2), "restore-all");
 }
 
 TEST(host_entry_points_refuse_what_they_do_not_understand) {
@@ -390,6 +392,13 @@ TEST(host_helper_reopens_druta_with_the_result) {
     DeviceRecoveryReceipt result = helped(path, slot, "GPU-aaaa");
     CHECK(!result.ok && !result.uncertain);
     CHECK(contains(result.message, "already used") && contains(result.message, receipt["id"].get<std::string>().c_str()));
+
+    machine.host.save(path, receipt);
+    CHECK_EQ(run({mode, path, L"restore-all", slot, pid, L"--relaunch"}), 1);
+    const Json opened = machine.recorded();
+    result = read_device_recovery_receipt(std::filesystem::u8path(opened.at(3).get<std::string>()),
+                                          device_recovery_directory(), kSlot, "GPU-aaaa");
+    CHECK(contains(result.message, "registry key could not be opened"));  // of this made-up GPU: it tried the undo
 
     // Another GPU's receipt, and one that is gone: the GPU the user had open comes back.
     machine.host.save(path, receipt);

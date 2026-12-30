@@ -42,7 +42,7 @@ configure step downloads the pinned YY-Thunks archive and checks its hash; pass
 `-DDRUTA_YY_THUNKS_ARCHIVE=<file>` to build offline.
 
 Every build of the package checks the import tables of its programs against the exports of
-XP x64, Vista and Windows 7. That is a static check. Starting on those systems has to be
+XP x64, Vista and Windows 7, 8, 8.1 and 10. That is a static check. Starting on those systems has to be
 tried on them.
 
 ### Options

@@ -21,6 +21,7 @@
 // named current's derived clamp stays an invalid record.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -260,6 +261,8 @@ public:
     // cleared within a session, as Python never clears the attribute
     bool power_policy_mask_read = false;
     std::optional<PolicyTable> last_policy_table;  // _last_policy_table
+    // The words before the CONTROL mask, as the last GET answered them (see rm)
+    std::optional<std::array<std::uint32_t, kControlHeaderWords>> control_header;
     std::vector<UnavailablePolicy> unavailable;    // _current_limit_unavailable
     std::vector<CurrentRow> last_rows;             // _current_limit_last_rows
     std::string error, read_error;                 // _current_limit_error, _current_limit_read_error

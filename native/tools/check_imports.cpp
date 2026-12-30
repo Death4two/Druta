@@ -13,7 +13,7 @@
 //       The desktop package's policy: system DLLs only, delay imports read like
 //       normal ones, no static import of selected newer functions, headers up to
 //       Windows 6.0. With the export maps of DIR, headers up to 5.2 and every
-//       import present on x64 XP, Vista and Windows 7.
+//       import present on x64 XP, Vista, Windows 7, 8, 8.1 and 10.
 //
 // Exit status: 0 clean, 1 violation, 2 usage or I/O error.
 //
@@ -430,8 +430,8 @@ const Names kNewerFunctions{
     "PhysicalToLogicalPointForPerMonitorDPI", "GetSystemTimePreciseAsFileTime", "GetThreadDescription",
     "SetThreadDescription", "WaitOnAddress", "WakeByAddressAll", "WakeByAddressSingle"};
 
-// x64 XP / Server 2003, Vista and Windows 7: the export maps of YY-Thunks.
-constexpr const char* kLegacyBuilds[] = {"5.2.3790", "6.0.6000", "6.1.7600"};
+// x64 XP / Server 2003, Vista, Windows 7, 8, 8.1 and 10: the export maps of YY-Thunks.
+constexpr const char* kLegacyBuilds[] = {"5.2.3790", "6.0.6000", "6.1.7600", "6.2.9200", "6.3.9600", "10.0.10240"};
 
 struct ExportMap {
     std::string build;
@@ -448,8 +448,11 @@ std::vector<ExportMap> read_legacy_exports(const fs::path& directory) {
         Names* names = nullptr;
         std::vector<std::string> lines = read_lines(directory / (build + ".txt"));
         if (!lines.empty() && lines[0].compare(0, 3, "\xef\xbb\xbf") == 0) lines[0].erase(0, 3);
+        bool redirects = false;  // Windows 10's map ends with which DLL stands behind each API set, not with exports
         for (const std::string& line : lines) {
             if (line.empty()) continue;
+            if (line.front() == '[') redirects = line == "[ApiSet]";
+            if (redirects) continue;
             if (line.front() == '[' && line.back() == ']') {
                 names = &map.exports[lower(line.substr(1, line.size() - 2))];
                 continue;
@@ -517,8 +520,8 @@ int check_desktop(const fs::path& path, bool console, const fs::path& legacy_exp
     const Image image = read_image(data, true);
     const std::vector<std::string> violations = audit_desktop(image, console, legacy ? &maps : nullptr);
     const std::string limitation =
-        legacy ? "All named imports checked against the YY-Thunks x64 XP/Server 2003, Vista and Windows 7 export "
-                 "inventories. Startup, rendering and NVIDIA driver capabilities require real OS tests."
+        legacy ? "All named imports checked against the YY-Thunks x64 XP/Server 2003, Vista, Windows 7, 8, 8.1 "
+                 "and 10 export inventories. Startup, rendering and NVIDIA driver capabilities require real OS tests."
                : "Passing audits PE headers, dependency DLLs and selected newer static APIs only. The system-function "
                  "API floor audit is incomplete. This is not proof of Vista/7 launch, static CRT compatibility, fonts, "
                  "device reset or rendering.";

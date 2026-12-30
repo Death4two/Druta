@@ -5,6 +5,8 @@
 // No Session implementation, GPU backend, native window, or graphics device is used.
 #include "classic_sections.h"
 #include "../ui_view.h"
+#include "../monitor_view.h"
+#include "../clock_monitor_model.h"
 #include "../app_version.h"
 #include "../session.h"
 #include "../i2c_view.h"
@@ -19,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <string>
 
@@ -78,7 +81,7 @@ ImGuiID control_button(ControlId control, const char* name) {
 
 ImGuiID offset_button(AdvancedId id, const char* name) {
     const bool clock = id.kind == AdvancedKind::clock_domain;
-    auto* window = clock ? focused_panel_window("focused-clocks") : workspace_window();
+    auto* window = focused_panel_window(clock ? "focused-clocks" : "focused-rails");
     check(window != nullptr, "offset workspace exists for stable-ID activation");
     if (!window) return 0;
     const int key = static_cast<int>(1000 + static_cast<uint64_t>(id.kind) * 100 + id.domain);
@@ -118,6 +121,239 @@ std::string frame(ViewState& state, float width = 1366, float height = 768, bool
     ImGui::Render();
     check(ImGui::GetDrawData()->CmdListsCount > 0, "frame generates drawing commands");
     return text;
+}
+
+std::shared_ptr<SessionSnapshot> snapshot();
+void focused_follows_the_window() {
+    check(focused_font_size(1920, 1009, 1) == 16 && focused_font_size(1366, 700, 1) == 16, "Focused text is 16 up to 1080p");
+    check(focused_font_size(2560, 1369, 1) == 19, "Focused text grows at 1440p");
+    check(focused_font_size(3840, 2089, 1) == 20 && focused_font_size(7680, 4249, 1) == 20, "Focused text stops growing at 20");
+    check(focused_font_size(3840, 2089, 2) == 16, "display scaling is not applied twice");
+    check(focused_font_size(3840, 1009, 1) == 16, "a wide, low window keeps the smaller text");
+    ViewState state; state.preview = false; state.presentation = Presentation::focused; state.live = snapshot();
+    const auto content = [&](Page page, float width) {
+        state.page = page;
+        frame(state, width, 1009); frame(state, width, 1009);
+        for (const auto* w : ImGui::GetCurrentContext()->Windows)
+            if (w->WasActive && std::strstr(w->Name, "/workspace_")) return w->ContentRegionRect.GetWidth();
+        return 0.0f;
+    };
+    content(Page::advanced, 1000);
+    for (const auto* w : ImGui::GetCurrentContext()->Windows)
+        if (w->WasActive && std::strstr(w->Name, "/workspace_"))
+            check(w->InnerRect.Max.x - w->WorkRect.Max.x >= 8 && w->WorkRect.Min.x - w->InnerRect.Min.x >= 8,
+                "the page keeps a gap to its scroll bar and to the left side");
+    const float voltage = content(Page::rails, 1920);
+    check(voltage > 0 && voltage < 1200 && content(Page::rails, 2560) == voltage, "Voltage rows stop growing in a wide window");
+    check(content(Page::daily, 1920) > 1500, "Daily tuning uses the whole window");
+    // The BIOS limits of an RTX 50 card are below, without a scroll bar in a 1080p window. Other cards have none.
+    std::vector<bool> drawn;
+    state.draw_bios_limits = [&](bool compact) { drawn.push_back(compact); ImGui::Dummy({100, 180}); };
+    const auto live = snapshot(); state.live = live;
+    for (const uint32_t architecture : {8u, 10u}) {
+        live->data.clock_architecture = architecture;
+        drawn.clear();
+        content(Page::daily, 1920);
+        check(drawn == std::vector<bool>(architecture == 10u ? 2 : 0, true), "Daily tuning shows the BIOS limits of an RTX 50 card, compact");
+    }
+    drawn.clear();
+    content(Page::bios, 1920);
+    check(drawn.empty(), "the BIOS page does not repeat them");
+    const float narrow = content(Page::rails, 1100);
+    check(narrow > 0 && narrow < 1000, "a narrow window is not made wider");
+}
+
+// Apply makes the session busy for a moment. No page may move or change its height for that.
+void apply_does_not_move_the_page() {
+    for (const auto presentation : {Presentation::focused, Presentation::classic})
+        for (const bool monitoring : {true, false})
+            for (const bool unpaired : {false, true})
+            for (const Page page : {Page::daily, Page::rails, Page::bios, Page::advanced, Page::monitor, Page::timings}) {
+                ViewState state; state.preview = false; state.presentation = presentation; state.page = page;
+                state.monitoring = monitoring; state.controls_unlocked = true;
+                const auto idle = snapshot(); idle->paused = !monitoring;
+                if (unpaired) std::snprintf(idle->data.identity.pairing_error, sizeof idle->data.identity.pairing_error, "NVAPI and NVML report different cards");
+                const auto running = std::make_shared<SessionSnapshot>(*idle); running->busy = true;
+                // Where the last item of the header ends, and the size of the largest child window: the page.
+                const auto place = [&](const std::shared_ptr<SessionSnapshot>& live) {
+                    state.live = live;
+                    for (int i = 0; i < 3; ++i) frame(state, 1920, 1009);
+                    ImVec4 out{};
+                    for (const auto* w : ImGui::GetCurrentContext()->Windows)
+                        if (w->WasActive && std::strstr(w->Name, "/workspace_"))
+                            out = ImVec4(w->Pos.y, w->Size.y, w->ContentSize.y, 0);
+                    return out;
+                };
+                const auto before = place(idle), during = place(running), after = place(idle);
+                check(before.x > 0 && before.x == during.x && before.y == during.y && before.z == during.z &&
+                    before.x == after.x && before.z == after.z, "a running operation does not move the page");
+            }
+}
+
+// Nor may it when a result is shown, whatever its length, or when a hold comes or goes: that of Boost Lock+
+// makes way for many writes and comes back.
+void results_and_holds_do_not_move_the_page() {
+    const auto result = [](const char* text) { return [text](SessionSnapshot& s) { s.log.push_back({2, text, false, Command::Operation::hold_max_point}); }; };
+    const std::function<void(SessionSnapshot&)> changes[] = {
+        result("Clock kept steady: 3090 MHz at 1100 mV, 48 MHz below the top of the curve; voltage boost raised to 100 %"),
+        result("The clock is not kept steady: the top of the V/F curve did not become flat (1080 mV: 3105 instead of 3090 MHz); The flat V/F "
+               "curve and the core voltage floor of the steady clock could not be taken off yet; Druta tries again"),
+        result("Max it applied: Fan request applied\nBoard power applied\nVoltage boost applied\nV/F hold confirmed"),
+        [](SessionSnapshot& s) {
+            auto& hold = s.data.tuning; hold.owned = hold.confirmed = true; hold.domain = 6; hold.voltage_uv = 900000; hold.max_point_cap_mv = 1100;
+            s.data.telemetry.present |= DC_T_VF_LOCKED; s.data.telemetry.vf_locked_count = 1;
+        }};
+    for (const bool neon : {false, true})
+    for (const auto presentation : {Presentation::focused, Presentation::classic})
+        for (const Page page : {Page::daily, Page::rails, Page::bios, Page::advanced, Page::monitor, Page::timings})
+            for (const float width : {2560.0f, 1920.0f, 1366.0f, 1100.0f}) {
+                ViewState state; if (neon) state.appearance.use_neon(); state.preview = false; state.presentation = presentation; state.page = page; state.controls_unlocked = true;
+                const auto before = snapshot(); before->log = {{1, "Offset set", true}};
+                before->data.telemetry.present |= DC_T_VF_LOCKED;
+                const auto places = [&](const std::shared_ptr<SessionSnapshot>& live) {
+                    state.live = live;
+                    for (int i = 0; i < 4; ++i) frame(state, width, 1009);
+                    std::vector<float> out;  // where each part of the page starts, and how long the page is
+                    for (const auto* w : ImGui::GetCurrentContext()->Windows)
+                        if (w->WasActive && std::strstr(w->Name, "/workspace_")) {
+                            out.push_back(w->Pos.y);
+                            if (!std::strstr(std::strstr(w->Name, "/workspace_") + 1, "/")) out.push_back(w->ContentSize.y);
+                        }
+                    return out;
+                };
+                places(before); const auto expected = places(before);
+                for (const auto& change : changes) {
+                    const auto after = std::make_shared<SessionSnapshot>(*before); change(*after);
+                    check(expected.size() > 1 && places(after) == expected && places(before) == expected,
+                        "a result or a hold does not move the page");
+                }
+            }
+}
+
+// The readings keep their place in the header, whatever their values are and whether a clock lock or a hold is set.
+void header_readings() {
+    for (const bool neon : {false, true}) {
+        const auto live = snapshot();
+        auto& t = live->data.telemetry;
+        t.present = DC_T_CORE | DC_T_MEM | DC_T_TEMP_EDGE | DC_T_UTIL_GPU | DC_T_VCORE_MV | DC_T_POWER_W | DC_T_VF_LOCKED;
+        t.core = 2850; t.mem = 14001; t.temp_edge = 41; t.util_gpu = 7; t.vcore_mv = 875; t.power_w = 65.4;
+        live->data.telemetry_valid = true; live->completed_reads = 1;
+        ViewState state; if (neon) state.appearance.use_neon();
+        state.preview = false; state.presentation = Presentation::focused; state.app_actions.administrator = true; state.live = live;
+        const auto top = [&](float width) {
+            for (int i = 0; i < 3; ++i) frame(state, width, 1009, false);
+            auto* body = workspace_window(); return body ? body->Pos.y : -1.0f;
+        };
+        const float beside = top(1920), below = top(1366);
+        check(beside > 0 && below > beside, "the readings share the first line where there is room, and have their own below");
+        auto text = frame(state, 1920, 1009);
+        check(contains(text, "GPU utilization") && contains(text, "14001 MHz") && contains(text, "65.4 W") && contains(text, "875 mV"),
+            "the header has the readings");
+        t.core = 300; t.power_w = 1234.5; t.temp_edge = 101; t.util_gpu = 100;
+        check(top(1920) == beside && top(1366) == below, "other values do not move the page");
+        t.present |= DC_T_CLK_LOCK; t.clk_lock_min_mhz = 210; t.clk_lock_max_mhz = 3090;
+        check(top(1920) == beside, "a clock lock does not move the page");
+        live->telemetry_stale_mask = ~0ull; state.monitoring = false; live->paused = true;
+        check(top(1920) == beside, "a pause does not move the page");
+        live->telemetry_stale_mask = 0; state.monitoring = true; live->paused = false; t.present &= ~uint64_t{DC_T_CLK_LOCK};
+        // Panic and the switches stay reachable in both places.
+        for (const float width : {1920.0f, 1366.0f}) {
+            for (int i = 0; i < 3; ++i) frame(state, width, 1009, false);
+            const bool was = state.monitoring;
+            ImGui::ActivateItemByID(header_button("Monitoring")); for (int i = 0; i < 2; ++i) frame(state, width, 1009, false);
+            check(state.monitoring != was, "the Monitoring switch works in both places");
+        }
+        state.appearance.use_default(); frame(state, 1920, 1009, false);
+    }
+}
+
+ImU32 workspace_background();
+// Neon changes how a page looks, not what it says or does, and leaves nothing behind.
+void neon_theme() {
+    const ImGuiStyle before = ImGui::GetStyle();
+    const auto plot_before = ImPlot::GetStyle().Colors[ImPlotCol_PlotBg];
+    const auto live = snapshot();
+    ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX); // no tooltip of what happens to be there
+    auto& t = live->data.telemetry;
+    t.present |= DC_T_CORE | DC_T_MEM | DC_T_TEMP_EDGE | DC_T_UTIL_GPU | DC_T_VCORE_MV;
+    t.core = 2850; t.mem = 14001; t.temp_edge = 41; t.util_gpu = 7; t.vcore_mv = 875;
+    live->data.telemetry_valid = true; live->completed_reads = 1;
+    for (const auto presentation : {Presentation::focused, Presentation::classic})
+        for (const Page page : {Page::daily, Page::rails, Page::bios, Page::advanced, Page::monitor, Page::timings})
+            for (const float width : {2068.0f, 1100.0f}) {
+                const auto words = [&](bool neon) {
+                    ViewState state; if (neon) state.appearance.use_neon();
+                    state.preview = false; state.presentation = presentation; state.page = page;
+                    state.controls_unlocked = true; state.app_actions.administrator = true; state.live = live;
+                    std::string text;
+                    for (int i = 0; i < 4; ++i) text = frame(state, width, 1240);
+                    // Lines break elsewhere, because a number and its unit are two texts: compare the words.
+                    std::vector<std::string> out;
+                    std::string word;
+                    for (const char c : text + " ")
+                        if (c == ' ' || c == '\n' || c == '\r') { if (!word.empty()) out.push_back(word); word.clear(); }
+                        else word += c;
+                    std::sort(out.begin(), out.end());
+                    out.erase(std::unique(out.begin(), out.end()), out.end());
+                    return out;
+                };
+                const auto plain = words(false), themed = words(true);
+                std::vector<std::string> lost;
+                std::set_difference(plain.begin(), plain.end(), themed.begin(), themed.end(), std::back_inserter(lost));
+                for (const auto& word : lost) std::printf("  only without Neon: '%s'\n", word.c_str());
+                check(!plain.empty() && lost.empty(), "Neon shows everything that the page shows without it");
+            }
+    const ImGuiStyle after = ImGui::GetStyle();
+    check(std::memcmp(before.Colors, after.Colors, sizeof before.Colors) == 0 && before.FrameRounding == after.FrameRounding &&
+        before.FrameBorderSize == after.FrameBorderSize && before.WindowRounding == after.WindowRounding &&
+        std::memcmp(&plot_before, &ImPlot::GetStyle().Colors[ImPlotCol_PlotBg], sizeof plot_before) == 0, "Neon ends with the frame");
+
+    // Its switches and gradient buttons are the same controls: a click does what it did.
+    ViewState state; state.appearance.use_neon();
+    state.preview = false; state.presentation = Presentation::focused; state.app_actions.administrator = true; state.live = live;
+    state.controls_unlocked = false;
+    for (int i = 0; i < 3; ++i) frame(state, 2068, 1240, false);
+    ImGui::ActivateItemByID(header_button("Unlock controls"));
+    for (int i = 0; i < 2; ++i) frame(state, 2068, 1240, false);
+    check(state.controls_unlocked, "the switch turns on");
+    auto& draft = state.drafts[static_cast<size_t>(ControlId::memory)];
+    draft.value = 25; draft.initialized = draft.dirty = true;
+    frame(state, 2068, 1240, false);
+    ImGui::ActivateItemByID(control_button(ControlId::memory, "Apply"));
+    for (int i = 0; i < 2; ++i) frame(state, 2068, 1240, false);
+    check(state.commands.size() == 1 && state.commands[0].operation == Command::Operation::apply && near(state.commands[0].value, 25),
+        "Apply writes the staged value");
+    state.appearance.use_default(); frame(state, 2068, 1240, false);
+}
+
+void monitor_fills_the_window() {
+    check(monitor_tile_columns(6, 9.8f) == 6 && monitor_tile_columns(7, 5) == 4 && monitor_tile_columns(6, 4) == 3 &&
+        monitor_tile_columns(1, 0.4f) == 1 && monitor_tile_columns(0, 5) == 1, "Monitor tiles share the rows evenly");
+    ViewState state; state.preview = false; state.presentation = Presentation::focused; state.page = Page::monitor;
+    const auto live = snapshot();
+    const auto clocks = std::make_shared<ClockMonitorData>(); clocks->available = true;
+    for (uint32_t i = 0; i < 32; ++i) {
+        dc_clock_domain_row row{}; row.domain = i; row.scale = 1;
+        const bool used = i >= 4 && i < 16;
+        std::snprintf(row.grade, sizeof(row.grade), "%s", used ? "confirmed" : "unpopulated");
+        std::snprintf(row.kind, sizeof(row.kind), "freq");
+        if (used) {
+            std::snprintf(row.name, sizeof(row.name), "CLOCK%u", i);
+            row.prog_khz = row.meas_khz = 324000; row.prog_mhz = row.meas_mhz = 324; row.has_prog_mhz = row.has_meas_mhz = 1;
+        }
+        clocks->rows.push_back(normalize_clock_domain(row, 13));
+    }
+    live->data.clock_monitor = clocks;
+    state.live = live;
+    for (const ImVec2 size : {ImVec2(1920, 1009), ImVec2(1000, 700)}) {
+        std::string text;
+        for (int i = 0; i < 3; ++i) text = frame(state, size.x, size.y);
+        check(contains(text, "CLOCK4") && contains(text, "CLOCK15") && !contains(text, "unpopulated"),
+            "Monitor lists the clocks of the card and leaves out its empty domains");
+        for (const auto* w : ImGui::GetCurrentContext()->Windows)
+            if (w->WasActive && std::strstr(w->Name, "clock-domain-rows"))
+                check(w->ScrollMax.y == 0, "the clock table is as high as its rows");
+    }
 }
 
 std::shared_ptr<SessionSnapshot> snapshot() {
@@ -494,6 +730,18 @@ void adapter_selection_with_curve_hold(Presentation presentation) {
     choose(other);
     check(!state.select_slot && !state.app_actions.second_window && state.app_actions.status.find("1 staged V/F edit") != std::string::npos,
         "a staged edit makes the first choice of another adapter a warning");
+    check(state.curve_draft.revert(), "the staged edit can be reverted");
+    frame(state, 1920, 1280, false);
+    check(state.curve_draft.stage_khz(0, 30000), "a new edit is staged after the abandoned switch");
+    state.app_actions.status.clear();
+    choose(other);
+    check(!state.select_slot && state.app_actions.status.find("1 staged V/F edit") != std::string::npos,
+        "a confirmation ends with the edits it named, so new edits are warned about again");
+    check(state.curve_draft.stage_khz(1, 15000), "a second edit is staged after the warning");
+    state.app_actions.status.clear();
+    choose(other);
+    check(!state.select_slot && state.app_actions.status.find("2 staged V/F edit") != std::string::npos,
+        "a confirmation covers only the edits it named");
     choose(other);
     check(state.select_slot == other.slot && !state.app_actions.second_window,
         "the same choice again keeps normal in-place adapter selection");
@@ -636,44 +884,77 @@ void focused_dashboard() {
     live->data.memory_divisor = 8;
     live->telemetry_stale_mask = DC_T_CORE;
     live->data.controls[static_cast<size_t>(ControlId::memory)].current = 10;
+    ControlState limit; limit.availability = Availability::available; limit.current = 0; limit.low = -100; limit.high = 100; limit.unit = "mV";
+    for (uint32_t rail = 0; rail < 2; ++rail) for (uint32_t field = 0; field < 4; ++field)
+        live->data.rail_controls.push_back({{rail, field}, limit, 1000.0, "rail"});
+    live->data.rail_writable_known = live->data.rail_writable = true;
     const auto settle = [&](float width, float height) {
         for (int n = 0; n < 4; ++n) frame(state, width, height, false);
     };
     settle(2068, 1240);
     auto* controls = focused_panel_window("focused-clocks");
     auto* power = focused_panel_window("focused-controls");
-    auto* sensors = focused_panel_window("focused-telemetry");
-    auto* curve = focused_panel_window("focused-curve");
-    auto* session = focused_panel_window("focused-session");
-    check(controls && power && sensors && curve && session, "Focused Daily exposes controls, telemetry, V/F preview and session information");
-    if (!controls || !power || !sensors || !curve || !session) return;
+    auto* rails = focused_panel_window("focused-rails");
+    check(controls && power && rails, "Focused Daily exposes the clocks, power and rails");
+    check(!focused_panel_window("focused-telemetry") && !focused_panel_window("focused-curve") && !focused_panel_window("focused-session"),
+        "the readings are in the header, the V/F preview and the session information on Monitor");
+    if (!controls || !power || !rails) return;
     auto* body = controls->ParentWindow;
     const auto* table = ImGui::TableFindByID(controls->GetID("daily_controls"));
-    check(controls->Pos.y == sensors->Pos.y && controls->Pos.x + controls->Size.x < sensors->Pos.x
-        && power->Pos.x == controls->Pos.x && power->Pos.y >= controls->Pos.y + controls->Size.y
-        && curve->Pos.x == sensors->Pos.x && curve->Pos.y >= sensors->Pos.y + sensors->Size.y
-        && session->Pos.y >= curve->Pos.y + curve->Size.y && session->Pos.x == curve->Pos.x,
-        "wide Daily puts telemetry, curve and session next to the controls without overlapping");
+    check(controls->Pos.y == rails->Pos.y && controls->Pos.x + controls->Size.x < rails->Pos.x
+        && power->Pos.x == controls->Pos.x && power->Pos.y >= controls->Pos.y + controls->Size.y,
+        "wide Daily puts the rails next to the clocks without overlapping");
     check(table && table->Columns[2].WidthGiven < body->Size.x * 0.4f &&
-        table->Columns[4].WorkMaxX <= controls->InnerRect.Max.x && sensors->Pos.x + sensors->Size.x <= body->InnerRect.Max.x,
+        table->Columns[4].WorkMaxX <= controls->InnerRect.Max.x && rails->Pos.x + rails->Size.x <= body->InnerRect.Max.x,
         "the draft slider shares the width with readouts and the rightmost actions fit");
+    check(body->ScrollMax.y < 1, "Daily fits a tall window without a scroll bar");
+    auto text = frame(state, 2068, 1240);
+    check(contains(text, "Core (stale)") && contains(text, "1530 MHz") && contains(text, "1400 MHz"),
+        "telemetry preserves stale markers and derives the memory clock using this adapter's divisor");
+    // Monitor has the preview of the V/F curve and the session information beside each other, under its readings.
+    state.page = Page::monitor;
+    settle(2068, 1240);
+    auto* curve = focused_panel_window("focused-curve");
+    auto* session = focused_panel_window("focused-session");
+    check(curve && session && curve->Pos.y == session->Pos.y && curve->Pos.x + curve->Size.x < session->Pos.x
+        && !focused_panel_window("focused-rails"), "wide Monitor puts the session information next to the V/F preview");
+    if (!curve || !session) return;
     const auto plot_id = curve->GetID("##focused_curve_preview");
     const auto* plot = ImPlot::GetCurrentContext()->Plots.GetByKey(plot_id);
     check(plot && (plot->Flags & ImPlotFlags_NoInputs) && plot->FrameRect.GetHeight() >= 150,
         "the visible V/F preview is read-only");
-    auto text = frame(state, 2068, 1240);
-    check(contains(text, "Core (stale)") && contains(text, "1530 MHz") && contains(text, "1400 MHz"),
-        "telemetry preserves stale markers and derives the memory clock using this adapter's divisor");
+    text = frame(state, 2068, 1240);
+    check(contains(text, "Session details") && contains(text, "Refresh readings") && contains(text, "Core (stale)"),
+        "Monitor has the session information and its refresh, under the same header");
+    settle(1024, 1240);
+    check(session->Pos.y >= curve->Pos.y + curve->Size.y && session->Pos.x == curve->Pos.x, "narrow Monitor stacks them");
+    state.page = Page::daily;
+    settle(2068, 1240);
     auto& draft = state.drafts[static_cast<size_t>(ControlId::memory)];
-    draft.value = 25; draft.dirty = true;
+    draft.value = 25; draft.initialized = draft.dirty = true;
+    settle(2068, 1240);
+    check(near(draft.value, 25) && draft.dirty, "a typed memory offset stays while its unit stays");
+    auto rescaled = std::make_shared<SessionSnapshot>(*state.live);
+    auto& rescaled_memory = rescaled->data.controls[static_cast<size_t>(ControlId::memory)];
+    rescaled_memory.unit = "MHz eff";
+    const auto before_rescale = state.live;
+    state.live = rescaled;
+    settle(2068, 1240);
+    check(rescaled_memory.current && near(draft.value, *rescaled_memory.current) && !draft.dirty,
+        "a typed memory offset ends when its unit changes");
+    state.live = before_rescale;
+    settle(2068, 1240);
+    draft.value = 25; draft.initialized = draft.dirty = true;
     check(state.curve_draft.stage_mhz(1, 30), "stage a curve change for the dashboard");
+    state.page = Page::monitor;
     settle(2068, 1240);
     plot = ImPlot::GetCurrentContext()->Plots.GetByKey(plot_id);
     check(plot && plot->Items.GetLegendCount() == 2, "the matching curve draft has a separate preview series");
+    state.page = Page::daily;
+    settle(2068, 1240);
     const float open_height = body->Size.y;
     ImGui::ActivateItemByID(header_button("Operation log###focused-log"));
     settle(2068, 1240);
-    // LogToBuffer expands the header's Session details. Compare uncaptured frames.
     check(!state.focused_log_open && body->Size.y > open_height, "collapsing the operation log gives the dashboard more height");
     text = frame(state, 2068, 1240);
     check(!state.focused_log_open && contains(text, "Refused request; captured Undo retained"),
@@ -683,21 +964,26 @@ void focused_dashboard() {
         apply_theme(1.5f);
         ImGui::GetStyle().FontScaleDpi = 1.5f;
         settle(1920, 1200);
-        check(controls->Pos.x == sensors->Pos.x && controls->Pos.y >= sensors->Pos.y + sensors->Size.y
-            && controls->ScrollMax.x < 1 && curve->Pos.y >= controls->Pos.y + controls->Size.y,
+        check(controls->ScrollMax.x < 1 && rails->ScrollMax.x < 1, "nothing is cut off at 1280 logical pixels");
+        settle(1560, 1200);
+        check(controls->Pos.x == rails->Pos.x && controls->ScrollMax.x < 1 && rails->ScrollMax.x < 1
+            && rails->Pos.y >= power->Pos.y + power->Size.y,
             "narrow logical widths stack the panels with no hidden horizontal controls");
         settle(2560, 1600);
-        check(controls->Pos.y == sensors->Pos.y && sensors->Pos.x > controls->Pos.x &&
-            controls->ScrollMax.x < 1 && sensors->ScrollMax.x < 1,
+        check(controls->Pos.y == rails->Pos.y && rails->Pos.x > controls->Pos.x &&
+            controls->ScrollMax.x < 1 && rails->ScrollMax.x < 1,
             "scaled wide windows keep both columns in every language");
     }
     state.appearance.language = Language::english;
     apply_theme(1);
     live->curve_stale = true;
+    state.page = Page::monitor;
     text = frame(state, 2068, 1240);
+    state.page = Page::daily;
+    settle(2068, 1240);
     check(contains(text, "Curve read unavailable") && state.curve_draft.dirty() && draft.dirty && near(draft.value, 25),
         "a stale curve hides the preview and retains pending edits through layout changes");
-    ImGui::ActivateItemByID(curve->GetID("Open V/F curve"));
+    ImGui::ActivateItemByID(controls->GetID("Open V/F curve"));
     frame(state, 2068, 1240, false);
     check(state.curve_window_open && state.commands.empty() && state.power_weights_intents.empty(),
         "opening the full editor from the dashboard issues no GPU commands");
@@ -715,8 +1001,12 @@ void focused_dashboard() {
     check(occurrences(text, "Clock ceilings and ratios") == 1 && focused_panel_window("focused-clocks") == controls &&
         power->Pos.y >= controls->Pos.y + controls->Size.y,
         "the BIOS clock table is part of the Clocks section and is drawn once");
+    check(!contains(text, "These sliders set XBAR and SYS on GTX 10;"), "a table without XBAR or SYS rows does not point to them");
+    clocks->fields.push_back({PascalClockDomain::xbar, -1, 97, 1, 200});
+    text = frame(state, 2068, 1240);
+    check(contains(text, "These sliders set XBAR and SYS on GTX 10;"), "a GTX 10 says which sliders set XBAR and SYS");
     settle(1024, 768);
-    check(session->Pos.y >= controls->Pos.y + controls->Size.y, "compact Daily keeps session information below the clock controls");
+    check(rails->Pos.y >= controls->Pos.y + controls->Size.y, "compact Daily keeps the rails below the clock controls");
 }
 
 void daily_header_hover_conflict() {
@@ -1009,10 +1299,10 @@ void original_classic_layout_and_daily_companions() {
     // measures its automatic height. Inspect the settled production frame.
     for (int n = 0; n < 4; ++n) frame(state, 1546, 1125, false);
     auto text = frame(state, 1546, 1125);
-    check(contains(text, "Thermetery Druta " DRUTA_APP_VERSION) && contains(text, "card") && contains(text, "driver") && contains(text, "vbios"),
+    check(contains(text, DRUTA_APP_NAME) && contains(text, "card") && contains(text, "driver") && contains(text, "vbios"),
         "Classic shows the current version and card metadata");
     check(contains(text, "Clock offsets") && contains(text, "Limits") && contains(text, "Rails")
-        && contains(text, "Timings  (needs nvtune)") && !contains(text, "WORKSPACE"),
+        && contains(text, "Timings") && !contains(text, "WORKSPACE"),
         "Classic has original Control grouping and Timings tab rather than the modern workspace sidebar");
     size_t unlock_count = 0, start = 0;
     while ((start = text.find("Unlock controls", start)) != std::string::npos) { ++unlock_count; ++start; }
@@ -1049,22 +1339,34 @@ void original_classic_layout_and_daily_companions() {
     state.drafts[static_cast<size_t>(ControlId::memory)].dirty = true;
     state.presentation = Presentation::focused;
     text = frame(state, 1366, 900);
-    check(contains(text, "NVVDD current limit") && contains(text, "Board power") && !contains(text, "NVVDD reliability"),
-        "Focused Daily retains board power and named NVVDD current while rail rows have their own page");
-    check(!contains(text, "Voltage boost"), "no voltage control is left on Focused Daily");
+    check(contains(text, "NVVDD current limit") && contains(text, "Board power") && contains(text, "NVVDD reliability"),
+        "Focused Daily has board power, the named NVVDD current and the rail rows");
+    check(!contains(text, "Voltage boost"), "the voltage boost is on the Voltage page");
     auto* navroot=ImGui::FindWindowByName("Druta workspace"); ImGuiWindow* nav=nullptr;
     if(navroot) for(auto* child:ImGui::GetCurrentContext()->Windows)
         if(child->ParentWindow==navroot && child->ChildId==navroot->GetID("navigation")) nav=child;
     check(nav!=nullptr,"Focused navigation exists for dedicated control pages");
     if(nav) ImGui::ActivateItemByID(nav->GetID("Voltage"));
     text=frame(state,1366,900);
-    check(state.page==Page::rails && contains(text,"NVVDD reliability") && contains(text,"Voltage boost")
-        && contains(text,"Board voltage controller (I2C)") && contains(text,"Voltage request and offset tables")
+    check(state.page==Page::rails && !contains(text,"NVVDD reliability") && contains(text,"Voltage boost")
+        && contains(text,"Advanced routing (I2C)") && !contains(text,"Connect / Scan") && contains(text,"Voltage request and offset tables")
         && contains(text,"Voltage definitions and device delays") && contains(text,"Voltage admission and V/F policies"),
-        "the Focused Voltage page has every voltage control");
+        "the Focused Voltage page has the voltage controls and the typed I2C route");
     state.page=Page::i2c;
     frame(state,1366,900,false); text=frame(state,1366,900);
-    check(state.page==Page::rails && contains(text,"Connect / Scan"),"the old I2C page address opens the board controller on Voltage");
+    check(state.page==Page::daily && contains(text,"Board voltage controller (I2C)") && contains(text,"Connect / Scan")
+        && !contains(text,"Advanced routing") && !contains(text,"Probe route"),
+        "the old I2C page address opens the board controller on Daily tuning, without the typed route");
+    {
+        const auto connected=std::make_shared<SessionSnapshot>(*state.live); const auto before=state.live;
+        auto& i2c=connected->data.i2c; i2c.available=true; i2c.family=I2cFamily::up9512r; i2c.selected=I2cRoute{2,0x25};
+        I2cField offset; offset.key="offset"; offset.label="Fixture rail offset"; offset.unit="mV"; offset.value=0; offset.minimum=0; offset.maximum=50; offset.step=10;
+        i2c.controller.fields.push_back(offset);
+        state.live=connected; frame(state,1366,3000,false); text=frame(state,1366,3000);
+        check(contains(text,"Fixture rail offset") && contains(text,"Read controller") && contains(text,"Release / restore captured state")
+            && state.commands.empty(),"a connected controller has its rows on Daily tuning");
+        state.live=before;
+    }
     state.page=Page::advanced; text=frame(state,1366,900);
     check(!contains(text,"Voltage request and offset tables") && !contains(text,"NVVDD reliability") && !contains(text,"clock ceilings")
         && !contains(text,"Frequency locks"),"Advanced has no voltage or clock section");
@@ -1072,6 +1374,44 @@ void original_classic_layout_and_daily_companions() {
     check(near(state.advanced_view.drafts[2027].value, 201.125)
         && near(state.drafts[static_cast<size_t>(ControlId::memory)].value, 2.5) && state.commands.empty(),
         "switching actual layouts retains ordinary and named-current drafts without writing");
+}
+
+// Focused leaves out what the card gives no value for, names it, and keeps all that once had one.
+void focused_hides_empty_controls() {
+    ViewState state; state.presentation = Presentation::focused; state.preview = false;
+    auto live = snapshot(); state.live = live; auto& data = live->data;
+    data.clock_architecture = 2; data.curve.clear();
+    auto& boost = data.controls[static_cast<size_t>(ControlId::boost)];
+    boost.availability = Availability::transient; boost.detail = "Voltage boost unavailable";
+    state.page = Page::rails;
+    auto text = frame(state, 1366, 1200); text = frame(state, 1366, 1200);
+    check(!contains(text, "Voltage boost (last read)") && contains(text, "this card gives no values: Voltage boost."),
+        "an empty boost is named, not drawn");
+    state.page = Page::daily; for (int i = 0; i < 3; ++i) text = frame(state, 1920, 1200);
+    auto* clocks = focused_panel_window("focused-clocks"); auto* power = focused_panel_window("focused-controls");
+    check(!focused_panel_window("focused-rails") && !contains(text, "Retry rail detection") && contains(text, "Rail limits.")
+        && clocks && power && power->Pos.x > clocks->Pos.x && power->Pos.y == clocks->Pos.y,
+        "a card without rail limits names them, and its power controls are beside the clocks");
+    ControlState millivolts; millivolts.availability = Availability::available; millivolts.current = 0; millivolts.low = 0; millivolts.high = 100; millivolts.unit = "mV";
+    data.advanced_controls = {{{AdvancedKind::driver_voltage, 16}, "Core overvoltage (mV)", millivolts, "volt"}};
+    text = frame(state, 1366, 1200);
+    check(contains(text, "Voltage offsets") && contains(text, "Core overvoltage (mV)") && !contains(text, "Rail-limit requests unavailable")
+        && !contains(text, "Retry rail detection"), "an offset stays without the rail text");
+    state.page = Page::rails;
+    boost.current = 0; text = frame(state, 1366, 1200);
+    check(contains(text, "Voltage boost (last read)"), "a control that once had a value survives a failed read");
+    boost.current.reset(); live->opening = true; text = frame(state, 1366, 1200);
+    check(contains(text, "Voltage boost") && !contains(text, "Not shown"), "nothing is hidden while the card is still being read");
+    live->opening = false; state.page = Page::daily; text = frame(state, 1366, 1200); text = frame(state, 1366, 1200);
+    check(contains(text, "Memory offset") && !contains(text, "NVVDD current limit: --") && !contains(text, "Open V/F curve")
+        && contains(text, "Board power, Fan target, NVVDD current limit, Rail limits."), "Daily tuning leaves out its empty rows and a curve this card cannot have");
+    check(!contains(text, "adaptive clocking"), "no adaptive clocking button where the driver does not offer it");
+    data.frequency.adaptive_known = data.frequency.adaptive_available = data.frequency.adaptive_on = true;
+    text = frame(state, 1366, 1200);
+    check(contains(text, "Disable adaptive clocking") && contains(text, "Adaptive clocking: on"), "the adaptive clocking switch is on Focused Daily tuning");
+    data.clock_architecture = 5; text = frame(state, 1366, 1200);
+    check(contains(text, "Open V/F curve"), "a card that has a V/F curve keeps the panel through a missed read");
+    check(state.commands.empty(), "hiding writes nothing");
 }
 
 void offset_page_routing_and_gates() {
@@ -1094,7 +1434,7 @@ void offset_page_routing_and_gates() {
     };
     const char* labels[] = {"Video offset", "Secondary offset", "ROP offset", "Processor offset",
         "Additional memory offset", "NVVDD request offset", "MSVDD request offset"};
-    const Page pages[] = {Page::daily,Page::daily,Page::daily,Page::daily,Page::daily,Page::rails,Page::rails};
+    const Page pages[] = {Page::daily,Page::daily,Page::daily,Page::daily,Page::daily,Page::daily,Page::daily};
     std::string text;
     for (auto page : {Page::daily,Page::advanced,Page::rails}) {
         state.page = page; text = frame(state,1920,1400);
@@ -1109,7 +1449,7 @@ void offset_page_routing_and_gates() {
     const AdvancedId additional_memory{AdvancedKind::clock_domain, 2};
     const AdvancedId msvdd{AdvancedKind::msvdd, 4};
     for (auto id : {additional_memory, msvdd}) {
-        state.page = id.kind == AdvancedKind::clock_domain ? Page::daily : Page::rails;
+        state.page = Page::daily;
         frame(state,1920,1400);
         ImGui::ActivateItemByID(offset_button(id, "Apply")); frame(state, 1920, 1400);
         check(state.commands.empty(), "relocated XOC-gated Apply stays disabled while XOC is off");
@@ -1129,7 +1469,7 @@ void offset_page_routing_and_gates() {
     live->data.xoc_enabled = true;
     frame(state, 1920, 1400);
     for (auto id : {additional_memory, msvdd}) {
-        state.page = id.kind == AdvancedKind::clock_domain ? Page::daily : Page::rails;
+        state.page = Page::daily;
         frame(state,1920,1400);
         ImGui::ActivateItemByID(offset_button(id, "Apply")); frame(state, 1920, 1400);
         check(state.commands.size() == 1 && state.commands[0].operation == Command::Operation::apply
@@ -1164,8 +1504,8 @@ void shunt_display_and_raw_power_apply() {
     draft.value = 175; draft.dirty = true;
     text = frame(state, 1920, 1400);
     check(state.shunt.correction.exact && near(state.shunt.correction.factor, 2)
-        && contains(text, "240 W corrected (120 W raw)") && contains(text, "300 W corrected"),
-        "Daily shows corrected measured watts and configured watts with the raw reading retained");
+        && contains(text, "Board power corrected") && contains(text, "240 W") && contains(text, "300 W corrected"),
+        "the header shows corrected measured watts, Daily the configured watts");
     state.page = Page::monitor; text = frame(state, 1920, 1400);
     check(contains(text, "BOARD POWER") && contains(text, "240.0 W corrected") && contains(text, "120.0 W raw"),
         "monitor power tile identifies corrected watts and retains the raw reading");
@@ -1185,7 +1525,7 @@ void shunt_display_and_raw_power_apply() {
           contains(text, "Requested limit: reported 150.0 W"),
           "the Monitor toggle switches the tile, history and limit summary to reported watts together");
     state.page = Page::daily; text = frame(state, 1920, 1400);
-    check(contains(text, "240 W corrected (120 W raw)") && draft.dirty && near(draft.value, 175),
+    check(contains(text, "Board power corrected") && contains(text, "240 W") && draft.dirty && near(draft.value, 175),
           "Monitor display choice preserves Daily correction and the pending power request");
     state.page = Page::monitor;
     frame(state, 1920, 1400);
@@ -1206,59 +1546,61 @@ void shunt_display_and_raw_power_apply() {
     state.commands.clear();
     edit_shunt_rail(state.shunt, 0, 5, 5);
     text = frame(state, 1920, 1400);
-    check(!state.shunt.correction.exact && contains(text, "estimate (120 W raw)"),
-        "mixed shunt ratios label the main power reading as an estimate and retain raw watts");
+    check(!state.shunt.correction.exact && contains(text, "Board power estimate"),
+        "mixed shunt ratios label the main power reading as an estimate");
     check(state.commands.empty() && !state.shunt.save_requested, "mixed display correction cannot save or dispatch hardware actions");
 }
 
-bool workspace_has_background(RiskColor color) {
-    auto* window = ImGui::FindWindowByName("Druta workspace");
-    if (!window) return false;
-    const auto packed = IM_COL32(color.r, color.g, color.b, 255);
-    for (const auto& vertex : window->DrawList->VtxBuffer)
-        if (vertex.col == packed) return true;
-    return false;
+// The window's own fill is the first thing it draws.
+ImU32 workspace_background() {
+    const auto* window = ImGui::FindWindowByName("Druta workspace");
+    return window && !window->DrawList->VtxBuffer.empty() ? window->DrawList->VtxBuffer[0].col : 0;
 }
 
-void weighted_workspace_risk_tint() {
+// The score text says what is enabled, in its colour. The page itself keeps its colours.
+void risk_score_leaves_the_page_alone() {
     ViewState state;
     state.presentation = Presentation::focused; state.preview = false;
     auto live = snapshot(); state.live = live;
     live->data.xoc_known = live->data.rail_mode_known = live->data.rail_writable_known = true;
     live->data.rail_writable = true;
-    const auto base_background = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-    for (auto presentation : {Presentation::focused, Presentation::classic}) {
+    for (const bool neon : {false, true}) for (auto presentation : {Presentation::focused, Presentation::classic}) {
+        if (neon) state.appearance.use_neon(); else state.appearance.use_default();
         state.presentation = presentation;
+        live->data.xoc_enabled = live->data.rail_mode_enabled = live->data.i2c.gate = false;
         live->data.i2c.status = {};
         state.controls_unlocked = true;
         const bool classic = presentation == Presentation::classic;
         auto text = frame(state, 1920, 1400);
-        const auto green = session_risk(live->data);
+        const ImU32 background = workspace_background();
         // Classic follows 1.9.1: no score text at zero, the banner only above it.
         check((classic ? !contains(text, "(risk ") && !contains(text, "GREEN / 0 pts") : contains(text, "GREEN / 0 pts"))
-            && workspace_has_background(green.tint.background),
-            "known zero-risk unlocked workspace displays GREEN and renders its green background");
+            && background, "known zero-risk unlocked workspace displays GREEN");
+        for (bool* mode : {&live->data.xoc_enabled, &live->data.rail_mode_enabled, &live->data.i2c.gate}) {
+            *mode = true;
+            live->data.i2c.status.capable = live->data.i2c.gate;
+            text = frame(state, 1920, 1400);
+            check(session_risk(live->data).score > 0 && contains(text, session_risk(live->data).name.c_str())
+                && workspace_background() == background, "XOC, Rail limits and I2C rail change the score, not the page");
+        }
+        live->data.xoc_enabled = live->data.rail_mode_enabled = live->data.i2c.gate = false;
+        live->data.i2c.status = {};
         state.controls_unlocked = false;
         text = frame(state, 1920, 1400);
-        check(contains(text, classic ? "READ-ONLY" : "LOCKED") && !workspace_has_background(green.tint.background),
-            "locking known zero-risk workspace restores a neutral background");
+        check(contains(text, classic ? "READ-ONLY" : "LOCKED") && workspace_background() == background,
+            "locking a known zero-risk workspace says so");
         live->data.i2c.status.recovery_pending = true;
         live->data.i2c.status.stale = true;
         live->data.telemetry_valid = false;
         live->data.telemetry_error = "Temporary read failure";
         text = frame(state, 1920, 1400);
-        const auto red = session_risk(live->data);
         check(contains(text, classic ? "RED (risk 3) - A write on this path reaches hardware with no firmware clamp on it, or two software envelopes "
                 "are off at once.  I2C: direct board-controller writes bypass the GPU's voltage request limits." : "RED / 3 pts")
-            && workspace_has_background(red.tint.background),
-            "locked workspace retains RED background for recovery-pending I2C despite transient reads");
+            && workspace_background() == background,
+            "locked workspace keeps the RED score for recovery-pending I2C despite transient reads");
         check(state.commands.empty() && !state.reconnect_requested && !state.refresh_requested,
             "risk rendering and tuning lock changes never release or replay a hardware request");
     }
-    const auto restored = ImGui::GetStyle().Colors[ImGuiCol_WindowBg];
-    check(near(restored.x, base_background.x) && near(restored.y, base_background.y)
-        && near(restored.z, base_background.z) && near(restored.w, base_background.w),
-        "workspace risk tint remains scoped and restores the shared style");
 }
 
 void compact_curve_layout() {
@@ -2346,12 +2688,6 @@ void explicit_hold_and_global_actions(Presentation presentation) {
         && !state.commands[0].hold_headroom && near(state.commands[0].headroom_margin_mv,37.5),
         "Max it carries the visible planner settings and complete captured curve guard");
     state.commands.clear(); state.curve_window_open=true; state.selected_curve_point=1;
-    // The worker refuses every request until a timing helper exit is confirmed.
-    live->timing_exit_pending=true; const auto waiting=frame(state,1920,1280);
-    ImGui::ActivateItemByID(workspace_button("Hold selected point")); frame(state,1920,1280);
-    check(state.commands.empty(),"a pending timing helper exit disables Hold");
-    check(contains(waiting,"Timing helper exit unconfirmed; a hold waits for it"),"the hold line says why Hold waits");
-    live->timing_exit_pending=false; frame(state,1920,1280);
     ImGui::ActivateItemByID(workspace_button("Hold selected point")); frame(state,1920,1280);
     check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::hold_curve_point
         && state.commands[0].hold_point_index==1 && !state.commands[0].hold_headroom
@@ -2900,7 +3236,7 @@ void timings_navigation_and_commands(Presentation presentation) {
         frame(state,1024,1000);
         auto* tabs=ImGui::GetCurrentContext()->TabBars.GetByKey(root->GetID("legacy-tabs"));
         check(tabs && tabs->Tabs.Size==4,"Classic navigation is an actual four-page tab bar");
-        nav_id=ImHashStr("  Timings  (needs nvtune)  ",0,root->GetID("legacy-tabs"));
+        nav_id=ImHashStr("  Timings  ",0,root->GetID("legacy-tabs"));
         check(tabs && ImGui::TabBarFindTabByID(tabs,nav_id),"Timings route targets the real registered tab");
     }
     else {
@@ -2911,10 +3247,8 @@ void timings_navigation_and_commands(Presentation presentation) {
     }
     const bool classic=presentation==Presentation::classic;
     ImGui::ActivateItemByID(nav_id); const auto text=frame(state,1024,1000);
-    // Classic shows the released 1.9.1 setup screen while no helper is known.
-    check(state.page==Page::timings && contains(text,classic?"NVTUNE NOT FOUND":"Memory timings") && state.commands.empty(),
-        "both presentations expose a real Timings tab without dispatching a helper or tuning command");
-    // Continue independently so a navigation regression does not hide the command tests.
+    check(state.page==Page::timings && contains(text,"Force P0")==live->data.frequency.legacy_available && contains(text,"RFC") && state.commands.empty(),
+        "both layouts open the Timings page without a command of their own");
     state.page=Page::timings; frame(state,1024,1000);
     auto body=[&]() -> ImGuiWindow* {
         for(auto* candidate:ImGui::GetCurrentContext()->Windows)
@@ -2923,93 +3257,30 @@ void timings_navigation_and_commands(Presentation presentation) {
     };
     auto activate=[&](const char* label) {
         auto* window=body(); check(window!=nullptr,"timings body exists for actual widget activation");
-        if(window) ImGui::ActivateItemByID(window->GetID(label)); frame(state,1024,1000);
+        if(window) ImGui::ActivateItemByID(window->GetID(label)); return frame(state,1024,1000);
     };
-    activate(classic?"Locate nvtune.exe...":"Locate nvtune...");
-    check(state.timing_helper_requested && state.commands.empty(),"Locate requests the native helper dialog without executing a helper in render");
-    state.timing_helper_requested=false;
-    auto timing=std::make_shared<TimingViewData>(); timing->helper_path=L"C:\\fixture-only\\nvtune.exe";
-    live->data.timings=timing; frame(state,1024,1000);
-    activate(classic?"Re-read timings":"Read timings");
-    check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_read,
-        "Read timings is an explicit read command and requires no tuning unlock");
-    state.commands.clear(); timing->snapshot.ok=timing->snapshot.top_band=true;
-    timing->snapshot.broadcast={{"REG", "DOCUMENTED", 16, 5}};
-    timing->snapshot.fields={{"tRCD", "REG", "Documented field",0,3,15}};
-    frame(state,1024,1000);
-    if(presentation==Presentation::classic) {
-        // Classic edits inline (released 1.9.1 'new value' cell) into the staged
-        // fields; writes still go through the explicit batch Preview / Apply.
-        check(edit_timing_cell(state.timings_view,*timing,"tRCD",7) && state.commands.empty(),
-            "a Classic inline timing edit only stages the field");
-        state.controls_unlocked=true; activate("Preview all staged");
-        check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_preview_batch
-            && state.commands[0].timing_editor && state.commands[0].timing_editor->fields.size()==1
-            && state.commands[0].timing_editor->fields[0].field=="tRCD" && state.commands[0].timing_editor->fields[0].value==7,
-            "Classic Preview carries the staged field and value");
-        // Released 1.9.1 tw_button relabels Apply by its count: one ID for every label.
-        state.commands.clear(); activate("###tw_apply");
-        check(state.commands.empty(),"Classic timing Apply requires a canonical backend preview");
-        TimingBatchPlan batch; batch.ok=true; TimingPlan staged; staged.ok=true; staged.field="tRCD"; staged.value=7; staged.prior=5;
-        batch.fields.push_back(staged); timing->batch_preview=batch; activate("###tw_apply");
-        check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_apply_batch,
-            "Classic Apply dispatches the backend-previewed staged fields");
-        state.commands.clear(); state.timings_view.staged.clear(); activate("###tw_apply");
-        check(state.commands.empty(),"cleared staged fields cannot replay a previous preview");
-        timing->snapshot.ok=false; timing->undo_available=true; activate("Undo timing write");
-        check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_undo,
-            "timing Undo remains visible after capture failure rather than losing a retained recovery action");
-        // Native single-field Preview / Apply stays reachable under its collapsed header.
-        state.commands.clear(); timing->snapshot.ok=true; timing->batch_preview.reset(); frame(state,1024,1000);
-        if(auto* window=body()) window->StateStorage.SetInt(window->GetID("Single-field preview and apply"),1);
-        // Classic's real selector: the header's 'Field' combo lists every captured
-        // field, a structural one too; choosing tRCD selects it with its captured cycles.
-        timing->snapshot.fields.push_back({"TRAIN", "REG", "Training [structural]",4,7,15,true});
-        frame(state,1024,1000); activate("Field");
-        auto* combo=ImGui::FindWindowByName("##Combo_00");
-        check(combo && combo->Active && state.timings_view.field.empty(),"the Classic Field combo opens without selecting a field");
-        const auto listed=frame(state,1024,1000); const auto header_at=listed.find("Single-field preview and apply");
-        check(header_at!=std::string::npos && listed.find("tRCD",header_at)!=std::string::npos && listed.find("TRAIN",header_at)!=std::string::npos,
-            "the open Field combo lists the captured fields, the structural one included");
-        if(combo) ImGui::ActivateItemByID(ImHashStr("tRCD",0,combo->ID)); frame(state,1024,1000);
-        check(state.timings_view.field=="tRCD" && state.timings_view.value==5 && state.timings_view.staged.empty() && state.commands.empty(),
-            "choosing tRCD in the Field combo selects tRCD (not the structural field) and its captured value, writing nothing");
-        state.timings_view.value=9; frame(state,1024,1000);
-        activate("Preview timing");
-        check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_preview
-            && state.commands[0].timing_field=="tRCD" && state.commands[0].timing_value==9,
-            "Classic single-field Preview sends the selected field and value");
-        state.commands.clear(); activate("Apply timing");
-        check(state.commands.empty(),"Classic single-field Apply needs the backend preview of the same request");
-        TimingPlan single; single.ok=true; single.field="tRCD"; single.value=9; single.prior=5; timing->preview=single;
-        activate("Apply timing");
-        check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_apply
-            && state.commands[0].timing_field=="tRCD" && state.commands[0].timing_value==9,
-            "Classic single-field Apply sends the previewed field and value");
-        state.commands.clear();
-        return;
+    auto timing=std::make_shared<TimingViewData>(); timing->driver={TimingDriverStatus::stopped,"The timing driver (nvtunedrv) is not running"};
+    live->data.timings=timing; live->data.clock_architecture=DC_ARCH_KEPLER; frame(state,1024,1000);
+    activate("Start timing driver");
+    check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_start_driver && state.commands[0].timing_driver_path.empty(),
+        "Start timing driver passes on the click");
+    state.commands.clear(); activate("Choose driver file..."); check(state.timing_driver_requested && state.commands.empty(),"a driver file is chosen by the host");
+    activate("Test signing setup..."); check(state.test_signing_requested,"the page opens the test signing window");
+    state.timing_driver_requested=state.test_signing_requested=false;
+    // Force P0 goes to the clock service like the same button elsewhere.
+    live->data.frequency.legacy_available=live->data.frequency.legacy_known=true; state.controls_unlocked=true; frame(state,1024,1000);
+    activate("Force P0");
+    check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::frequency_legacy_p0,"Force P0 holds P0 without touching the fan");
+    state.commands.clear();
+    live->data.frequency.ownership.mode=FrequencyLockMode::legacy_p0; live->data.frequency.ownership.confirmed=true; frame(state,1024,1000);
+    activate("Force P0");
+    check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::frequency_lock_release,"the ticked box releases P0");
+    state.commands.clear();
+    // The menu of the BIOS timings leads to the panel on this page in Classic.
+    if(classic) {
+        live->data.clock_architecture=DC_ARCH_PASCAL; frame(state,1024,1000); state.open_bios_timings_requested=true;
+        check(contains(frame(state,1024,1000),"Read P0 BIOS timings") && !state.open_bios_timings_requested,"Classic opens the BIOS timings below the table");
     }
-    auto* window=body(); const auto table_id=window->GetID("timing_fields");
-    ImGui::ActivateItemByID(ImHashStr("tRCD",0,table_id)); frame(state,1024,1000);
-    check(state.timings_view.field=="tRCD" && state.timings_view.value==5 && state.commands.empty(),
-        "clicking a captured timing field stages only that field and its captured cycles");
-    state.controls_unlocked=true; state.timings_view.value=7;
-    activate("Preview timing");
-    check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_preview
-        && state.commands[0].timing_field=="tRCD" && state.commands[0].timing_value==7,
-        "Preview timing carries the selected field and staged value");
-    state.commands.clear(); activate("Apply timing");
-    check(state.commands.empty(),"timing Apply requires a canonical backend preview");
-    TimingPlan plan; plan.ok=true; plan.field="tRCD"; plan.value=7; plan.prior=5; timing->preview=plan;
-    activate("Apply timing");
-    check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_apply
-        && state.commands[0].timing_field=="tRCD" && state.commands[0].timing_value==7,
-        "Apply timing dispatches only the matching backend-previewed field and value");
-    state.commands.clear(); state.timings_view.field.clear(); activate("Apply timing");
-    check(state.commands.empty(),"cleared timing selection cannot replay a previous preview");
-    timing->snapshot.ok=false; timing->undo_available=true; activate("Undo timing write");
-    check(state.commands.size()==1 && state.commands[0].operation==Command::Operation::timings_undo,
-        "timing Undo remains visible after capture failure rather than losing a retained recovery action");
 }
 
 void draft_behavior() {
@@ -3113,38 +3384,40 @@ void explicit_profile_intents_and_stock() {
     auto live = snapshot();
     state.live = live;
     frame(state, 1920, 1400);
+    const auto choose = [&](const char* item) {
+        ImGui::ActivateItemByID(header_button("Profile actions"));
+        frame(state, 1920, 1400);
+        const auto& stack = ImGui::GetCurrentContext()->OpenPopupStack;
+        check(!stack.empty() && stack.back().Window, "Profile actions opens in every session state");
+        if (!stack.empty() && stack.back().Window) ImGui::ActivateItemByID(stack.back().Window->GetID(item));
+        frame(state, 1920, 1400);
+        ImGui::ClosePopupsExceptModals();
+        frame(state, 1920, 1400);
+    };
     // Activate by the pinned widget ID, without assumptions about coordinates,
     // fonts or display scaling. This exercises actual ImGui Button behavior.
-    ImGui::ActivateItemByID(header_button("Save profile..."));
-    frame(state, 1920, 1400);
+    choose("Save profile...");
     check(state.save_profile_requested && state.commands.empty(), "Save emits only an explicit dialog intent and needs no tuning unlock");
     state.save_profile_requested = false;
     state.controls_unlocked = false;
-    ImGui::ActivateItemByID(header_button("Load profile..."));
-    frame(state, 1920, 1400);
+    choose("Load profile...");
     check(!state.load_profile_requested, "Load remains disabled while tuning controls are locked");
     state.controls_unlocked = true;
-    ImGui::ActivateItemByID(header_button("Load profile..."));
-    frame(state, 1920, 1400);
+    choose("Load profile...");
     check(state.load_profile_requested && state.commands.empty(), "Load emits an explicit dialog intent after unlock");
     state.load_profile_requested = false;
     live->busy = true;
-    ImGui::ActivateItemByID(header_button("Save profile..."));
-    frame(state, 1920, 1400);
-    ImGui::ActivateItemByID(header_button("Load profile..."));
-    frame(state, 1920, 1400);
+    choose("Save profile...");
+    choose("Load profile...");
     check(!state.save_profile_requested && !state.load_profile_requested, "busy session disables profile dialogs");
     live->busy = false;
     live->data.connected = false;
-    ImGui::ActivateItemByID(header_button("Save profile..."));
-    frame(state, 1920, 1400);
-    ImGui::ActivateItemByID(header_button("Load profile..."));
-    frame(state, 1920, 1400);
+    choose("Save profile...");
+    choose("Load profile...");
     check(!state.save_profile_requested && !state.load_profile_requested, "disconnected session disables profile dialogs");
     live->data.connected = true;
     live->opening = true;
-    ImGui::ActivateItemByID(header_button("Save profile..."));
-    frame(state, 1920, 1400);
+    choose("Save profile...");
     check(!state.save_profile_requested, "opening session disables Save");
     live->opening = false;
 
@@ -3213,18 +3486,15 @@ void rendering_and_uncertainty() {
             check(contains(text, "Alternate adapter"), "live adapter identity remains visible");
             check(contains(text, "Refused request; captured Undo retained"),
                 "failed action remains visible in both presentations and all pages");
-            if (presentation == Presentation::classic) {
-                check(contains(text, "Select saved profile") && contains(text, "Profile actions"),
-                    "the Classic profile selector bar stays visible across pages");
-                ImGui::ActivateItemByID(header_button("Profile actions"));
-                frame(state, 1920, 1080);
-                const auto menu = frame(state, 1920, 1080);
-                check(contains(menu, "Save profile...") && contains(menu, "Load profile...") && contains(menu, "Profile catalog..."),
-                    "manual profile actions remain reachable from every page and presentation");
-                ImGui::ClosePopupsExceptModals();
-                frame(state, 1920, 1080);
-            } else check(contains(text, "Save profile...") && contains(text, "Load profile..."),
+            check(contains(text, "Select saved profile") && contains(text, "Profile actions"),
+                "the profile bar stays visible across pages");
+            ImGui::ActivateItemByID(header_button("Profile actions"));
+            frame(state, 1920, 1080);
+            const auto menu = frame(state, 1920, 1080);
+            check(contains(menu, "Save profile...") && contains(menu, "Load profile...") && contains(menu, "Profile catalog..."),
                 "manual profile actions remain reachable from every page and presentation");
+            ImGui::ClosePopupsExceptModals();
+            frame(state, 1920, 1080);
         }
     }
     state.page = Page::daily;
@@ -3306,9 +3576,10 @@ int main() {
     classic_power_request_footer();
     xoc_power_range_note();
     classic_power_request_feedback();
+    focused_hides_empty_controls();
     offset_page_routing_and_gates();
     shunt_display_and_raw_power_apply();
-    weighted_workspace_risk_tint();
+    risk_score_leaves_the_page_alone();
     compact_curve_layout();
     draft_behavior();
     nonadministrator_elevation_action();
@@ -3332,6 +3603,12 @@ int main() {
     curve_apply_acknowledgement(Presentation::classic);
     i2c_panel_wiring(Presentation::focused);
     i2c_panel_wiring(Presentation::classic);
+    focused_follows_the_window();
+    apply_does_not_move_the_page();
+    results_and_holds_do_not_move_the_page();
+    monitor_fills_the_window();
+    header_readings();
+    neon_theme();
     curve_profile_menu();
     hard_de_flatten_ui();
     cap_follows_raised_limits();

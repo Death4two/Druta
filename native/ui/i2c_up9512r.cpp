@@ -127,14 +127,19 @@ public:
             auto old=offsets(before); int increase=0; for(int x:old) increase=std::max(increase,value-((before[3]&0x40)?x:0));
             if(mv+increase>(ctx.xoc?2000:1200)) return {false,false,pending_,"Offset exceeds FB ADC software ceiling"}; }
         if(before==target) return {true,false,pending_,"Offset request already matches"};
+        const bool held=owned_;
         if(!owned_) { initial_=before; owned_=true; accepted_.clear(); accepted_.insert(before); }
         if(!dispatch(before,target)) { bool restored=restore_entry(); if(restored) owned_=false; return {false,true,!restored,restored?"Write failed; exact captured state restored":"Write uncertain; restoration pending"}; }
         if(!req.reset) { int mv; Raw check; if(!voltage(mv)||mv<300||mv>(ctx.xoc?2000:1200)||!capture(check)||check!=target) { bool restored=restore_entry(); if(restored) owned_=false; return {false,true,!restored,"Post-write check failed; restoration attempted"}; } }
-        pending_=false; return {true,true,false,"All five offset fields and enable read back exactly"};
+        pending_=false;
+        // Stock for an offset Druta had not set, such as one left by a crash: Release must not bring it back.
+        if(req.reset && !held && (before[3]&0x40)) { owned_=false; accepted_.clear(); }
+        return {true,true,false,"All five offset fields and enable read back exactly"};
     }
     I2cResult restore() override { if(profile_)return restore_up9512r({profile_});if(!owned_) return {true,false,false,"No owned offset request"};if(settle()) return {true,false,false,"Controller already shows the captured original offset state"}; bool ok=restore_entry(); if(ok) owned_=false; return {ok,true,!ok,ok?"Exact captured offset state restored":"Offset restoration pending; state unavailable or changed"}; }
     I2cResult verify(const ControllerContext& ctx) override {
         if(!ctx.gate||owned()||!point()) return {false,false,pending_,"Verification requires acknowledgment, a held P0 operating point, and no owned request"};
+        verified_=false;
         Raw original; int base,base_noise,ceiling=ctx.xoc?2000:1200;
         if(!capture(original)||!writable(original)||!sample(original,ceiling,base,base_noise)) return {false,false,false,"Baseline unavailable; nothing written"};
         auto effective=offsets(original); if(!(original[3]&0x40)) effective.fill(0); int max=*std::max_element(effective.begin(),effective.end());

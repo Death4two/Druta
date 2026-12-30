@@ -46,6 +46,7 @@ CoreApi core_api() {
     api.xbar_ratio = dc_gpu_xbar_ratio_get; api.xbar_ratio_set = dc_gpu_xbar_ratio_set;
     api.direct_clocks = dc_gpu_direct_clocks; api.direct_clock_set = dc_gpu_direct_clock_set;
     api.driver_voltages = dc_gpu_driver_voltages; api.driver_voltage_set = dc_gpu_driver_voltage_set;
+    api.power_target = dc_gpu_power_target; api.power_target_set = dc_gpu_power_target_set;
     api.clock_info = dc_clock_bios_info;
     api.clkdom_blackwell = dc_gpu_clkdom_is_blackwell; api.clkdom_pairing = dc_gpu_clkdom_pairing;
     api.rail_cap = dc_gpu_rail_offset_capability; api.rail_read = dc_gpu_rail_offset_read;
@@ -62,14 +63,24 @@ CoreApi core_api() {
     api.rails.trace_size = dc_rails_setter_trace_size; api.rails.set_raw = dc_rails_set_limits_raw;
     api.rails.reset = dc_rails_reset_limits; api.rails.state = dc_rails_state;
 
+    api.timing_device = [](const dc_gpu_identity& id) -> std::unique_ptr<TimingDevice> {
+        TimingTarget target;
+        const auto pci = id.nvapi_devid ? id.nvapi_devid : id.nvml_has_devid ? id.nvml_devid : 0;
+        return timing_target(id.slot, pci, target) ? make_timing_device(target, system_timing_driver()) : nullptr;
+    };
+    api.timing_stock = [](const dc_gpu_identity& id) { return system_timing_stock(std::string(id.slot) + " " + id.uuid); };
+    api.timing_driver_info = [] { return timing_driver_info(system_timing_driver()); };
+    api.timing_driver_start = start_timing_driver;
+
     api.frequency.lock = dc_gpu_lock; api.frequency.unlock = dc_gpu_unlock;
     api.frequency.identity = dc_gpu_identity_get; api.frequency.architecture = dc_gpu_architecture;
-    api.frequency.export_address = dc_export_address; api.frequency.capabilities = dc_gpu_capabilities_get;
+    api.frequency.export_address = dc_export_address;
     api.frequency.lockable_clocks = dc_gpu_lockable_clocks; api.frequency.clock_status = dc_gpu_clk_lock_status;
     api.frequency.clocks_lock = dc_gpu_clocks_lock; api.frequency.last_lock = dc_gpu_clocks_last_lock;
     api.frequency.clocks_reset = dc_gpu_clocks_reset; api.frequency.legacy_supported = dc_legacy_p0_supported;
     api.frequency.legacy_owned = dc_legacy_p0_owned; api.frequency.legacy_hold = dc_legacy_p0_hold;
     api.frequency.legacy_release = dc_legacy_p0_release;
+    api.frequency.adaptive_get = dc_adaptive_clocking_get; api.frequency.adaptive_set = dc_adaptive_clocking_set;
 
     api.perf.identity = dc_gpu_identity_get; api.perf.read_group = dc_perf_read_group;
 
@@ -90,7 +101,7 @@ CoreApi core_api() {
 
     api.voltage_policy.identity = dc_gpu_identity_get; api.voltage_policy.bind = dc_gpu_target_bind;
     api.voltage_policy.architecture_supported = dc_perf_probe_architecture;
-    api.voltage_policy.transport = dc_perf_transport; api.voltage_policy.escape = dc_rm_escape_raw;
+    api.voltage_policy.transport = dc_perf_transport; api.voltage_policy.escape = dc_rm_escape_request;
     api.voltage_policy.reset_transport = dc_rm_transport_reset; api.voltage_policy.lock = dc_gpu_lock;
     api.voltage_policy.unlock = dc_gpu_unlock;
     api.power_saving.transport = api.voltage_policy;
@@ -129,10 +140,12 @@ CoreApi core_api() {
     api.tuning.headroom_restore = dc_rails_hold_restore; api.tuning.headroom_live = dc_rails_hold_live_ok;
     api.tuning.headroom_overwritten = dc_rails_hold_overwritten; api.tuning.limits = dc_rails_limits;
     api.tuning.initial_get = dc_rails_initial_get; api.tuning.initial_set = dc_rails_initial_set;
+    api.tuning.snapshot = dc_gpu_vf_delta_snapshot; api.tuning.apply_deltas = dc_gpu_vf_deltas_apply;
+    api.tuning.set_limits = dc_rails_set_limits_raw;
 
     api.i2c.identity = dc_gpu_identity_get; api.i2c.read = dc_i2c_read; api.i2c.write = dc_i2c_write;
     api.i2c.read_bytes = dc_i2c_read_bytes; api.i2c.controller_write = dc_i2c_controller_write;
-    api.i2c.indexed_read = dc_i2c_indexed_read; api.i2c.limits = dc_rails_limits;
+    api.i2c.indexed_read = dc_i2c_indexed_read; api.i2c.paged_read = dc_i2c_paged_read; api.i2c.paged_write = dc_i2c_paged_write; api.i2c.limits = dc_rails_limits;
     api.i2c.architecture = dc_gpu_architecture; api.i2c.flags = dc_gpu_clkdom_flags_get; api.i2c.lock = dc_gpu_lock;
     api.i2c.unlock = dc_gpu_unlock; api.i2c.clocks = dc_gpu_lockable_clocks; api.i2c.clamp = dc_gpu_clocks_lock;
     api.i2c.release = dc_gpu_clocks_reset; api.i2c.clock_status = dc_gpu_clk_lock_status;

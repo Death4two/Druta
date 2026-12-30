@@ -7,6 +7,7 @@
 #include "overrides/editor.h"
 
 #include <algorithm>
+#include <fstream>
 #include <functional>
 #include <map>
 
@@ -306,6 +307,37 @@ TEST(editor_turns_drafts_of_every_kind_into_a_prepared_receipt) {
     CHECK(lists(summary, "Receipt: " + gpu.folder.u8string()));
 }
 
+TEST(editor_takes_a_bios_file) {
+    Gpu gpu;
+    Editor editor;
+    CHECK(!editor.takes_bios_file());
+    editor.set_data(read_editor(gpu.card.gpu, gpu));
+    CHECK(editor.takes_bios_file() && !editor.can_preview());
+    const std::filesystem::path path = gpu.folder / "card.rom";
+    Bytes file = whole_bios(gpu.image);
+    put32(file, policy_at(2) + 21, 600000);
+    std::ofstream(path, std::ios::binary)
+        .write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+    editor.set_bios_file(path.u8string());
+    CHECK(editor.can_preview() && editor.edited() == 1);
+    std::string why;
+    try {
+        prepare(gpu.card.gpu, editor.edit(), gpu);
+    } catch (const Error& error) {
+        why = error.what();
+    }
+    CHECK(contains(why, "Allow a different BIOS"));
+    editor.allow_different_bios(true);
+    const Json edit = editor.edit();
+    editor.begin(Editor::State::preparing);
+    editor.set_prepared(prepare(gpu.card.gpu, edit, gpu));
+    CHECK(editor.can_apply());
+    CHECK(lists(editor.summary(), "BIOS file: version 12.34.56.78.9A in place of 12.34.56.78.9A."));
+    CHECK(lists(editor.summary(), "Safe Mode"));
+    editor.set_bios_file("");
+    CHECK(!editor.can_apply() && !editor.can_preview() && editor.edit().empty());
+}
+
 TEST(editor_shows_what_it_could_read) {
     struct Break {
         const char *name, *key;  // the part, and a field that is lost with it
@@ -369,6 +401,44 @@ TEST(editor_finds_the_saved_transaction_without_reading_fields) {
     editor.set_error("no permission");
     CHECK_EQ(editor.status(), "Could not start override helper: no permission");
     CHECK(editor.can_restore());
+
+    // A saved undo that cannot be read again is still there, and so are the values from before the override; one that
+    // is gone is not.
+    EditorData read = saved;
+    read.fields_read = true;
+    read.original = {{"limit", 1}};
+    editor.set_data(read);
+    for (const bool fields_read : {false, true}) {
+        EditorData missed;
+        missed.slot = kSlot;
+        missed.fields_read = fields_read;
+        missed.error(Part::receipt) = "file in use";
+        missed.original = {{"limit", 2}};
+        editor.set_data(missed);
+        CHECK(editor.can_restore() && contains(editor.status(), "file in use"));
+        CHECK_EQ(editor.data().original, read.original);
+    }
+    EditorData gone;
+    gone.slot = kSlot;
+    editor.set_data(gone);
+    CHECK(!editor.can_restore());
+    editor.set_data(saved);
+    // On the first read without the receipt the originals are unknown, not the running values.
+    {
+        Editor first;
+        EditorData missed = saved;
+        missed.receipt = nullptr;
+        missed.fields_read = true;
+        missed.original = {{"limit", 2}};
+        missed.error(Part::receipt) = "file in use";
+        first.set_data(missed);
+        CHECK(first.data().original.is_null());
+    }
+    EditorData elsewhere;
+    elsewhere.slot = "0000:77:00.0";
+    elsewhere.error(Part::receipt) = "file in use";
+    editor.set_data(elsewhere);
+    CHECK(!editor.can_restore());
 }
 
 // ---- drafts ----------------------------------------------------------------------------------------------------
@@ -409,6 +479,17 @@ TEST(editor_checks_typed_numbers) {
     check_typed(field("wide", "Hz", 1, 0, 4294967295u),
                 {{"4294967295", 4294967295u, ""}, {"4294967296", nullptr, "Allowed: 0 to 4294967295 Hz."}});
     check_typed(field("unknown", "mA", 5000, 0, nullptr), {{"6", nullptr, "allowed range of this field is unknown"}});
+}
+
+TEST(editor_steps_the_regulator_voltage) {
+    const Json record = field("voltage.0.pwm_base", "uV", 400000, 5000, 1275000,
+                              {{"encoding", "T"}, {"step", 5000}, {"pwm_scale_uv", 900000}});
+    check_typed(record, {{"390", 390000, ""}, {"405", 405000, ""}, {"391", nullptr, "steps of 5 mV"}, {"1280", nullptr, "5 to 1275 mV"}});
+    Editor editor;
+    editor.set_data(bios_data({record}));
+    editor.set_text(*editor.find("voltage.0.pwm_base"), "390");
+    preview(editor);
+    CHECK(lists(editor.summary(), "400 -> 390 mV (the regulator delivers +10 mV at every voltage)"));
 }
 
 TEST(editor_sends_nothing_the_user_did_not_change) {

@@ -49,6 +49,9 @@ int main() {
         assert(!driver->verify({true,false}).ok && q.writes>=failing);
         assert(q.regs[0x21][0]==0x44 && q.regs[0xd2][0]==0xa5 && q.regs[0xd3][0]==0x52 && !driver->owned());
     }
+    { Mock left; left.regs={{0x99,{0x41}},{0x9a,{0x98,0x32}},{0x9b,{0x55}},{0x20,{32}},{0x21,{0x44,0}},{0xd2,{0xad}},{0xd3,{0x5a}}}; // a voltage left by a crash
+      auto crashed=make_ncp4206(left,{2,0x20}); assert(crashed->probe() && crashed->apply({"voltage",0,true},{true,false}).ok && !crashed->owned());
+      assert(crashed->restore().ok && left.regs[0xd2][0]==0xa5 && left.regs[0xd3][0]==0x52); }
     Mock q; q.regs={{0x99,{0x41}},{0x9a,{0x98,0x32}},{0x9b,{0x55}},{0x20,{32}},{0x21,{0x44,0}},{0xd2,{0xad}},{0xd3,{0x5a}}};
     auto uncertain=make_ncp4206(q,{2,0x20}); assert(uncertain->probe()); q.fail_write=2;
     assert(!uncertain->apply({"voltage",0,true},{true,false}).ok && uncertain->owned());

@@ -3,6 +3,7 @@
 #include "voltage_limits.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 
 #include "voltage_equations.h"
@@ -68,16 +69,24 @@ Json sample(dc_gpu* gpu) {
     return observation;
 }
 
-// The observed state the two families hold unchanged: requests, boost and, after
-// scrub() removed what the firmware recomputes, the reported policy.
-void verify_peers(const Json& actual, const Json& expected, bool restore, const std::function<void(Json&)>& scrub) {
+// What the firmware recomputes after an edit, by rail index: names of policy_uv, and "boost_uv".
+using Moved = std::map<std::string, std::set<std::string>>;
+
+// The observed state the two families hold unchanged: requests, boost and the
+// reported policy, except for what moved.
+void verify_peers(const Json& actual, const Json& expected, bool restore, const Moved& moved) {
     check_voltage_policy(member(expected, "policy"));
     require(same(actual["rail_control"], member(expected, "rail_control")),
             "Retained rail control requests or opaque returned fields changed");
     require(same(actual["boost_percent"], member(expected, "boost_percent")), "Voltage boost request changed");
     Json reported = actual["policy"], wanted = expected["policy"];
     if (!restore)
-        for (Json* policy : {&reported, &wanted}) scrub(*policy);
+        for (Json* policy : {&reported, &wanted})
+            for (const auto& [index, names] : moved) {
+                if (!(*policy)["rails"].contains(index)) continue;
+                Json& row = (*policy)["rails"][index];
+                for (const std::string& name : names) (name == "boost_uv" ? row : row["policy_uv"]).erase(name);
+            }
     require(same(reported, wanted), "Reported voltage limits, retained offsets or adapter identity differ");
 }
 
@@ -186,6 +195,21 @@ void validate_ceiling_image(const Image& image, const Json& changes, const Json&
             "Constant voltage BIOS binding changed after preview");
 }
 
+Moved moved_by_ceiling(const Json& saved) {
+    Moved moved;
+    bool alt = false;
+    for (const auto& [key, row] : member(saved, "equation_selections").items()) {
+        if (same(row["before_uv"], row["after_uv"])) continue;
+        moved[rail_index(key)].insert("effective");
+        alt |= ends_with(key, ".ALT.addend");
+    }
+    // ALT feeds the boosted REL limit of every rail; the effective limit is the firmware's own choice.
+    if (alt)
+        for (const auto& rail : member(member(saved, "before"), "policy")["rails"].items())
+            moved[rail.key()].insert({"boost_uv", "reliability", "effective"});
+    return moved;
+}
+
 std::vector<std::string> verify_ceiling(const Json& observation, const Json& saved, bool restore) {
     if (saved.empty()) return {};
     require(member(saved, "selected").is_object(), "Malformed constant voltage contract");
@@ -198,23 +222,8 @@ std::vector<std::string> verify_ceiling(const Json& observation, const Json& sav
                       {"before", member(before, "equations")},
                       {"after", member(after, "equations")}},
                      restore);
-    std::set<std::string> changed, rails;
-    for (const auto& [key, row] : selections.items()) {
-        if (same(row["before_uv"], row["after_uv"])) continue;
-        changed.insert(key);
-        rails.insert(key.size() > 8 ? rail_index(key) : "");
-    }
-    // ALT feeds the boosted REL limit of every rail; the effective limit is the firmware's own choice.
-    const bool alt = any_ends_with(changed, ".ALT.addend");
-    verify_peers(observation, restore ? before : after, restore, [&](Json& policy) {
-        for (auto& [index, row] : policy["rails"].items()) {
-            if (alt || rails.count(index)) row["policy_uv"].erase("effective");
-            if (!alt) continue;
-            row.erase("boost_uv");
-            row["policy_uv"].erase("reliability");
-        }
-    });
-    return keys_of(saved["selected"]);
+    verify_peers(observation, restore ? before : after, restore, moved_by_ceiling(saved));
+    return keys_of(selections);
 }
 
 // ---- REL bounds -------------------------------------------------------------------------------------------
@@ -359,6 +368,25 @@ void validate_rel_image(const Image& image, const Json& changes, const Json& sav
         "REL BIOS binding changed after preview");
 }
 
+Moved moved_by_rel(const Json& saved) {
+    Moved moved;
+    bool changed = false;
+    for (const auto& [key, row] : member(member(saved, "native"), "selected").items()) {
+        if (same(row["before_uv"], row["after_uv"]) &&
+            (!row.contains("after_lower_uv") || same(row["after_lower_uv"], row["lower_uv"])))
+            continue;
+        changed = true;
+        for (const Json& root : saved["selected"][key]["affected_rail_roots"])
+            moved[std::to_string(root["rail_index"].get<int>())].insert(
+                {root["role"] == "REL" ? "reliability" : "alt_reliability", "effective"});
+    }
+    // A nonzero boost is recomputed for all rails whenever REL or ALT is.
+    if (changed && saved["before"]["boost_percent"] != 0)
+        for (const auto& rail : saved["before"]["policy"]["rails"].items())
+            moved[rail.key()].insert({"boost_uv", "reliability", "effective"});
+    return moved;
+}
+
 std::vector<std::string> verify_rel(const Json& observation, const Json& saved, bool restore) {
     if (saved.empty()) return {};
     const Json& selections = member(member(saved, "native"), "selected");
@@ -371,27 +399,7 @@ std::vector<std::string> verify_rel(const Json& observation, const Json& saved, 
     require(same(observation["equations"], expected["equations"]),
             "Loaded REL bounds or preserved peers differ from the exact request");
 
-    std::set<std::string> rel, alt;  // rails whose reported limit follows a changed bound
-    bool changed = false;
-    for (const auto& [key, row] : selections.items()) {
-        if (same(row["before_uv"], row["after_uv"]) &&
-            (!row.contains("after_lower_uv") || same(row["after_lower_uv"], row["lower_uv"])))
-            continue;
-        changed = true;
-        for (const Json& root : saved["selected"][key]["affected_rail_roots"])
-            (root["role"] == "REL" ? rel : alt).insert(std::to_string(root["rail_index"].get<int>()));
-    }
-    // A nonzero boost is recomputed for all rails whenever REL or ALT is.
-    const bool boosted = changed && saved["before"]["boost_percent"] != 0;
-    verify_peers(observation, expected, restore, [&](Json& policy) {
-        for (auto& [index, row] : policy["rails"].items()) {
-            Json& limits = row["policy_uv"];
-            if (boosted) row.erase("boost_uv");
-            if (boosted || rel.count(index)) limits.erase("reliability");
-            if (boosted || rel.count(index) || alt.count(index)) limits.erase("effective");
-            if (alt.count(index)) limits.erase("alt_reliability");
-        }
-    });
+    verify_peers(observation, expected, restore, moved_by_rel(saved));
     return keys_of(saved["selected"]);
 }
 
@@ -448,15 +456,10 @@ void require_no_boost(const Json& percent) {
 }
 
 Json voltage_ceiling_selected(const Json& changes) {
-    Json selected = rail_fields(changes, {"ALT.addend", "OV.constant"});
-    require(selected.empty() || selected.size() == changes.size(),
-            "Apply constant voltage ceilings separately from other BIOS fields");
-    return selected;
+    return rail_fields(changes, {"ALT.addend", "OV.constant"});
 }
 Json voltage_rel_selected(const Json& changes) {
     Json selected = rail_fields(changes, {"REL.maximum", "REL.value"});
-    require(selected.empty() || selected.size() == changes.size(),
-            "Apply REL equation bounds separately from other BIOS fields");
     std::set<std::string> rails;
     for (const auto& item : selected.items())
         require(rails.insert(rail_index(item.key())).second, "Select only one REL operation for each equation");
@@ -472,6 +475,42 @@ Json voltage_rel_contract(const Json& observation, const Json& inspection, const
     const Json selected = voltage_rel_selected(changes);
     if (selected.empty()) return Json::object();
     return derive_rel(observation, rel_image_bindings(inspection, selected), selected);
+}
+
+void check_voltage_pair(const Json& ceiling, const Json& rel) {
+    if (ceiling.empty() || rel.empty()) return;
+    require(same(member(ceiling, "before"), member(rel, "before")),
+            "Voltage limits changed while the edit was prepared; preview again", Fault::transient);
+}
+std::vector<std::string> verify_voltage_limits(const Json& observation, const Json& ceiling, const Json& rel,
+                                               bool restore) {
+    if (restore || ceiling.empty() || rel.empty()) {
+        std::vector<std::string> checked = verify_ceiling(observation, ceiling, restore);
+        for (std::string& key : verify_rel(observation, rel, restore)) checked.push_back(std::move(key));
+        return checked;
+    }
+    check_voltage_pair(ceiling, rel);
+    check_voltage_limits(observation);
+    // Each contract is exact for its own equations and they never select the same one, so
+    // together they imply the ceiling's definitions with the bytes that REL changes.
+    Json expected = ceiling["after"];
+    const auto control = [](const Json& state) -> const std::string& {
+        return member(member(state, "equations"), "control_hex").get_ref<const std::string&>();
+    };
+    const std::string &before = control(rel["before"]), &after = control(rel["after"]);
+    std::string joint = control(expected);
+    require(before.size() == after.size() && before.size() == joint.size(), "Malformed REL equation-bound contract");
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (before[i] != after[i]) joint[i] = after[i];
+    expected["equations"]["control_hex"] = std::move(joint);
+    require(same(observation["equations"], expected["equations"]),
+            "Loaded voltage equations or preserved peers differ from the exact request");
+    Moved moved = moved_by_ceiling(ceiling);
+    for (const auto& [index, names] : moved_by_rel(rel)) moved[index].insert(names.begin(), names.end());
+    verify_peers(observation, expected, false, moved);
+    std::vector<std::string> checked = keys_of(ceiling["selected"]);
+    for (std::string& key : keys_of(rel["selected"])) checked.push_back(std::move(key));
+    return checked;
 }
 
 const Family voltage_ceiling_family{"voltage_ceiling_contracts", "voltage_ceiling", read_voltage_limits, plan_ceiling,

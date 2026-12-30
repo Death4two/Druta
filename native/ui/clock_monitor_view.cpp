@@ -5,7 +5,9 @@
 #include "clock_monitor_model.h"
 #include "monitor_model.h"
 #include "classic_layout.h"
+#include "theme.h"
 #include <imgui.h>
+#include <algorithm>
 #include <iterator>
 namespace druta::ui {
 namespace {
@@ -23,7 +25,7 @@ ImVec4 classic_colour(const std::string& role){
     if(role=="bad")return {1,92/255.0f,92/255.0f,1};
     if(role=="warn")return {1,203/255.0f,71/255.0f,1};
     if(role=="text")return {230/255.0f,232/255.0f,236/255.0f,1};
-    if(role=="accent")return {74/255.0f,163/255.0f,1,1};
+    if(role=="accent")return tones.classic_accent;
     return ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
 }
 bool stale(const SessionSnapshot& s){return s.paused||!s.data.connected||(s.telemetry_stale_mask&DC_T_PRIV_CLOCKS);}
@@ -95,28 +97,42 @@ std::string draw_clock_secondary(const SessionSnapshot& s,const char* key,bool c
 namespace {
 void focused_table(const SessionSnapshot& s){
     if(!ImGui::CollapsingHeader(tr("All clock domains (A / B)"),ImGuiTreeNodeFlags_DefaultOpen))return;
-    ImGui::TextWrapped(tr("A / B are driver-reported arrays. Names: plain = confirmed; ? = inferred; -- = unidentified. "
+    ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s",tr("? = inferred name. 2CLK rows count at twice the real clock. B is not proof of the physical clock. Hover here for details."));
+    ImGui::PopStyleColor();
+    if(ImGui::IsItemHovered() && ImGui::BeginTooltip()){ImGui::PushTextWrapPos(u(560));ImGui::TextWrapped(tr("A / B are driver-reported arrays. Names: plain = confirmed; ? = inferred; -- = unidentified. "
         "2CLK rows retain doubled MHz here; tile evidence divides by row scale. PCIe domain values retain generation/raw units. "
         "Gap colors compare B - A, adjusted by row scale, with this adapter's measured graphics bin (one / three bins). "
-        "This is a difference policy, not proof that B is a physical measurement."));
+        "This is a difference policy, not proof that B is a physical measurement."));ImGui::PopTextWrapPos();ImGui::EndTooltip();}
     if(!s.data.clock_monitor){ImGui::TextDisabled(tr("Waiting for clock classification."));return;}
     const auto& data=*s.data.clock_monitor;const bool old=stale(s)||data.stale;
     if(old)ImGui::TextDisabled(tr("Last reported clock rows (stale); no current gap verdict."));
     if(!data.message.empty())ImGui::TextWrapped("%s",data.message.c_str());
     if(!data.available)return;
-    const auto flags=ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_ScrollX|ImGuiTableFlags_ScrollY;
-    if(ImGui::BeginTable("clock-domain-rows",9,flags,ImVec2(0,u(220.0f)))){
-        ImGui::TableSetupColumn(tr("Dom"),ImGuiTableColumnFlags_WidthFixed,u(36));
-        ImGui::TableSetupColumn(tr("Domain"),ImGuiTableColumnFlags_WidthFixed,u(125));
-        ImGui::TableSetupColumn(tr("A (reported)"),ImGuiTableColumnFlags_WidthFixed,u(102));
-        ImGui::TableSetupColumn(tr("B (reported)"),ImGuiTableColumnFlags_WidthFixed,u(102));
-        ImGui::TableSetupColumn("B - A (MHz)",ImGuiTableColumnFlags_WidthFixed,u(100));
-        ImGui::TableSetupColumn(tr("Grade"),ImGuiTableColumnFlags_WidthFixed,u(100));
-        ImGui::TableSetupColumn(tr("Scale"),ImGuiTableColumnFlags_WidthFixed,u(45));
-        ImGui::TableSetupColumn(tr("Flags"),ImGuiTableColumnFlags_WidthFixed,u(90));
-        ImGui::TableSetupColumn("Srcid",ImGuiTableColumnFlags_WidthFixed,u(90));
-        ImGui::TableSetupScrollFreeze(2,1);ImGui::TableHeadersRow();
+    // A domain without a clock on this card takes no row. The table is as high as its rows, and as wide as the
+    // page; only a page too narrow for its columns scrolls sideways.
+    const auto empty=[](const ClockDomainViewRow& row){return std::string(row.raw.grade)=="unpopulated";};
+    const auto rows=std::count_if(data.rows.begin(),data.rows.end(),[&](const auto& row){return !empty(row);});
+    if(!rows){ImGui::TextDisabled("%s",tr("This card reports no clock domain."));return;}
+    const bool narrow=ImGui::GetContentRegionAvail().x<u(860);
+    const auto flags=ImGuiTableFlags_RowBg|ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_PadOuterX|(narrow?ImGuiTableFlags_ScrollX:ImGuiTableFlags_SizingStretchProp);
+    const auto& style=ImGui::GetStyle();
+    const float height=narrow?static_cast<float>(rows+1)*(ImGui::GetTextLineHeight()+2*style.CellPadding.y)+style.ScrollbarSize+u(4):0;
+    if(ImGui::BeginTable("clock-domain-rows",9,flags,ImVec2(0,height))){
+        const auto sizing=narrow?ImGuiTableColumnFlags_WidthFixed:ImGuiTableColumnFlags_WidthStretch;
+        ImGui::TableSetupColumn(tr("Dom"),sizing,u(36));
+        ImGui::TableSetupColumn(tr("Domain"),sizing,u(125));
+        ImGui::TableSetupColumn(tr("A (reported)"),sizing,u(102));
+        ImGui::TableSetupColumn(tr("B (reported)"),sizing,u(102));
+        ImGui::TableSetupColumn("B - A (MHz)",sizing,u(100));
+        ImGui::TableSetupColumn(tr("Grade"),sizing,u(100));
+        ImGui::TableSetupColumn(tr("Scale"),sizing,u(45));
+        ImGui::TableSetupColumn(tr("Flags"),sizing,u(90));
+        ImGui::TableSetupColumn("Srcid",sizing,u(90));
+        if(narrow)ImGui::TableSetupScrollFreeze(2,1);
+        ImGui::TableHeadersRow();
         for(const auto& row:data.rows){
+            if(empty(row))continue;
             ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::Text("%u",row.raw.domain);
             ImGui::TableNextColumn();ImGui::TextUnformatted(row.label.c_str());
             ImGui::TableNextColumn();ImGui::TextUnformatted(row.a.c_str());
@@ -183,9 +199,9 @@ float classic_table(const SessionSnapshot& s,float height){
         // header underline (79,79,89), inner grid (59,59,64). The vendored 1.93 defaults are
         // lighter. The borders are read in BeginTable and drawn in EndTable.
         const auto rgb=[](int r,int g,int b){return ImVec4(r/255.0f,g/255.0f,b/255.0f,1);};
-        ImGui::PushStyleColor(ImGuiCol_TableHeaderBg,rgb(48,48,51));
-        ImGui::PushStyleColor(ImGuiCol_TableBorderStrong,rgb(79,79,89));
-        ImGui::PushStyleColor(ImGuiCol_TableBorderLight,rgb(59,59,64));
+        ImGui::PushStyleColor(ImGuiCol_TableHeaderBg,tones.neon?rgb(14,23,34):rgb(48,48,51));
+        ImGui::PushStyleColor(ImGuiCol_TableBorderStrong,tones.neon?rgb(36,52,61):rgb(79,79,89));
+        ImGui::PushStyleColor(ImGuiCol_TableBorderLight,tones.neon?rgb(23,35,42):rgb(59,59,64));
         // Python refresh_domains: the table and its header row are always there, with a row
         // for each domain the reading classified (none before the first reading).
         if(ImGui::BeginTable("dom_table",7,flags)){

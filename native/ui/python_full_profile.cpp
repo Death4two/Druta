@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "python_full_profile.h"
+#include "bios_clock_profile.h"
 #include "fan_profile.h"
 #include "python_i2c_profile.h"
 #include "policy_workspace.h"
@@ -23,7 +24,7 @@ void strnull(const J& j){need(j.is_null()||j.is_string(),"Invalid full profile m
 void add(ProfileDescription& d,std::string target){need(std::find(d.targets.begin(),d.targets.end(),target)==d.targets.end(),"Duplicate full profile target");d.targets.push_back(std::move(target));}
 ProfileDescription source_description(const J& s){
  need(s.dump().size()<=profile_max_bytes,"Full profile too large");need(s.is_object()&&!s.contains("scope")&&!s.contains("format")&&s.contains("schema")&&integer(s["schema"],2,2)==2,"Expected unscoped Python schema 2");
- exact_keys(s,{"schema","saved_at","saved_ts","device","incomplete","core_off_mhz","mem_off_units","mem_off_true_mhz","mem_off_scale","power_limit_mw","current_limits_ma","current_limits_note","volt_boost_pct","fan_pct","fan_manual","fan_control_state","vf_deltas","vf_applicable","power_policies","power_policy_pins","power_policy_names","rail_limits_mv","rail_limits_uv","nvvdd_offset_mv","msvdd_offsets_mv","clock_domain_offsets_mhz","i2c","xoc"});
+ exact_keys(s,{"schema","saved_at","saved_ts","device","incomplete","core_off_mhz","mem_off_units","mem_off_true_mhz","mem_off_scale","power_limit_mw","power_target_pcm","current_limits_ma","current_limits_note","volt_boost_pct","fan_pct","fan_manual","fan_control_state","vf_deltas","vf_applicable","power_policies","power_policy_pins","power_policy_names","rail_limits_mv","rail_limits_uv","nvvdd_offset_mv","msvdd_offsets_mv","clock_domain_offsets_mhz","bios_clocks","i2c","xoc"});
  ProfileDescription d;d.scope=ProfileScope::python_full_tune;d.valid=true;
  if(present(s,"saved_at"))strnull(s["saved_at"]);if(present(s,"saved_ts"))(void)num(s["saved_ts"]);if(present(s,"current_limits_note"))strnull(s["current_limits_note"]);
  if(present(s,"incomplete")){need(s["incomplete"].is_array(),"Invalid full profile completeness");for(const auto& entry:s["incomplete"]){strnull(entry);need(entry.is_string(),"Invalid full profile completeness");d.incomplete.push_back(entry.get<std::string>());}}
@@ -34,6 +35,7 @@ ProfileDescription source_description(const J& s){
  if(present(s,"mem_off_scale"))need(num(s["mem_off_scale"])>0,"Invalid memory scale");if(present(s,"mem_off_units")){need(s["mem_off_units"].is_number_integer()&&!s["mem_off_units"].is_boolean(),"Memory units must be an integer");integer(s["mem_off_units"],INT32_MIN,INT32_MAX);}
  for(const auto k:{"core_off_mhz","nvvdd_offset_mv"})if(present(s,k)){const auto v=num(s[k])*1000;need(v>=INT32_MIN&&v<=INT32_MAX&&std::abs(v-std::round(v))<1e-6,"Scalar offset is not representable");}
  if(present(s,"volt_boost_pct"))integer(s["volt_boost_pct"],0,100);
+ if(present(s,"power_target_pcm")){need(s["power_target_pcm"].is_number_integer()&&!s["power_target_pcm"].is_boolean(),"Percent power limit must be an integer");integer(s["power_target_pcm"],1,INT32_MAX);add(d,power_target_name);}
  if(present(s,"mem_off_units")&&present(s,"mem_off_true_mhz")&&present(s,"mem_off_scale"))need(std::abs(num(s["mem_off_true_mhz"])*num(s["mem_off_scale"])-num(s["mem_off_units"]))<=1e-6,"Memory units and MHz disagree");
  bool curve=false;if(present(s,"vf_deltas")){const auto& v=s["vf_deltas"];need(v.is_object(),"V/F deltas must be a mapping");for(auto i=v.begin();i!=v.end();++i){index(i.key(),UINT32_MAX);need(i.value().is_number_integer()&&!i.value().is_boolean(),"V/F delta must be an integer");integer(i.value(),INT32_MIN,INT32_MAX);}curve=!v.empty();}
  if(curve||present(s,"core_off_mhz"))add(d,"clock:core");if(present(s,"mem_off_units")||present(s,"mem_off_true_mhz"))add(d,"clock:memory");if(present(s,"volt_boost_pct"))add(d,"voltage:boost");if(present(s,"nvvdd_offset_mv"))add(d,"voltage:nvvdd-offset");
@@ -45,11 +47,13 @@ ProfileDescription source_description(const J& s){
  if(present(s,"fan_control_state")){J device=J::object();for(const auto k:{"name","vbios","driver","uuid","slot"})device[k]=present(s,"device")?s["device"].value(k,J()):J();J proxy={{"schema",2},{"scope","fan"},{"saved_at","full profile"},{"saved_ts",0},{"device",device},{"incomplete",J::array()},{"fan_control_state",s["fan_control_state"]}};(void)parse_fan_profile(proxy);add(d,"fan:policy");}else if(present(s,"fan_manual"))add(d,"fan:policy");
  // A speed without its policy is only a reading: it does not say whether the fan was set by hand.
  else if(present(s,"fan_pct"))d.incomplete.push_back("fan control policy");
- if(present(s,"i2c")){const auto& i=s["i2c"];exact_keys(i,{"profile","sha256","port","addr7","rail","format","current_dac_control","control","offset_mv","display_name"});if(!i.empty()){need(!present(i,"format")||i["format"]=="i2c.current_dac_control"||i["format"]=="i2c.multi_state_offset","Unknown I2C profile format");for(const auto k:{"profile","sha256","rail","display_name","format"})if(i.contains(k))strnull(i[k]);for(const auto k:{"port","addr7"})if(present(i,k))integer(i[k],0,UINT32_MAX);if(present(i,"offset_mv"))(void)num(i["offset_mv"]);need(!(i.contains("offset_mv")&&(i.contains("control")||i.contains("current_dac_control")))&&!(i.contains("control")&&i.contains("current_dac_control")),"Conflicting I2C control forms");if(i.contains("current_dac_control")||i.value("format",J())=="i2c.current_dac_control")(void)parse_python_nct3933_profile(i);
+ if(present(s,"i2c")){const auto& i=s["i2c"];exact_keys(i,{"profile","sha256","port","addr7","rail","format","current_dac_control","control","offset_mv","display_name"});if(!i.empty()){need(!present(i,"format")||i["format"]=="i2c.current_dac_control"||i["format"]=="i2c.multi_state_offset"||i["format"]=="i2c.board_voltage","Unknown I2C profile format");for(const auto k:{"profile","sha256","rail","display_name","format"})if(i.contains(k))strnull(i[k]);for(const auto k:{"port","addr7"})if(present(i,k))integer(i[k],0,UINT32_MAX);if(present(i,"offset_mv"))(void)num(i["offset_mv"]);need(!(i.contains("offset_mv")&&(i.contains("control")||i.contains("current_dac_control")))&&!(i.contains("control")&&i.contains("current_dac_control")),"Conflicting I2C control forms");if(is_board_voltage_profile(i))d.controller_optional=parse_board_voltage_profile(i).board_settings_only();
+ else if(i.contains("current_dac_control")||i.value("format",J())=="i2c.current_dac_control")(void)parse_python_nct3933_profile(i);
  else if(i.value("format",J())=="i2c.multi_state_offset" || (i.contains("control")&&i["control"].is_object()&&i["control"].value("kind",J())=="up9512r-offset-v1"))(void)parse_python_up9512r_profile(i);
  else if(i.contains("control")){need(i["control"].is_object()&&i["control"].value("kind",J())=="absolute_vid","Unknown compound I2C control");(void)parse_python_ncp4206_profile(i);}
  else if(i.contains("offset_mv"))(void)parse_python_offset_profile(i);
  add(d,"i2c:controller");}}
+ if(present(s,"bios_clocks")){(void)parse_bios_clocks(s["bios_clocks"]);add(d,bios_clock_target);}
  need(!d.targets.empty(),"Full profile selects no controls");d.summary="Python full tune: "+std::to_string(d.targets.size())+" targets; fresh preflight required";return d;
 }
 }

@@ -73,7 +73,8 @@ Json bounds(const Json& values, const std::string& what) {
 
 // ---- the rated-maximum transform ----------------------------------------------------------------------
 //
-// For runtime types 17 and 18 the GB20x driver ignores the BIOS maximum and rebuilds it from the default.
+// For runtime types 17 and 18 the GB20x driver may ignore the BIOS maximum and rebuild it from the default.
+// Whether it does shows where the two differ: some policies keep the maximum of the BIOS.
 
 bool rated_type(const Json& type) { return type == 17 || type == 18; }
 bool rated_architecture(const Json& architecture) {
@@ -132,11 +133,46 @@ Json read_architecture(dc_gpu* gpu) {
     fail("Blackwell implementation metadata could not be read; refresh and retry", Fault::transient);
 }
 
+// ---- limit sets ----------------------------------------------------------------------------------------------
+
+struct SetLimit {
+    std::string key, role;
+    int policy;
+    Json value;
+};
+// The limits of the sets in use: the driver reports every limit of such a set.
+std::vector<SetLimit> loaded_set_limits(const Rows& rows, const Json& inspection) {
+    std::map<Json, std::vector<SetLimit>> sets;
+    for (const Json& field : member(inspection, "fields"))
+        if (field.contains("power_set") && field.at("capability") == "editable")
+            sets[field["power_set"]].push_back({field.at("key"), field.at("power_set_role"),
+                                                field.at("power_set_policy"), field.at("current")});
+    // An earlier edit can give the set in use the values of another one; only the edited set is meant then.
+    const Json& edited = member(inspection, "edited_power_sets");
+    std::vector<SetLimit> found, known;
+    for (auto& [set, limits] : sets)
+        if (std::all_of(limits.begin(), limits.end(), [&](const SetLimit& one) {
+                return member(usable_row(rows, one.policy), one.role.c_str()) == one.value;
+            })) {
+            const bool ours = edited.is_array() && std::find(edited.begin(), edited.end(), set) != edited.end();
+            std::move(limits.begin(), limits.end(), std::back_inserter(ours ? known : found));
+        }
+    return known.empty() ? found : known;
+}
+// What the driver starts from: the limits of the policy, replaced by those of the set.
+Json with_set(Json rom, const Json& set) {
+    for (const auto& limit : set.items()) rom[limit.key()] = limit.value();
+    // A set with nothing but a maximum caps the default of the policy.
+    if (set.contains("maximum") && !set.contains("default") && rom["default"] > rom["maximum"])
+        rom["default"] = rom["maximum"];
+    return rom;
+}
+
 // ---- the contract -----------------------------------------------------------------------------------------
 
 using Fields = std::map<Json, const Json*>;
 Json policy_entry(int index, const std::string& key, const Json& row, const Json& architecture, const Json& inspection,
-                  const Fields& fields, const Json& changes) {
+                  const Fields& fields, const std::vector<SetLimit>& sets, const Json& changes) {
     std::array<const Json*, 3> peers{};
     for (std::size_t i = 0; i < peers.size(); ++i) {
         const auto found = fields.find(bound_key(index, kBounds[i]));
@@ -161,30 +197,51 @@ Json policy_entry(int index, const std::string& key, const Json& row, const Json
         if (changes.contains(bound_key(index, role))) rom_after[role] = changes[bound_key(index, role)];
     rom_after = bounds(rom_after, key);
 
-    const bool needs_architecture = rated_type(type), rated = needs_architecture && rated_architecture(architecture);
+    Json set_before = Json::object(), set_after = Json::object(), set_changes = Json::object();
+    for (const SetLimit& one : sets) {
+        if (one.policy != index) continue;
+        set_before[one.role] = one.value;
+        set_after[one.role] = changes.value(bound_key(index, one.role), one.value);
+    }
+    // A raised default the policy itself allows must fit into the set too.
+    if (const Json wanted = set_after.contains("default")                    ? set_after["default"]
+                            : rom_after["default"] > rom_before["default"] ? rom_after["default"] : Json(0);
+        set_after.contains("maximum") && !changes.contains(bound_key(index, "maximum")) && set_after["maximum"] < wanted)
+        set_after["maximum"] = wanted;
+    for (const SetLimit& one : sets)
+        if (one.policy == index && set_after[one.role] != one.value) set_changes[one.key] = set_after[one.role];
+
+    const Json before = bounds(row, key), start = bounds(with_set(rom_before, set_before), key);
+    const bool needs_architecture = rated_type(type), kept = before == start && before["maximum"] != before["default"],
+               rated = needs_architecture && !kept && rated_architecture(architecture);
     require(!needs_architecture || architecture.is_object(), "GPU architecture could not be read; refresh and retry");
     if (rated) {
         require_rated_layout(inspection, peers, index);
-        if (changes.contains(bound_key(index, "maximum")))
+        // A default above the stored maximum has to take it along.
+        const Json maximum = member(changes, bound_key(index, "maximum"));
+        const bool raised = maximum == rom_after["default"] && maximum > rom_before["maximum"];
+        if (!maximum.is_null() && !raised)
             fail(bound_key(index, "maximum") + ": the driver rebuilds this maximum from the rated/default limit; edit " +
                  bound_key(index, "default") + " to change the active ceiling and leave BIOS maximum unchanged");
     }
     const char* mode = rated ? "rated-maximum" : "native";
-    const Json before = bounds(row, key);
-    if (before != project(rom_before, mode))
+    if (before != project(start, mode))
         fail(key + ": driver adapts the BIOS limits outside the understood mapping");
-    return {{"schema", 2},
+    Json entry = {{"schema", 2},
             {"policy", index},
             {"mode", mode},
             {"type", type},
             {"channel", member(row, "channel")},
             {"unit", unit},
             {"before_bounds", before},
-            {"after_bounds", project(rom_after, mode)},
+            {"after_bounds", project(bounds(with_set(rom_after, set_after), key), mode)},
             {"rom_before_bounds", rom_before},
             {"rom_after_bounds", rom_after},
             {"architecture", needs_architecture ? architecture : Json()},
             {"evidence", rated ? Json(kEvidence) : Json()}};
+    if (!set_before.empty())
+        entry.update({{"set_before", set_before}, {"set_after", set_after}, {"set_changes", set_changes}});
+    return entry;
 }
 
 // Understood policies the edit does not touch, whose limits must survive it.
@@ -212,12 +269,26 @@ void check_entry(const std::string& key, int index, const Json& entry) {
         fail(key + ": power policy contract identity is invalid");
     const Json rom_before = bounds(member(entry, "rom_before_bounds"), key),
                rom_after = bounds(member(entry, "rom_after_bounds"), key);
+    Json set_before = Json::object(), set_after = Json::object();
+    if (entry.contains("set_changes")) {
+        set_before = member(entry, "set_before");
+        set_after = member(entry, "set_after");
+        const Json& changes = entry["set_changes"];
+        require(set_before.is_object() && set_after.is_object() && changes.is_object(),
+                "Saved power policy contracts are malformed");
+        for (const auto& change : changes.items()) {
+            const std::size_t dot = change.key().rfind('.');
+            require(change.key().rfind("power_set.", 0) == 0 &&
+                        change.value() == member(set_after, change.key().substr(dot + 1).c_str()),
+                    "Saved power policy contracts are malformed");
+        }
+    }
     const Json& mode = member(entry, "mode");
     if (mode == "rated-maximum" &&
         (!rated_type(member(entry, "type")) || !rated_architecture(member(entry, "architecture"))))
         fail(key + ": transformed policy architecture or class is invalid");
-    if (bounds(member(entry, "before_bounds"), key) != project(rom_before, mode) ||
-        bounds(member(entry, "after_bounds"), key) != project(rom_after, mode))
+    if (bounds(member(entry, "before_bounds"), key) != project(with_set(rom_before, set_before), mode) ||
+        bounds(member(entry, "after_bounds"), key) != project(with_set(rom_after, set_after), mode))
         fail(key + ": power policy contract projection is inconsistent");
 }
 void check_request(const Selected& one, const Json& entry, const Json& changes) {
@@ -382,19 +453,28 @@ Json power_policy_contract(const Json& rows, const Json& architecture, const Jso
         require(field.is_object() && !member(field, "key").is_structured() &&
                     fields.emplace(member(field, "key"), &field).second,
                 "BIOS fields contain a duplicate binding");
+    const std::vector<SetLimit> sets = loaded_set_limits(policies, inspection);
     std::map<int, Json> edited;
     Json contracts = Json::object();
     for (const Selected& one : edits) {
         auto found = edited.find(one.index);
         if (found == edited.end())
             found = edited.emplace(one.index, policy_entry(one.index, one.key, usable_row(policies, one.index),
-                                                           architecture, inspection, fields, changes)).first;
+                                                           architecture, inspection, fields, sets, changes)).first;
         Json& contract = contracts[one.key] = found->second;
         contract["before"] = found->second["before_bounds"][one.role];
     }
     const Json preserved = preserved_policies(policies, edited);
     for (Json& contract : contracts) contract["preserved_policies"] = preserved;
     return contracts;
+}
+
+Json power_set_changes(const Json& contracts) {
+    Json changes = Json::object();
+    if (contracts.is_object())
+        for (const Json& contract : contracts)
+            for (const auto& change : member(contract, "set_changes").items()) changes[change.key()] = change.value();
+    return changes;
 }
 
 std::vector<std::string> verify_power_policies(const Json& rows, const Json& changes, const Json& contracts,

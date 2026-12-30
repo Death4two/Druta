@@ -29,6 +29,9 @@ const ProfileLibraryEntry* newest_profile_autosave(const std::vector<ProfileLibr
 std::string profile_library_named_stem(const std::string& name);
 std::string profile_library_id(const std::wstring& path);
 std::wstring profile_library_named_path(const ProfileLibraryDirectory& native,const std::string& name);
+// The same path, or the next free number when the file name lost characters of the typed
+// name (spaces aside) and that file exists: it may be a profile with another name.
+std::wstring profile_library_typed_path(const ProfileLibraryDirectory& native,const std::string& name);
 std::wstring save_library_profile(const ProfileLibraryDirectory& native,const std::string& name,const ProfileJson&);
 std::wstring save_library_autosave(const ProfileLibraryDirectory& native,const std::string& action,const ProfileJson&);
 // Captured timing requests; never pruned with history or listed as an autosave.

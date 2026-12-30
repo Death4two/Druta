@@ -1,6 +1,7 @@
 /* Druta - Copyright (C) 2026 Thermetery Technology Co Limited
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "i2c_session.h"
+#include "icx_preset.h"
 #include "profile_io.h"
 #include <windows.h>
 #include <cstdio>
@@ -68,6 +69,13 @@ int main() {
     auto stale=load;--stale.i2c_selection_revision; // use an actual nonzero old revision after reselection
     auto old_revision=s.data().selection_revision;select(s);stale.i2c_selection_revision=old_revision;int old_writes=writes;
     CHECK(!s.execute(stale).ok && writes==old_writes);DeleteFileW(path.c_str());
+    // Another program ended the clock lock: a single setting and a whole preset can still be given back.
+    setup();I2cSession lost(api(),reinterpret_cast<dc_gpu*>(1),ident);select(lost);gate(lost);
+    auto single=cmd(Command::Operation::i2c_apply,lost);single.i2c_field="loadline";single.value=6;CHECK(lost.execute(single).ok && regs[0x1a][1]==6);clock_hold=0;
+    CHECK(lost.execute(cmd(Command::Operation::i2c_release,lost)).ok && regs[0x1a][1]==4 && !lost.owned() && clock_hold==0);
+    auto wanted=capture_icx_preset(lost.data().controller);wanted["settings"]["loadline_level"]=6;IcxProfilePlan plan;IcxProfileReceipt receipt;
+    CHECK(lost.preflight_icx_profile(wanted,plan).ok && lost.apply_icx_profile(plan,[&](const IcxProfileReceipt& r){receipt=r;}).ok && regs[0x1a][1]==6);clock_hold=0;
+    CHECK(lost.restore_icx_profile(receipt).ok && regs[0x1a][1]==4 && !lost.owned() && clock_hold==0);
     setup();frequency_available=false;I2cSession partial(api(),reinterpret_cast<dc_gpu*>(1),ident);select(partial);CHECK(!partial.data().captured_preset);
     gate(partial);auto change=cmd(Command::Operation::i2c_apply,partial);change.i2c_field="ocp_fbvdd";change.value=1;
     CHECK(partial.execute(change).ok && writes==1);frequency_available=true;

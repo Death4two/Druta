@@ -7,16 +7,26 @@
 #include <utility>
 
 namespace druta::ui {
-enum class I2cFamily : uint32_t { unknown, nct3933, ncp4206, up9512r, icx, mp2888, mp29816,
+enum class I2cFamily : uint32_t { unknown, nct3933, ncp4206, up9512r, icx, mp2888,
     // Board layouts with several rails, all in i2c_board_voltage.cpp.
-    evga_classified, galax_hof, chl8318, vt1165, evga_kingpin, asus_rog };
-inline bool i2c_board_family(I2cFamily family) { return family >= I2cFamily::evga_classified; }
+    mp29816, evga_classified, galax_hof, chl8318, vt1165, evga_kingpin, asus_rog };
+inline bool i2c_board_family(I2cFamily family) { return family >= I2cFamily::mp29816; }
 struct I2cField {
     std::string key, label, unit;
     std::optional<double> value, minimum, maximum, step;
     bool writable = false, stale = false, resettable = false;
     std::string reset_label = "Reset", detail;
+    std::optional<double> start; // Where the slider begins while the rail is on Auto; lower values are allowed.
     std::vector<std::pair<std::string, double>> choices;
+    std::optional<double> step_below; // the step below zero, where it is a coarser one
+};
+// A rail the board measures itself, read again on every poll. step_mv: the size of one reading step, 0 if unknown.
+struct I2cLiveVoltage {
+    std::string key, label;
+    std::optional<double> mv;
+    double step_mv = 0;
+    bool stale = false;
+    std::string note; // Why there is no voltage, with what the board answered.
 };
 struct ControllerView {
     bool readable = false, stale = false, capable = false, verified = false;
@@ -24,6 +34,7 @@ struct ControllerView {
     std::string name, message;
     std::vector<I2cField> fields;
     std::vector<std::pair<std::string, std::string>> readings;
+    std::vector<I2cLiveVoltage> live;
 };
 struct ControllerOperatingPoint {
     int pstate = -1;
@@ -49,6 +60,12 @@ public:
     virtual uint32_t device() const { return 0; }    // PCI device id
     virtual uint32_t subsystem() const { return 0; } // PCI subsystem: vendor in the low half
     virtual bool read_indexed(I2cRoute, uint8_t, uint8_t&) { return false; } // CHL8318 register
+    // One register on a page of an MP29816. Reading the page that is not selected takes a write to the page register,
+    // so may_select() is only true while the user has I2C switched on.
+    virtual bool read_paged(I2cRoute, uint8_t, uint8_t, size_t, std::vector<uint8_t>&) { return false; }
+    virtual bool write_paged(I2cRoute, uint8_t, uint8_t, const std::vector<uint8_t>&) { return false; }
+    virtual bool may_select() const { return true; }
+    virtual std::string write_failure() const { return {}; } // why the last write failed, if known
     virtual std::optional<double> rail_limit_mv(unsigned) const { return {}; } // the most the GPU may ask for
 };
 struct ControllerContext { bool gate = false, xoc = false; };
@@ -83,6 +100,12 @@ struct OffsetProfilePlanState { virtual ~OffsetProfilePlanState() = default; };
 struct OffsetProfileReceiptState { virtual ~OffsetProfileReceiptState() = default; };
 struct OffsetProfilePlan { std::shared_ptr<const OffsetProfilePlanState> state; };
 struct OffsetProfileReceipt { std::shared_ptr<OffsetProfileReceiptState> state; };
+// The rails of a board layout in a profile. No value: the setting the board has by itself.
+using BoardVoltageValues = std::vector<std::pair<std::string, std::optional<double>>>;
+struct BoardVoltagePlanState;
+struct BoardVoltageReceiptState;
+struct BoardVoltagePlan { std::shared_ptr<const BoardVoltagePlanState> state; };
+struct BoardVoltageReceipt { std::shared_ptr<BoardVoltageReceiptState> state; };
 // Complete semantic iCX presets use issued-field receipts. The session owns
 // the separate floor-clock request and journals it before acquisition.
 struct IcxControllerPlanState;
@@ -94,9 +117,13 @@ public:
     virtual ~ControllerDriver() = default;
     virtual bool probe() = 0; // Read-only identity/layout check.
     virtual ControllerView read(bool xoc) = 0;
+    virtual std::vector<I2cLiveVoltage> live() { return {}; } // Read-only; only the measured voltages.
     virtual I2cResult verify(const ControllerContext&) = 0;
     virtual I2cResult apply(const ControllerRequest&, const ControllerContext&) = 0;
     virtual I2cResult restore() = 0;
+    // Board layouts: every rail back to stock, also one that already had an offset or a fixed voltage when Druta
+    // connected. raise_only does just the rails whose voltage rises, for the time before the clocks fall.
+    virtual I2cResult reset_board(const ControllerContext&, bool raise_only) { (void)raise_only; return {false,false,false,"No stock settings known for this controller"}; }
     virtual bool owned() const = 0;
     virtual bool needs_clock_clamp() const { return false; }
     virtual I2cResult preview_icx(const std::vector<ControllerRequest>&,const ControllerContext&,IcxControllerPlan&) { return {false,false,false,"Exact iCX profile unavailable"}; }
@@ -128,12 +155,19 @@ public:
     virtual I2cResult verify_offset_profile(const OffsetProfilePlan&) { return {false,false,false,"Exact coarse offset profile unavailable"}; }
     virtual I2cResult verify_offset_profile(const OffsetProfileReceipt&,bool=false) { return {false,false,false,"Exact coarse offset profile unavailable"}; }
     virtual I2cResult restore_offset_profile(const OffsetProfileReceipt&) { return {false,false,false,"Exact coarse offset profile unavailable"}; }
+    // Board layouts. Unlike the profiles above these also start from a request Druta already holds, so one profile can
+    // follow another. A profile's clocks belong between the two plans: the second lowers voltages.
+    virtual I2cResult capture_board(BoardVoltageValues&,bool& /*requires_xoc*/) { return {false,false,false,"Board voltage profile unavailable"}; }
+    virtual I2cResult preview_board(const BoardVoltageValues&,const ControllerContext&,BoardVoltagePlan& /*before_clocks*/,BoardVoltagePlan& /*after_clocks*/) { return {false,false,false,"Board voltage profile unavailable"}; }
+    virtual I2cResult apply_board(const BoardVoltagePlan&,const ControllerContext&,const std::function<void(const BoardVoltageReceipt&)>&) { return {false,false,false,"Board voltage profile unavailable"}; }
+    virtual I2cResult verify_board(const BoardVoltagePlan&) { return {false,false,false,"Board voltage profile unavailable"}; }
+    virtual I2cResult verify_board(const BoardVoltageReceipt&,bool=false) { return {false,false,false,"Board voltage profile unavailable"}; }
+    virtual I2cResult restore_board(const BoardVoltageReceipt&,const ControllerContext&) { return {false,false,false,"Board voltage profile unavailable"}; }
 };
 std::unique_ptr<ControllerDriver> make_nct3933(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_ncp4206(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_up9512r(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_icx(ControllerIo&, I2cRoute);
-std::unique_ptr<ControllerDriver> make_mp29816(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_mp2888_offset(ControllerIo&, I2cRoute);
 std::unique_ptr<ControllerDriver> make_board_voltage(ControllerIo&, I2cRoute, I2cFamily);
 std::vector<I2cRoute> i2c_board_routes(I2cFamily); // where these boards carry their controllers

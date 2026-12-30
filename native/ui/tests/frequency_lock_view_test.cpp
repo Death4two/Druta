@@ -49,6 +49,14 @@ void run() {
     c.fan_manual_available=true;out=press(v,d,c,"Lock P0 and max fan");
     check(out.size()==1 && out[0].action==FrequencyLockAction::legacy_p0_max_fan,"P0+fan emits one coordinated intent, not an unchecked fan write");
     std::string text;frame(v,d,c,&text);
+    check(text.find("daptive clocking")==std::string::npos,"no adaptive clocking control where the driver does not offer it");
+    d.adaptive_known=d.adaptive_available=d.adaptive_on=true;out=press(v,d,c,"Disable adaptive clocking");
+    check(out.size()==1 && out[0].action==FrequencyLockAction::adaptive_off,"adaptive clocking that is on can be disabled");
+    d.adaptive_on=false;out=press(v,d,c,"Enable adaptive clocking");
+    check(out.size()==1 && out[0].action==FrequencyLockAction::adaptive_on,"adaptive clocking that is off can be enabled");
+    c.unlocked=false;check(press(v,d,c,"Enable adaptive clocking").empty(),"adaptive clocking needs unlocked controls");c.unlocked=true;
+    d.adaptive_known=false;check(press(v,d,c,"Enable adaptive clocking").empty(),"an unread state blocks the button");
+    frame(v,d,c,&text);check(text.find("Adaptive clocking: not read")!=std::string::npos,"and says so");
     check(text.find("step it down")!=std::string::npos && text.find("Not a maximum-core lock")!=std::string::npos,
         "UI distinguishes lockable ceiling and P0 from measured/boost performance");
     ++c.generation;c.uuid="GPU-next";d.minimum_mhz=450;d.maximum_mhz=1800;frame(v,d,c);

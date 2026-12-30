@@ -594,6 +594,14 @@ TEST(clkdom_clock_names_are_earned_against_public_readings) {
     CHECK_EQ(pascal[15], "GPC2CLK confirmed 2");
     CHECK_EQ(pascal[16], "XBAR2CLK likely 2");
     CHECK_EQ(pascal[0], " unpopulated 1");
+    CHECK_EQ(pascal[21], " unpopulated 1");
+    auto more = kPascal;
+    more.insert(more.end(), {{17, 3400000, 0x11, 3400000, 0}, {18, 1080000, 0x11, 1080000, 0}, {20, 540000, 0x11, 540000, 0}, {21, 1700000, 0x11, 1700000, 0}});
+    pascal = names(payload(more), 1898, 5005, 4);
+    CHECK_EQ(pascal[17], "SYS2CLK likely 2");
+    CHECK_EQ(pascal[18], "HUB2CLK likely 2");
+    CHECK_EQ(pascal[20], "PWR likely 1");
+    CHECK_EQ(pascal[21], "VIDEO likely 1");
     const std::vector<Clock> rtx5090{{0, 2880000, 0x11, 2882000, 0}, {1, 2587000, 0x11, 2590700, 0},
                                      {2, 2430000, 0x11, 2156600, 0}, {3, 1080000, 0x11, 1079900, 0},
                                      {4, 17001000, 0x13, 16985000, 0}, {6, 1620000, 0x11, 1619900, 0},
@@ -685,6 +693,14 @@ TEST(clkdom_controls_pair_with_the_clocks_they_move) {
     }
     Bench ampere(7);
     CHECK((pairs(ampere.card.open(), {}) == Pairs{{1, 1}, {2, 4}, {3, 2}, {5, 21}, {9, 5}}));
+}
+TEST(clkdom_blackwell_controls_get_no_pairs_of_another_generation) {
+    Bench bench(10);
+    const List live{0, 1, 2, 4, 20, 21};
+    dc_clkdom_pair out[32]{};
+    std::size_t count = 9;
+    CHECK(dc_gpu_clkdom_pairing(bench.card.open(), 1, live.data(), live.size(), out, 32, &count) == DC_OK);
+    CHECK_EQ(count, 0u);
 }
 
 TEST(clkdom_blackwell_counters_are_checked_for_plausibility) {

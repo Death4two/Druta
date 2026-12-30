@@ -15,21 +15,26 @@ enum class PascalClockDomain {
     core, shader, host, leg, vps, gpu_cache,  // Fermi and Tesla
     // Kepler and Maxwell limits. pstate is the row of the power table, and 0 for a voltage.
     power_limit, current_limit, volt_rel, volt_alt, volt_ov, volt_min,
-    volt_step  // the voltage of a core clock step; pstate is the step
+    volt_step,  // the voltage of a core clock step; pstate is the step
+    volt_state,  // the voltage of a performance state
+    // Tesla memory timings. pstate is the row of the timing table.
+    mem_wr, mem_wtr, mem_cl, mem_rc, mem_rfc, mem_ras, mem_rp, mem_rcdrd, mem_rcdwr, mem_rrd
 };
 
 // `limits` asks a view for power and voltage together; no field belongs to it.
-enum class FirmwareGroup { clocks, power, voltage, limits };
+enum class FirmwareGroup { clocks, power, voltage, timings, limits };
 inline FirmwareGroup firmware_group(PascalClockDomain domain) {
     using D = PascalClockDomain;
     if (domain == D::power_limit || domain == D::current_limit) return FirmwareGroup::power;
+    if (domain >= D::mem_wr && domain <= D::mem_rrd) return FirmwareGroup::timings;
     return domain == D::volt_rel || domain == D::volt_alt || domain == D::volt_ov || domain == D::volt_min ||
-        domain == D::volt_step ?
+        domain == D::volt_step || domain == D::volt_state ?
         FirmwareGroup::voltage : FirmwareGroup::clocks;
 }
 
 // state: a performance-state value, or Pascal's shared ratio at pstate -1.
 // The others come from the Kepler and Maxwell boost table; there pstate -1 means every state.
+// Pascal has one of them: the maximum of the XBAR and SYS clock programs, for every state.
 // A power or current limit has its rated value as state, beside its minimum and maximum.
 enum class PascalClockKind { state, minimum, maximum, ratio };
 inline bool pascal_clock_percent(int pstate, PascalClockKind kind) {
@@ -78,9 +83,10 @@ inline PascalTimingSample with_tfaw(PascalTimingSample sample, int cycles) {
     return sample;
 }
 
-// pstate -1 denotes the shared master-program ratio in percent.
+// pstate -1 denotes the shared master-program ratio in percent, or as kind maximum the
+// XBAR or SYS program's own maximum for all states.
 // State fields: HAL 2 maxima or v0x40 independent targets, in MHz or doubled MHz.
-// Power is in mW, current in mA and voltage in uV.
+// Power is in mW, current in mA, voltage in uV and a Tesla memory timing in memory clocks.
 struct PascalClockField {
     PascalClockDomain domain;
     int pstate, current, minimum, maximum;
@@ -88,6 +94,9 @@ struct PascalClockField {
     int step = 1;
     bool board = false;  // the power row that the table names as the board's total
     int clock = 0, clock_top = 0;  // lowest and highest GPC clock that uses this step voltage, in doubled MHz
+    uint32_t states = 0;  // the performance states that share this voltage or timing row, one bit each
+    int added_low = 0, added_high = 0;  // what the linked rows add to this voltage, in uV
+    std::vector<int> choices = {};  // the only values this field takes, in order; empty: every one in its range
 };
 
 struct PascalClockTable {
@@ -98,6 +107,7 @@ struct PascalClockTable {
     uint8_t selector_oem = 0;
     uint16_t device_id = 0;
     bool state_targets = false;
+    int regulator_top = 0;  // the highest voltage that the driver can ask the core regulator for, in uV; 0 if unknown
     std::optional<PascalTimingSample> timing_sample;
     std::vector<PascalClockField> timing_fields;
     std::string timing_message;
@@ -113,6 +123,11 @@ template<class A, class B>
 bool same_pascal_clock(const A& a, const B& b) {
     return a.domain == b.domain && a.pstate == b.pstate && a.kind == b.kind;
 }
+// Names in saved files. A state value has no kind name; a read-only timing field has no domain.
+const char* pascal_clock_key(PascalClockDomain domain);
+const char* pascal_clock_kind_key(PascalClockKind kind);
+std::optional<PascalClockDomain> pascal_clock_domain(const std::string& key);
+std::optional<PascalClockKind> pascal_clock_kind(const std::string& key);
 // Why the edited fields cannot be written together, or null.
 const char* pascal_clock_conflict(const std::vector<PascalClockField>& fields,
                                   const std::vector<PascalClockEdit>& edits);
@@ -139,6 +154,11 @@ struct PascalClockPreview {
 PascalClockPreview pascal_clock_preview(const PascalClockTable& table,
     const std::vector<PascalClockEdit>& edits, PascalClockDomain domain, int pstate,
     std::optional<double> p0_peak_mhz = std::nullopt);
+
+// The lowest P0 maximum that is below what the ratio gives, or none.
+struct PascalClockHold { double mhz; bool all_states; };
+std::optional<PascalClockHold> pascal_clock_hold(const PascalClockTable& table, const std::vector<PascalClockEdit>& edits,
+                                                 PascalClockDomain domain, std::optional<double> p0_peak_mhz);
 
 // Input is a PCI image starting at the legacy ROM header, as returned by the
 // driver's complete image capture. No external file offsets or hardware I/O.

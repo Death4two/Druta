@@ -225,16 +225,15 @@ PowerWeightTransactionResult clean_clock_receipt_locked(const std::string& id,co
 bool ratio_change(const PowerWeightReceipt& receipt) {
  if(receipt.identity.architecture!=4 || receipt.phase!="prepared" || receipt.uncertain ||
     receipt.refresh_requested || !receipt.issued_names.empty() || receipt.restoring) return false;
- const auto current_ratio=[](const auto& edits, PascalClockDomain domain, int baseline) {
-  for(const auto& entry:edits) if(entry.pstate==-1 && entry.domain==domain)return entry.value;
-  return baseline;
+ const auto current_value=[](const auto& edits, const PascalClockEdit& field) {
+  for(const auto& entry:edits) if(same_pascal_clock(entry,field))return entry.value;
+  return field.expected;
  };
- // A revision can omit a ratio when it returns to the original clock table.
+ // The ratio, or the maximum for all states. A revision can omit one when it returns to the original clock table.
  for(const auto* edits:{&receipt.clocks,&receipt.previous_clocks}) {
   for(const auto& edit:*edits) {
    if(edit.pstate!=-1 || (edit.domain!=PascalClockDomain::xbar && edit.domain!=PascalClockDomain::sys))continue;
-   if(current_ratio(receipt.clocks,edit.domain,edit.expected)!=
-      current_ratio(receipt.previous_clocks,edit.domain,edit.expected))return true;
+   if(current_value(receipt.clocks,edit)!=current_value(receipt.previous_clocks,edit))return true;
   }
  }
  return false;
@@ -572,6 +571,28 @@ void cancel_unused_clock_preparation(const PowerWeightReceipt& receipt,const std
   if(clock_logon_recovery_enrolled(*current))retire_clean_boot_locked(*current);
   abandon_prepared_clock_receipt(directory,*current);
  });
+}
+std::optional<PowerWeightReceipt> close_ended_clock_receipt(const PowerWeightReceipt& receipt,const PowerWeightCapture& capture,
+                                                            const std::wstring& directory) {
+ // Timing edits also need the original P0 words confirmed, which Verify does.
+ if(!receipt.is_pascal_clocks()||unused_clock_preparation(receipt)||receipt_timing_sample(receipt,PascalTimingPhase::original)||
+    !target_same(receipt,capture)||!capture.windows||capture.windows->slot!=receipt.windows.slot||
+    capture.windows->instance_id!=receipt.windows.instance_id||capture.windows->driver_key!=receipt.windows.driver_key||
+    !power_weight_original_image(receipt,capture))return std::nullopt;
+ std::optional<PowerWeightReceipt> closed;
+ with_clock_operation_lock(directory,receipt.id,[&] {
+  auto current=discover_weight_receipt(directory,receipt.identity.slot,receipt.uuid);
+  if(!current||encode_weight_receipt(*current)!=encode_weight_receipt(receipt))return;
+  if(clock_logon_recovery_enrolled(*current))retire_clean_boot_locked(*current);
+  const auto last=current->uncertain?current->message:std::string();
+  current->phase="removed";current->uncertain=false;
+  current->message="The card started with its original clocks again, so the saved change was closed. You can set the clocks again.";
+  if(!last.empty())current->message+=" Last result: "+last;
+  save_weight_receipt(directory,*current);
+  clear_active_weight_receipt(directory,*current);
+  closed=std::move(current);
+ });
+ return closed;
 }
 void with_clock_operation_lock(const std::wstring& dir,const std::string& id,const std::function<void()>& action) {
  HelperLock lock;

@@ -68,6 +68,9 @@ struct VoltageTablesApi {
     std::function<VoltageScaffoldRead(dc_gpu*)> scaffold_read;
     // Installed definitions use their own singleton writer, never public_set.
     VoltageOffsetsApi offsets_api;
+    // The user's own request (rail, field, uV) where Druta has one of its own on the card for now, and
+    // with true also where another window has. Unset: every request is the user's.
+    std::function<int32_t(uint32_t,uint32_t,int32_t,bool)> users;
 };
 // Worker-owned, opened-UUID bound. Complete request preservation is mandatory
 // for the public six-word SET; partial inventories remain independently readable.

@@ -57,6 +57,10 @@ inline constexpr std::uint32_t VoltRailsCtlGet = 0xA3070DB0;
 inline constexpr std::uint32_t VoltRailsCtlSet = 0x87C55C8A;
 inline constexpr std::uint32_t VoltRailsAbs = 0x5D0634EE;
 inline constexpr std::uint32_t ForcePstate = 0x025BFB10;  // (handle, pstate index, fallback flag): the legacy P0 request
+// (handle, power source 1 or 2, 3, value) and the same with a pointer: adaptive clocking, 6 off and 7 on. ThermSpy 3.0.1
+// sets both sources; nvapi64.dll 391.35 checks the values at 0x1801841B0 and 0x180144C80.
+inline constexpr std::uint32_t PowerMizerInfoGet = 0x76BFA16B;
+inline constexpr std::uint32_t PowerMizerInfoSet = 0x50016C78;
 }  // namespace nvapi_id
 
 class Nvapi {

@@ -35,11 +35,12 @@ voltage/frequency curve beside the tuning controls.
 - An NVIDIA card from Tesla (GeForce 8) to Blackwell (RTX 50), with NVIDIA's driver
   installed. Tesla (GeForce 8 to 300) and Fermi (GTX 400 and 500) support was built from the
   drivers and BIOS files and has not run on a card yet.
-- 64-bit Windows. Druta is tested on Windows 10 and 11. The build also targets Windows 7
-  SP1, Vista SP2 and XP Professional x64 SP2; for those only its imports are checked.
+- 64-bit Windows. Druta is tested on Windows 10 and 11. The build also targets Windows 8.1, 7
+  SP1, Vista SP2 and XP Professional x64 SP2; for those only its imports are checked. See
+  [Older Windows](docs/guide/getting-started.md#older-windows).
 - Administrator rights to change anything. Monitoring works without them.
-- For memory timings, except on Pascal, the separate program
-  [nvtune](docs/guide/timings.md#nvtune).
+- For live memory timings, nvtune's kernel driver
+  [nvtunedrv.sys](docs/guide/timings.md#the-timing-driver) with Windows test signing on.
 
 ## Documentation
 
@@ -66,8 +67,7 @@ voltage/frequency curve beside the tuning controls.
 On increasing order of severity:
 
 - **Benign, read-only:** all Monitor telemetry, and *reading* on the Timings
-tab. To bring the card to its full memory clock, Druta may run an ordinary CUDA
-bandwidth workload; it makes the card busy for a few seconds and writes no register.
+tab.
 
 - **Reversible, needs admin, cleared by a reboot:** clock offsets, power limit,
 voltage boost, fan, both lock mechanisms, and every V/F curve edit. A V/F edit
@@ -85,9 +85,9 @@ recovery command.
 - **Can hang the machine and corrupt data held in VRAM, also cleared by a reboot:** memory timing writes.
 They are volatile — the driver reprograms these registers per clock band, so an
 edit is not expected to survive a band transition, let alone a reboot. Use
-**Restore captured initial** when you want a deterministic revert rather than relying on
-that. Several checks sit in front of every write, and a backup of the card's first
-registers is kept, keyed by its UUID.
+**Restore stock** when you want a deterministic revert rather than relying on
+that. Several checks sit in front of every write, and a backup of the card's
+timings is kept, keyed by its UUID.
 
 - **Can hang the machine and CANNOT be cleared by a reboot**: I2C voltage misapplications. However, this can be cleared by a full and clean power cycle, as in completely discharging the GPU of power. We recommend unplugging the PSU and powering on the machine to bleed the capacitors. This clears all I2C writes. 
 

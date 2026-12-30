@@ -21,4 +21,12 @@ PythonUp9512rProfile parse_python_up9512r_profile(const ProfileJson& i2c);
 PythonNcp4206Profile parse_python_ncp4206_profile(const ProfileJson& i2c);
 struct PythonOffsetProfile {I2cFamily family=I2cFamily::unknown;I2cRoute route{};std::string profile,rail,recipe_sha256;double offset_mv=0;int page=-1,scale=-1;};
 PythonOffsetProfile parse_python_offset_profile(const ProfileJson& i2c);
+// Rails of a board layout (EVGA Classified, Galax HOF and others); the released Python version has none of these.
+struct BoardVoltageProfile {
+ I2cFamily family=I2cFamily::unknown;I2cRoute route{};std::string name;BoardVoltageValues values;
+ bool board_settings_only() const; // nothing beside what the board does by itself
+};
+bool is_board_voltage_profile(const ProfileJson& i2c);
+ProfileJson board_voltage_profile(const BoardVoltageProfile&);
+BoardVoltageProfile parse_board_voltage_profile(const ProfileJson& i2c);
 }

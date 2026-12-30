@@ -700,7 +700,7 @@ DC_API dc_status DC_CALL dc_gpu_clocks_lock(dc_gpu* gpu, int64_t min_mhz, int64_
 /* last_clock_lock_request: the last accepted snapped range; DC_E_UNAVAILABLE when none. */
 DC_API dc_status DC_CALL dc_gpu_clocks_last_lock(dc_gpu* gpu, uint32_t* min_mhz, uint32_t* max_mhz);
 
-/* reset_gpu_clocks / _reset_gpu_clocks(allow_pascal_noop). */
+/* reset_gpu_clocks / _reset_gpu_clocks(allow_pascal_noop): nonzero also accepts that Pascal and older have no such lock. */
 DC_API dc_status DC_CALL dc_gpu_clocks_reset(dc_gpu* gpu, int32_t allow_pascal_noop, dc_outcome* out);
 
 /* ---- per-domain clock-offset control block (nvbackend.GPU.clkdom_* and the rail offsets) ------ */
@@ -885,6 +885,11 @@ typedef struct dc_escape_fields {
  * (Python's None) when it was not. Every enumerated adapter handle is closed before returning. */
 DC_API dc_status DC_CALL dc_rm_escape_raw(dc_gpu* gpu, uint8_t* packet, size_t size,
                                           const dc_escape_fields* fields, int32_t* ntstatus, dc_error* error);
+/* The same for one RM request in the parameter layout Druta knows. A driver that refuses it for its size
+ * and has an older layout that is understood gets that one, and the reply is returned in the caller's
+ * layout. DC_E_UNAVAILABLE also when a SET does not fit the older layout: nothing was sent then. */
+DC_API dc_status DC_CALL dc_rm_escape_request(dc_gpu* gpu, uint8_t* packet, size_t size,
+                                              const dc_escape_fields* fields, int32_t* ntstatus, dc_error* error);
 
 /* ---- RM escape transport, layers 1 and 2: the hook captures and the transport cache ----------- */
 /* nvbackend.GPU._capture_current_limit_transport, _capture_legacy_clk_transport,

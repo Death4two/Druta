@@ -3,6 +3,7 @@
 #include "../custom_skin.h"
 #include <imgui.h>
 #include <windows.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -25,7 +26,7 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(color(ImGuiCol_TabSelectedOverline) == color(ImGuiCol_CheckMark));
     CHECK(color(ImGuiCol_TabSelected) != color(ImGuiCol_Tab));
     CHECK(color(ImGuiCol_ButtonHovered) != color(ImGuiCol_Button));
-    // A session warning tint pushed after a skin must take precedence.
+    // A colour pushed after a skin must take precedence.
     const auto warning = IM_COL32(180, 40, 10, 255);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, warning);
     CHECK(color(ImGuiCol_WindowBg) == warning);
@@ -80,6 +81,16 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(load(boundary) && error.empty());
     CHECK(std::filesystem::remove(path));
     CHECK(!load_custom_skin(path, skin, error) && !error.empty() && skin.name == "Ocean");
+    // The built-in theme sets each colour of a skin file, and the ones it adds win over those of a group.
+    const auto& neon = neon_skin();
+    CHECK(neon.name == "Neon");
+    const auto pushed = push_custom_skin(neon);
+    CHECK(color(ImGuiCol_CheckMark) == IM_COL32(0xb4, 0x7f, 0xff, 255) && color(ImGuiCol_WindowBg) == IM_COL32(0, 0, 2, 255));
+    CHECK(color(ImGuiCol_PopupBg) != color(ImGuiCol_ChildBg));
+    CHECK(load_custom_skin(argv[1], skin, error));
+    for (const auto& [id, unused] : skin.colors)
+        CHECK(std::any_of(neon.colors.begin(), neon.colors.end(), [id = id](const auto& c) { return c.first == id; }));
+    ImGui::PopStyleColor(static_cast<int>(pushed));
     ImGui::DestroyContext();
     return 0;
 }

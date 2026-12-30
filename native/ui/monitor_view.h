@@ -5,6 +5,8 @@
 #include "shunt_view.h"
 namespace druta::ui {
 // Both skins consume identical per-field availability/freshness semantics.
+// How many of the Focused tiles share a row when `fit` of them have room: rows as equal as possible.
+int monitor_tile_columns(int tiles, float fit);
 void draw_monitor_tiles(const SessionSnapshot& snapshot, ShuntViewState& shunt, bool classic = false);
 void draw_monitor_details(const SessionSnapshot& snapshot, bool classic = false);
 // Classic: call after the last fixed-height item below the details (the History

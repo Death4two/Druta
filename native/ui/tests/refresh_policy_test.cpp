@@ -83,6 +83,36 @@ void minimize_pause_and_restore() {
     check(near(policy.wait_seconds(101.0), 1.0 / 60.0), "ordinary restore also renews responsive rendering");
 }
 
+void monitoring_switch() {
+    RefreshPolicy policy;
+    check(policy.monitoring(), "Monitoring is on by default");
+    policy.rendered(0.0);
+    policy.sampled(0.0);
+    policy.set_monitoring(false, 1.0);
+    check(policy.rendering_enabled() && !policy.telemetry_enabled(), "Monitoring off stops telemetry and keeps the window drawing");
+    check(policy.render_due(1.0) && !policy.telemetry_due(50.0), "the switch draws at once and no sample becomes due");
+    policy.rendered(1.0);
+    check(near(policy.wait_seconds(1.0), 1.0 / 60.0), "the window stays responsive while in use");
+    policy.rendered(2.0);
+    check(near(policy.wait_seconds(2.0), 1.0), "an untouched window settles to one frame a second");
+    policy.set_undrawn_result(true);
+    check(near(policy.wait_seconds(2.0), 0.1), "a worker result is drawn soon");
+    policy.rendered(2.1);
+    check(near(policy.wait_seconds(2.1), 1.0), "drawing the result returns to the quiet rate");
+    policy.note_activity(2.5);
+    check(policy.render_due(2.5) && !policy.telemetry_due(2.5), "input draws at once without a reading");
+    policy.set_always_refresh(true, 3.0);
+    policy.rendered(9.0);
+    check(near(policy.wait_seconds(9.0), 1.0), "Always refresh does not force frames while Monitoring is off");
+    policy.set_minimized(true, 10.0);
+    check(!policy.rendering_enabled() && std::isinf(policy.wait_seconds(20.0)), "minimized with Monitoring off does nothing");
+    policy.set_minimized(false, 21.0);
+    check(!policy.monitoring() && !policy.telemetry_enabled(), "restoring the window keeps Monitoring off");
+    policy.rendered(21.0);
+    policy.set_monitoring(true, 22.0);
+    check(policy.telemetry_due(22.0) && policy.render_due(22.0), "Monitoring on reads and draws at once");
+}
+
 void independent_maintenance() {
     RefreshPolicy policy;
     policy.set_explicit_pause(true, 0.0);
@@ -143,6 +173,16 @@ void renderer_backoff_preserves_services() {
 }
 
 void stranded_device_replacement() {
+    {   // The first device: a driver that restarts has none for some seconds. Giving up has a limit.
+        double clock = 100; int tries = 0, needed = 9; bool go_on = true;
+        const auto start = [&] { return druta::ui::first_device([&] { return ++tries >= needed; }, [&] { return clock; },
+                                                                [&] { clock += 0.5; return go_on; }); };
+        check(start() && tries == 9 && clock == 104, "the first device is asked for until the driver gives one");
+        tries = 0; needed = 1000000; clock = 100;
+        check(!start() && clock == 100 + druta::ui::first_device_limit, "waiting for the first device ends");
+        tries = 0; go_on = false;
+        check(!start() && tries == 1, "closing ends the wait for the first device");
+    }
     druta::ui::RendererRecovery recovery;
     check(!recovery.replacement_due(1000.0), "time without a failed attempt (minimized, paused) replaces nothing");
     recovery.failed(10.0);
@@ -171,6 +211,7 @@ void stranded_device_replacement() {
 int main() {
     default_and_input();
     minimize_pause_and_restore();
+    monitoring_switch();
     independent_maintenance();
     slow_completion();
     renderer_backoff_preserves_services();

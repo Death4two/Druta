@@ -43,7 +43,7 @@ constexpr std::uint32_t VoltCtrlGet = 0x9DF23CA1;
 
 constexpr std::uint32_t kPrivSlotCore = 0, kPrivSlotXbar = 2, kPrivSlotMem = 8, kPrivSlotVideo = 42;
 constexpr std::uint32_t kPrivSlotCore2 = 30;  // slot 15: twice the core clock, Fermi to Pascal
-constexpr std::uint32_t kPrivSlotXbar2 = 32;  // slot 16: twice the XBAR clock, Fermi to Maxwell
+constexpr std::uint32_t kPrivSlotXbar2 = 32;  // slot 16: twice the XBAR clock, Fermi to Pascal
 
 // NVML's memory offset is twice the NVAPI P0 delta expressed in MHz.
 std::int64_t offset_wire_scale(std::uint32_t ctype) { return ctype == 2 ? 2 : 1; }
@@ -213,7 +213,7 @@ void Telemetry::read_clocks(Snapshot& d, const AllClocksPriv* priv) {
         take(kPrivSlotCore, d.core, false);
         take_doubled(kPrivSlotCore2, d.core, DC_ARCH_PASCAL);
         take(kPrivSlotXbar, d.xbar, true);
-        take_doubled(kPrivSlotXbar2, d.xbar, DC_ARCH_MAXWELL);
+        take_doubled(kPrivSlotXbar2, d.xbar, DC_ARCH_PASCAL);
         take(kPrivSlotMem, d.mem, false);
         take(kPrivSlotVideo, d.video, false);
     }
@@ -387,14 +387,19 @@ void Telemetry::read_temps(Snapshot& d) {
     }
     if (auto fn = a.get<HandlePtrFn>(id::ThermalSensors)) {
         std::optional<std::pair<ThermalSensorsEx, std::uint32_t>> best;
-        for (std::uint32_t nbits = 1; nbits <= 32; ++nbits) {
+        const auto read = [&](std::uint32_t nbits) {
             ThermalSensorsEx tx{};
             tx.version = nvapi_ver<ThermalSensorsEx>(2);
             tx.mask = nbits == 32 ? 0xFFFFFFFFu : (1u << nbits) - 1;
-            if (fn(a.gpu, &tx) == 0)
-                best = {tx, nbits};
-            else
-                break;
+            if (fn(a.gpu, &tx) != 0) return false;
+            best = {tx, nbits};
+            return true;
+        };
+        ThermalChannels& known = thermal_channels_;
+        if (known.agreed < 2 || ++known.reads >= 60 || !read(known.count)) {
+            std::uint32_t found = 0;
+            while (found < 32 && read(found + 1)) ++found;
+            known = {found, found && found == known.count ? 2u : 1u, 0};
         }
         if (best) {
             // keep only physically plausible channels: some reserved slots
@@ -756,36 +761,48 @@ void Telemetry::read_misc(Snapshot& d) {
         std::uint64_t v = 0;
         if (fn(nv.dev, &v) == 0) d.energy_j = static_cast<double>(v) / 1000.0;
     }
-    // V/F point-lock state. Version 2 is the verified one; the other two are
-    // kept as a fallback for a driver that numbers this struct differently.
-    if (auto fn = a.ok ? a.get<HandlePtrFn>(id::BoostLock) : nullptr) {
-        for (std::uint32_t ver : {kVfLockVersion, 1u, 3u}) {
-            ClockLock bl{};
-            bl.version = nvapi_ver<ClockLock>(ver);
-            if (fn(a.gpu, &bl) != 0) continue;
-            const std::uint32_t count = std::min<std::uint32_t>(bl.count, 32);
-            std::vector<std::uint32_t> locked;
-            std::optional<double> lock_mv;
-            std::map<std::uint32_t, std::uint32_t> freq;
-            for (std::uint32_t k = 0; k < count; ++k) {
-                const LockEntry& e = bl.locks[k];
-                if (e.lockMode == kVfLockModePoint) {
-                    locked.push_back(e.domain);
-                    if (!lock_mv) lock_mv = e.volt_uV / 1000.0;
-                }
-                if (e.lockMode == kVfLockModeFreq) freq[e.domain] = e.volt_uV;  // last one wins, as a dict
-            }
-            d.vf_locked_domains = locked;
-            d.vf_lock_mv = lock_mv;
-            if (auto hi = freq.find(kClkLockDomainMax); hi != freq.end()) {
-                auto lo = freq.find(kClkLockDomainMin);
-                std::uint32_t low = lo != freq.end() ? lo->second : hi->second;
-                d.clk_lock_mhz = {low / 1000, hi->second / 1000};
-            }
-            break;
-        }
+    const auto now = std::chrono::steady_clock::now();
+    if (!locks_ || locks_->writes != gpu_.lock_writes || now - locks_->read > std::chrono::milliseconds(2500)) {
+        locks_ = read_locks();
+        if (locks_) locks_->read = now;
+    }
+    if (locks_) {
+        d.vf_locked_domains = locks_->domains;
+        d.vf_lock_mv = locks_->point_mv;
+        if (locks_->clocks_mhz) d.clk_lock_mhz = locks_->clocks_mhz;
     }
     // The Turing legacy clock-lock fallback needs the RM transport: VfLock::telemetry_legacy_clk_lock.
+}
+
+std::optional<Telemetry::LockState> Telemetry::read_locks() {
+    Nvapi& a = gpu_.nvapi;
+    auto fn = a.ok ? a.get<HandlePtrFn>(id::BoostLock) : nullptr;
+    if (!fn) return std::nullopt;
+    // Version 2 is the verified one; the other two are kept as a fallback for
+    // a driver that numbers this struct differently.
+    for (std::uint32_t ver : {kVfLockVersion, 1u, 3u}) {
+        ClockLock bl{};
+        bl.version = nvapi_ver<ClockLock>(ver);
+        if (fn(a.gpu, &bl) != 0) continue;
+        LockState state;
+        state.writes = gpu_.lock_writes;
+        std::map<std::uint32_t, std::uint32_t> freq;
+        for (std::uint32_t k = 0; k < std::min<std::uint32_t>(bl.count, 32); ++k) {
+            const LockEntry& e = bl.locks[k];
+            if (e.lockMode == kVfLockModePoint) {
+                state.domains.push_back(e.domain);
+                if (!state.point_mv) state.point_mv = e.volt_uV / 1000.0;
+            }
+            if (e.lockMode == kVfLockModeFreq) freq[e.domain] = e.volt_uV;  // last one wins, as a dict
+        }
+        if (auto hi = freq.find(kClkLockDomainMax); hi != freq.end()) {
+            auto lo = freq.find(kClkLockDomainMin);
+            std::uint32_t low = lo != freq.end() ? lo->second : hi->second;
+            state.clocks_mhz = {low / 1000, hi->second / 1000};
+        }
+        return state;
+    }
+    return std::nullopt;
 }
 
 std::optional<std::uint32_t> Telemetry::arch() {
@@ -814,6 +831,33 @@ Snapshot Telemetry::read() {
     return d;
 }
 
+namespace {
+// These values are read once, so a driver that is briefly busy gets a second and a third try.
+template <class Call>
+int read_steady(Call call, std::initializer_list<int> definite) {
+    int status = call();
+    for (int left = 2; left && status != 0 && std::find(definite.begin(), definite.end(), status) == definite.end(); --left)
+        status = call();
+    return status;
+}
+// Success needing room, invalid argument, not supported, no permission, function not found.
+constexpr std::initializer_list<int> kNvmlDefinite = {7, 2, 3, 4, 13};
+// No implementation, invalid argument, not supported.
+constexpr std::initializer_list<int> kNvapiDefinite = {-3, -5, -104};
+}  // namespace
+
+void StaticCapabilities::fill(const StaticCapabilities& later) {
+    const auto take = [](auto& known, const auto& value) { if (!known) known = value; };
+    if (!pl_min_mw || !pl_max_mw) { pl_min_mw = later.pl_min_mw; pl_max_mw = later.pl_max_mw; }
+    take(pl_def_mw, later.pl_def_mw);
+    if (mem_clocks.empty()) mem_clocks = later.mem_clocks;
+    if (!gfx_min || !gfx_max) { gfx_min = later.gfx_min; gfx_max = later.gfx_max; }
+    if (!fan_min || !fan_max) { fan_min = later.fan_min; fan_max = later.fan_max; }
+    if (!mem_type_id) { mem_type_id = later.mem_type_id; mem_type = later.mem_type; mem_div = later.mem_div; }
+    take(core_off_range, later.core_off_range);
+    take(mem_off_range, later.mem_off_range);
+}
+
 std::vector<std::uint32_t> Telemetry::supported_nvml_clocks(const char* function, std::optional<std::uint32_t> selector) {
     // Query the required count first, allow bounded growth, never trust a
     // returned count beyond the allocated buffer.
@@ -827,14 +871,13 @@ std::vector<std::uint32_t> Telemetry::supported_nvml_clocks(const char* function
     };
     constexpr std::uint32_t maximum = 4096;
     std::uint32_t count = 0;
-    int status = call(&count, nullptr);
+    int status = read_steady([&] { return call(&count, nullptr); }, kNvmlDefinite);
     if (status != 0 && status != 7) return {};  // NVML_SUCCESS / NVML_ERROR_INSUFFICIENT_SIZE
     std::uint32_t capacity = count;
     for (int attempt = 0; attempt < 3; ++attempt) {
         if (!(0 < capacity && capacity <= maximum)) return {};
         std::vector<std::uint32_t> values(capacity);
-        count = capacity;
-        status = call(&count, values.data());
+        status = read_steady([&] { count = capacity; return call(&count, values.data()); }, kNvmlDefinite);
         if (status == 7) {
             if (count <= capacity) return {};
             capacity = count;
@@ -864,7 +907,7 @@ StaticCapabilities Telemetry::read_static() {
         }
         if (auto fn = nv.get<HandleU32Fn>("nvmlDeviceGetPowerManagementDefaultLimit")) {
             std::uint32_t d = 0;
-            if (fn(nv.dev, &d) == 0) s.pl_def_mw = d;
+            if (read_steady([&] { return fn(nv.dev, &d); }, kNvmlDefinite) == 0) s.pl_def_mw = d;
         }
         auto memclks = supported_nvml_clocks("nvmlDeviceGetSupportedMemoryClocks", std::nullopt);
         if (!memclks.empty()) {
@@ -877,7 +920,7 @@ StaticCapabilities Telemetry::read_static() {
         }
         if (auto fn = nv.get<ConstraintsFn>("nvmlDeviceGetMinMaxFanSpeed")) {
             std::uint32_t mn = 0, mx = 0;
-            if (fn(nv.dev, &mn, &mx) == 0) {
+            if (read_steady([&] { return fn(nv.dev, &mn, &mx); }, kNvmlDefinite) == 0) {
                 s.fan_min = mn;
                 s.fan_max = mx;
             }
@@ -886,7 +929,7 @@ StaticCapabilities Telemetry::read_static() {
     Nvapi& a = gpu_.nvapi;
     if (auto fn = a.ok ? a.get<HandleU32Fn>(id::RamType) : nullptr) {
         std::uint32_t v = 0;
-        if (fn(a.gpu, &v) == 0) {
+        if (read_steady([&] { return fn(a.gpu, &v); }, kNvapiDefinite) == 0) {
             s.mem_type_id = v;
             s.mem_type = "RAM type " + std::to_string(v);
             for (const MemType& type : kMemTypes) {

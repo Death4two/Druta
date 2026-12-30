@@ -3,8 +3,10 @@
 // A synthetic VBIOS capture. Its layout is not that of any real card.
 #pragma once
 
+#include <cfloat>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 
 #include "overrides/bios_fields.h"
 #include "test.h"
@@ -33,6 +35,7 @@ public:
         image(0x1000, 0x1000, 3, 0x80);
         image(0x2000, 0x1000, 0xE0, 0x700);
         image(0x3000, 0x10000, 0xE0, 0x80);
+        bytes_[0x3080 + 21] = 0x80;  // the last one
         const Bytes bit = header(12, {0xFF, 0xB8, 'B', 'I', 'T', 0, 0, 0, 12, 6, 3});
         std::copy(bit.begin(), bit.end(), bytes_.begin() + kBit);
         std::uint8_t sum = 0;
@@ -77,6 +80,11 @@ public:
             put32(result, at + 4, static_cast<std::uint32_t>(all[i].offset - base));
             put32(result, at + 8, static_cast<std::uint32_t>(all[i].size));
         }
+        for (const std::size_t start : {0x0000, 0x1000}) {  // the bytes of the legacy and the EFI image sum to 0
+            std::uint8_t sum = 0;
+            for (std::size_t at = start; at < start + 0x1000; ++at) sum = static_cast<std::uint8_t>(sum + result[at]);
+            result[start + 0xFFF] = static_cast<std::uint8_t>(result[start + 0xFFF] - sum);
+        }
         return result;
     }
 
@@ -103,6 +111,34 @@ private:
     std::vector<BiosObject> objects_;
 };
 
+// Power limits for each state of the power connector, as the newest cards have them.
+struct SetLimit {
+    std::size_t set;
+    unsigned policy;
+    bool standard;  // the default, or the maximum
+    unsigned value;
+};
+inline constexpr std::size_t kLimitSets = 0x9000, kFirstLimitSet = 10 + 4 * 61;
+inline Bytes limit_sets(const std::vector<SetLimit>& limits) {
+    Bytes table = header(kFirstLimitSet + 16 * 73, {0x10, 10, 5, 4, 7, 8, 1, 16, 9, 8});
+    for (const SetLimit& one : limits) {
+        const std::size_t set = kFirstLimitSet + 73 * one.set;
+        table[set] = 1;
+        std::size_t at = set + 1;
+        while (table[at]) at += 9;
+        table[at] = 1;
+        put32(table, at + 1, one.policy | (one.standard ? 0x100 : 0));
+        put32(table, at + 5, one.value);
+    }
+    return table;
+}
+
+// The complete BIOS a capture is the start of.
+inline Bytes whole_bios(Bytes capture) {
+    capture.resize(0x13000, 0x5A);
+    return capture;
+}
+
 inline Bytes applied(Bytes image, const Json& plan) {
     for (const Json& patch : plan.at("patches")) {
         const std::string before = patch.at("before"), after = patch.at("after");
@@ -117,10 +153,10 @@ inline Bytes applied(Bytes image, const Json& plan) {
 }
 // One rail: REL is a polynomial (equation 0), ALT adds a constant to it, OV,
 // VMIN and an unclassified selector are constants of their own. unused adds
-// inactive equations behind them.
+// inactive equations behind them, spare_terms empty polynomial terms.
 inline constexpr std::size_t kVfe = 0x5000, kEquations = kVfe + 14 + 29 * 255;
 constexpr std::size_t equation_at(std::size_t index) { return kEquations + 25 * index; }
-inline Rom voltage_rom(std::size_t unused = 0) {
+inline Rom voltage_rom(std::size_t unused = 0, std::size_t spare_terms = 0) {
     Bytes rail(5 + 65, 0xFF);
     const Bytes fixed = header(7, {0x30, 5, 65, 1, 0, 1, 1});
     std::copy(fixed.begin(), fixed.end(), rail.begin());
@@ -128,9 +164,9 @@ inline Rom voltage_rom(std::size_t unused = 0) {
     for (const auto& [at, equation] : selectors) put16(rail, 5 + at, equation);
     constexpr std::size_t equations = 14 + 29 * 255, active = 5, terms = 8;
     const std::size_t count = active + unused;
-    Bytes vfe = header(equations + 25 * count + 5 * terms, {0x30, 14, 29, 255, 25, static_cast<std::uint8_t>(count)});
+    Bytes vfe = header(equations + 25 * count + 5 * (terms + spare_terms), {0x30, 14, 29, 255, 25, static_cast<std::uint8_t>(count)});
     vfe[11] = 5;
-    vfe[12] = terms;
+    vfe[12] = static_cast<std::uint8_t>(terms + spare_terms);
     const float volts[] = {0, 20000, 1200000, 900000, 750000};
     for (std::size_t i = 0; i < count; ++i) {
         const std::size_t at = equations + 25 * i;
@@ -148,6 +184,157 @@ inline Rom voltage_rom(std::size_t unused = 0) {
     for (std::size_t i = 0; i < terms; ++i) vfe[equations + 25 * count + 5 * i] = i < 2 ? 2 : 1;
     vfe[equations + 25 + 2] = vfe[equations + 25 + 24] = 0;  // ALT continues with REL
     return Rom().add(kPointersP + 0x68, 0, 0x800, rail).add(kPointersP + 0x20, 0x14, kVfe, vfe);
+}
+
+// voltage_rom() with a core clock that follows the temperature. Variable 1 is the temperature, 3 how much
+// warmer it is than another sensor, 2. Equation 5 is the core clock: 6 while the sensors agree and
+// 7 after that; 7 is 6 plus a constant. Equation 8 is another clock and only looks for overheating.
+//
+// With followers, 9 is the crossbar clock, built the same way from temperature 6 and difference 7, and 12
+// the SYS clock: 13 below 30 degrees, 14 above. 15, a voltage the memory needs, reads temperature 6 too.
+inline constexpr std::size_t kClocks = 0x900, kClockProgramming = 0x7800, kCurveEquations = 16;
+constexpr std::size_t variable_at(std::size_t index) { return kVfe + 14 + 29 * index; }
+constexpr std::size_t term_at(std::size_t index) { return equation_at(kCurveEquations) + 5 * index; }
+constexpr std::size_t programming_at(std::size_t row) { return kClockProgramming + 8 + 23 * row; }
+inline void variable(Bytes& image, std::size_t index, std::uint8_t kind, float low, float high, std::uint8_t a = 0,
+                     std::uint8_t b = 0) {
+    const std::size_t at = variable_at(index);
+    image[at] = kind, image[at + 9] = a, image[at + 10] = b;
+    put_f32(image, at + 1, low);
+    put_f32(image, at + 5, high);
+}
+inline Bytes core_curve_bios(float maximum = 105, float difference = FLT_MAX, bool followers = false) {
+    struct Row { std::uint8_t entry; std::uint16_t name; };
+    const std::vector<Row> rows = followers ? std::vector<Row>{{0, 0x43}, {2, 0x84}, {4, 0x182}, {3, 0xC5}}
+                                            : std::vector<Row>{{0, 0x43}};
+    Bytes clocks = header(13 + 15 * rows.size(), {0x50, 13, 15, static_cast<std::uint8_t>(rows.size())});
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::size_t at = 13 + 15 * i;
+        clocks[at] = 2, clocks[at + 1] = clocks[at + 2] = rows[i].entry;
+        put16(clocks, at + 9, rows[i].name);
+    }
+    const std::vector<unsigned> roots = followers ? std::vector<unsigned>{5, 8, 9, 12, 15} : std::vector<unsigned>{5, 8};
+    Bytes programming = header(8 + 23 * roots.size(), {0x50, 8, 23, static_cast<std::uint8_t>(roots.size())});
+    for (std::size_t row = 0; row < roots.size(); ++row) {
+        programming[8 + 23 * row] = roots[row] == 15 ? 3 : 1;
+        put16(programming, 8 + 23 * row + 3, roots[row]);
+    }
+    Bytes image = voltage_rom(kCurveEquations - 5, 16)
+                      .add(kPointersC + 0x08, 4, kClocks, clocks)
+                      .add(kPointersC + 0x0C, 4, kClockProgramming, programming)
+                      .bytes();
+    const auto compare = [&](std::size_t index, std::uint8_t of, float with, std::uint8_t yes, std::uint8_t no) {
+        const std::size_t at = equation_at(index);
+        image[at] = 3, image[at + 1] = of, image[at + 17] = 2, image[at + 23] = 1;
+        put_f32(image, at + 11, with);
+        image[at + 15] = yes, image[at + 16] = no, image[at + 19] = image[at + 20] = 0;
+    };
+    // One variable from term first, then three coefficients.
+    const auto falling = [&](std::size_t index, std::uint8_t of, std::uint8_t first) {
+        image[equation_at(index)] = 7;
+        put_f32(image, equation_at(index) + 7, 3500);
+        put32(image, equation_at(index) + 11, 1u << 16 | first);
+        image[equation_at(index) + 23] = 1;
+        const float terms[] = {0, 3000, -1.5f, 0};
+        for (std::size_t i = 0; i < 4; ++i) {
+            image[term_at(first + i)] = i ? 1 : 2;
+            put_f32(image, term_at(first + i) + 1, terms[i]);
+        }
+        image[term_at(first) + 1] = of;
+    };
+    const auto constant = [&](std::size_t index, float value, std::uint8_t next) {
+        image[equation_at(index)] = 1;
+        for (const std::size_t delta : {3, 7, 11}) put_f32(image, equation_at(index) + delta, value);
+        if (next) image[equation_at(index) + 2] = next, image[equation_at(index) + 24] = 0;
+        image[equation_at(index) + 23] = 1;
+    };
+    variable(image, 0, 2, 0, 2000000);  // the voltage
+    variable(image, 1, 3, -5, maximum);
+    variable(image, 2, 3, -5, 105);
+    variable(image, 3, 6, 0, difference, 1, 5);
+    variable(image, 4, 9, -1, -1);
+    variable(image, 5, 5, -FLT_MAX, FLT_MAX, 2, 4);
+    compare(5, 3, 1, 7, 6);
+    compare(8, 1, 101, 2, 2);
+    falling(6, 1, 8);
+    constant(7, -30, 6);
+    if (!followers) return image;
+    variable(image, 6, 3, -5, 105);
+    variable(image, 7, 6, 0, FLT_MAX, 6, 5);
+    compare(9, 7, 1, 11, 10);
+    falling(10, 6, 12);
+    constant(11, -20, 10);
+    compare(12, 6, 30, 14, 13);
+    falling(13, 6, 16);
+    constant(14, 2000, 0);
+    falling(15, 6, 20);
+    return image;
+}
+
+// Two channels with their own curves, and one curve (policy 4) for both.
+inline Rom fan_rom(Rom base = {}) {
+    Bytes cooler = header(9 + 26 * 4, {0x10, 9, 26, 4, 0, 1, 0xFF, 0xFF});
+    Bytes policy = header(4 + 51 * 11, {0x20, 4, 51, 11}), mapping = header(4 + 5 * 4, {0x10, 4, 5, 4});
+    Bytes control = header(4 + 13 * 4, {0x10, 4, 13, 4}), speed = header(4 + 6 * 4, {0x10, 4, 6, 4});
+    for (std::uint8_t i = 0; i < 2; ++i) {
+        const std::size_t c = 9 + 26 * i, m = 4 + 5 * i, l = 4 + 13 * i, s = 4 + 6 * i;
+        cooler[c] = mapping[m] = control[l] = speed[s] = 1;
+        cooler[c + 2] = 30, cooler[c + 3] = 100;
+        put16(cooler, c + 11, 27000);
+        put16(cooler, c + 14, 1000);
+        put16(cooler, c + 16, 3000);
+        mapping[m + 1] = control[l + 2] = speed[s + 1] = i;
+        control[l + 5] = static_cast<std::uint8_t>(0x30 | 1 << i);
+        put16(speed, s + 2, 1500);
+    }
+    for (const std::size_t i : {0, 1, 4}) {
+        const std::size_t p = 4 + 51 * i;
+        policy[p] = 1, policy[p + 1] = i < 4;
+        policy[p + 14] = 30, policy[p + 15] = 70, policy[p + 16] = 100;
+        for (unsigned j = 0; j < 3; ++j) {
+            put16(policy, p + 18 + 4 * j, (40 + 20 * j) * 32);
+            put16(policy, p + 20 + 4 * j, 1000 + 1000 * j);
+        }
+        put16(policy, p + 30, 30 * 32);
+        put16(policy, p + 32, 35 * 32);
+        policy[p + 50] = i < 4 ? 0x16 : 0x06;
+    }
+    return base
+        .add(kPointersP + 0x58, 0x1D, 0x4400, cooler)
+        .add(kPointersP + 0x5C, 0x1E, 0x4500, policy)
+        .add(kPointersP + 0x64, 0x20, 0x4800, mapping)
+        .add(kPointersP + 0xDC, 0x80, 0x4900, control)
+        .add(kPointersP + 0xE0, 0x83, 0x4A00, speed);
+}
+// The same with GPIO pins for the first three channels, the third of them prepared but switched off.
+inline Bytes spare_fan_bios(Rom base = {}) {
+    Bytes image = fan_rom(base).bytes();
+    put16(image, 0x36, 0xA00);
+    put32(image, 0xA06, 0x4EDCBDCB);
+    put16(image, 0xA0A, 0xA40);
+    std::copy_n(image.begin() + 0x4504 + 51 * 4, 51, image.begin() + 0x4504 + 51 * 5);  // one more shared curve
+    const Bytes gpio = header(6, {0x41, 6, 6, 5});
+    std::copy(gpio.begin(), gpio.end(), image.begin() + 0xA40);
+    for (std::uint8_t i = 0; i < 3; ++i) {
+        const std::size_t c = 0x4409 + 26 * i;
+        if (i == 2) {
+            std::copy_n(image.begin() + 0x4409 + 26, 26, image.begin() + 0x4409 + 52);
+            image[c] = 0;
+            for (const auto& [table, size] : {std::pair{0x4504, 51}, {0x4804, 5}, {0x4904, 13}, {0x4A04, 6}})
+                std::copy_n(image.begin() + table + size, size, image.begin() + table + 2 * size);
+            image[0x4804 + 10] = image[0x4904 + 26] = 0;
+            image[0x4804 + 11] = image[0x4904 + 28] = image[0x4A04 + 13] = 2;
+            image[0x4904 + 31] = 0x34;
+        }
+        image[0x4804 + 5 * i + 3] = image[0x4904 + 13 * i + 3] = 1;  // the ranges of the mapping and the control
+        image[c + 4] = static_cast<std::uint8_t>(9 + i);
+        image[c + 10] = static_cast<std::uint8_t>(61 + i);
+        for (const std::size_t j : {0, 1}) {
+            image[0xA46 + 5 * (2 * i + j)] = static_cast<std::uint8_t>(2 * i + j);
+            image[0xA47 + 5 * (2 * i + j)] = image[c + (j ? 10 : 4)];
+        }
+    }
+    return image;
 }
 
 }  // namespace druta::ui::overrides::fixture

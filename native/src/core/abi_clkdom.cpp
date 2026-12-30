@@ -151,6 +151,28 @@ DC_API dc_status DC_CALL dc_gpu_driver_voltage_set(dc_gpu* handle, uint32_t id, 
     } catch (...) { return DC_E_FAILED; }
 }
 
+DC_API dc_status DC_CALL dc_gpu_power_target(dc_gpu* handle, dc_power_target* out, dc_outcome* why) {
+    if (!handle || !out || !why) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        const auto [target, error] = handle->power_target.read();
+        druta::abi::put_outcome({error.empty(), error}, why);
+        *out = {};
+        if (!error.empty()) return DC_E_UNAVAILABLE;
+        if (target) *out = {1, target->current, target->minimum, target->original, target->maximum};
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
+DC_API dc_status DC_CALL dc_gpu_power_target_set(dc_gpu* handle, uint32_t pcm, dc_outcome* out) {
+    if (!handle || !out) return DC_E_ARGUMENT;
+    try {
+        druta::LockGuard guard(handle->gpu.lock());
+        druta::abi::put_outcome(handle->power_target.set(pcm), out);
+        return DC_OK;
+    } catch (...) { return DC_E_FAILED; }
+}
+
 DC_API dc_status DC_CALL dc_gpu_msvdd_domains_get(dc_gpu* handle, uint32_t which, uint32_t* out,
                                                   size_t capacity, size_t* count) {
     if (!handle || which > 1 || !count || (!out && capacity)) return DC_E_ARGUMENT;

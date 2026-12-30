@@ -282,7 +282,7 @@ void exact_row_commands(bool verbose) {
         "current-policy Apply carries the selected policy and exact UI unit request");
     h.commands.clear();
     h.state.drafts[policy].value = 77; h.state.drafts[policy].dirty = true;
-    h.activate_row("power-policies", policy, "Default", verbose);
+    h.activate_row("power-policies", policy, "Stock", verbose);
     check(!h.state.drafts[policy].dirty, "Default gives up the value typed in its row");
     check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock
         && h.commands[0].power_policy && *h.commands[0].power_policy == 25,
@@ -610,6 +610,9 @@ void classic_rail_summary_and_link() {
     check(contains(text, "NVVDD estimated limits") && !contains(text, "estimated cap") && contains(text, "live 887.5 mV (stale)")
         && contains(text, "eff 997.75 (stale)"), "a stale readout keeps live and effective marked stale and hides the cap");
     check(summary_fits(3, 4), "the live reading and effective limit fit their Classic table cells with stale markers");
+    readouts[0].stale = false; h.s.paused = true; text = daily_rails(h, &readouts);
+    check(contains(text, "live 887.5 mV (stale)") && !contains(text, "estimated cap"), "nothing is live while Monitoring is off");
+    h.s.paused = false; readouts[0].stale = true;
     // Missing readouts show unknown, never an invented reading or cap.
     text = daily_rails(h, nullptr);
     check(contains(text, "rel 991.5 / alt 1014.75") && contains(text, "live --") && !contains(text, "estimated cap"),
@@ -699,9 +702,19 @@ void classic_rail_summary_and_link() {
     h.commands.clear(); h.state.rail_link = true; h.s.data.rail_controls = saved_controls;
     text = daily_rails(h, &readouts);
     check(!contains(text, "are not both readable"), "a complete pair shows no Link warning");
-    // Focused presentation is unchanged: no summary and no linking.
-    text = daily_rails(h, &readouts, false);
-    check(!contains(text, "estimated limits") && !contains(text, "Link reliability"), "Focused rails draw no Classic summary");
+    // Focused: the readings of each rail on one line, the limits themselves only in the rows, and the same link.
+    text = daily_rails(h, &readouts, false); text = daily_rails(h, &readouts, false);
+    check(!contains(text, "estimated limits") && contains(text, "live 887.5 mV") && contains(text, "eff 997.75")
+        && contains(text, "estimated cap 997.75") && contains(text, "Link reliability") && contains(text, "MSVDD (read-only)"),
+        "Focused rails show the live and effective values, the cap and the link");
+    h.commands.clear();
+    h.state.drafts[3000].value = 1040.5; h.state.drafts[3000].dirty = true;
+    const int reliability = 3000;
+    ImGui::ActivateItemByID(ImHashStr("Apply", 0, ImHashData(&reliability, sizeof(reliability), body->GetID("daily-rail-controls"))));
+    daily_rails(h, &readouts, false);
+    check(h.commands.size() == 1 && h.commands[0].rail_partner && h.commands[0].rail_partner->id.field == 1,
+        "the ticked link also moves alt-reliability in Focused");
+    h.commands.clear();
 }
 // Python domain_knob_label / DOMAIN_KNOBS: names and grades come from the
 // pairing and the Monitor's classified rows, never from one adapter's table.
@@ -718,23 +731,59 @@ void known_clock_slider(bool verbose) {
     const auto shown = h.frame(verbose);
     check(shown.find("Known pattern / " + known.known_clocks) != std::string::npos &&
         shown.find("Observed ") == std::string::npos, "a known slider identifies the previously measured coupled clocks");
-    check(clock_domain_label(h.s, known, false).text == known.label + " [" + std::to_string(known.id.domain) + "]",
-        "the Classic row keeps its control name and domain ID without the diagnostic subtitle");
+    check(clock_domain_label(h.s, known, false).text == known.label,
+        "the Classic row keeps its control name without the diagnostic subtitle");
+    auto named = known;
+    named.driver_named = true; named.known_clocks = "XBAR"; named.id.domain = 1;
+    check(clock_domain_label(h.s, named, verbose).text == named.label,
+        "an XBAR row named by the driver has just its name");
+    named.id.domain = 3;
+    check(clock_domain_label(h.s, named).text == named.label, "another named row claims no measured pattern");
     check(h.state.drafts.count(1000 + known.id.domain) == 1 && h.state.drafts.count(1000 + candidate.id.domain) == 0 &&
         shown.find("Verify at P0") != std::string::npos && h.commands.empty(),
         "only the known field gets an editor and neither field submits a test or write while rendering");
+    // The memory offset has its editor before any check.
+    h.state.drafts.clear();
+    candidate.id.domain = 2; candidate.state.writable = true;
+    check(h.frame(verbose).find("Verify at P0") == std::string::npos && h.state.drafts.count(1002) == 1,
+        "the additional memory offset needs no check first");
+}
+void clock_ratio_group(bool classic) {
+    Harness h; h.unlocked = true; h.s.data.xoc_known = h.s.data.xoc_enabled = true;
+    auto number = control(0.8999, ""); number.low = 0.8; number.high = 1.2; number.stock = 0.8999; number.step = 0.0001;
+    auto offset = control(0, "MHz"); offset.low = -300; offset.high = 300;
+    h.s.data.advanced_controls = {{{AdvancedKind::xbar_ratio, 0}, "XBAR/SYS ratio", number, "ratio"},
+                                  {{AdvancedKind::clock_domain, 3}, "SYSCLK", offset, "sys"}};
+    const auto text = [&](const std::function<void()>& draw) {
+        std::string out;
+        for (int i = 0; i < 3; ++i) { // a new table and window need a frame before they show their rows
+            ImGui::NewFrame(); ImGui::SetNextWindowSize(ImVec2(900, 600)); ImGui::Begin("ratio-group"); ImGui::LogToBuffer(); draw();
+            out = ImGui::GetCurrentContext()->LogBuffer.c_str(); ImGui::LogFinish(); ImGui::End(); ImGui::Render();
+        }
+        return out;
+    };
+    const auto ratios = text([&] { check(draw_clock_ratios(h.s, true, classic, h.state, h.commands), "the ratios are drawn"); });
+    const auto offsets = text([&] {
+        if (classic) draw_clock_domain_controls(h.s, true, true, h.state, h.commands);
+        else draw_clock_voltage_offsets(h.s, true, false, h.state, h.commands, OffsetGroup::clocks);
+    });
+    check(contains(ratios, "XBAR/SYS ratio") && contains(ratios, "0.8999") && !contains(ratios, "%") && !contains(ratios, "Stock") && contains(offsets, "Stock") && !contains(offsets, "XBAR/SYS ratio"),
+        "the ratios have a group of their own");
+    h.s.data.advanced_controls.erase(h.s.data.advanced_controls.begin());
+    const auto none = text([&] { check(!has_clock_ratios(h.s) && !draw_clock_ratios(h.s, true, classic, h.state, h.commands), "no group without a ratio"); });
+    check(!contains(none, "ratio") && h.commands.empty(), "a card without a ratio shows nothing of it");
 }
 void xbar_ratio_row(bool classic) {
     Harness h; h.unlocked = true; h.s.data.xoc_enabled = true;
     h.s.data.power_policies.clear(); h.s.data.rail_controls.clear();
-    auto percent = control(89.99, "%"); percent.low = 80; percent.high = 120; percent.stock = 89.99; percent.step = 0.1;
-    h.s.data.advanced_controls = {{{AdvancedKind::xbar_ratio, 0}, "XBAR ratio (% of core)", percent, "ratio"}};
+    auto number = control(0.8999, ""); number.low = 0.8; number.high = 1.2; number.stock = 0.8999; number.step = 0.0001;
+    h.s.data.advanced_controls = {{{AdvancedKind::xbar_ratio, 0}, "XBAR/SYS ratio", number, "ratio"}};
     const int key = 1300;
     h.frame(classic, true, 900);
-    h.state.drafts[key].value = 92.1; h.state.drafts[key].dirty = true;
+    h.state.drafts[key].value = 1.1005; h.state.drafts[key].dirty = true;
     h.activate_row("advanced-offsets", key, "Apply", classic);
     check(h.commands.size() == 1 && h.commands[0].advanced && h.commands[0].advanced->kind == AdvancedKind::xbar_ratio
-        && near(h.commands[0].value, 92.1), "the XBAR ratio keeps its tenths");
+        && near(h.commands[0].value, 1.1005), "the ratio keeps its four decimals");
     h.commands.clear(); h.s.data.xoc_enabled = false;
     h.activate_row("advanced-offsets", key, "Apply", classic);
     check(h.commands.empty(), "the XBAR ratio needs XOC");
@@ -778,6 +827,37 @@ void driver_voltage_row(bool classic) {
     h.activate_row("advanced-offsets", key, "Apply", classic);
     check(h.commands.size() == 1 && h.commands[0].advanced && h.commands[0].advanced->kind == AdvancedKind::driver_voltage
         && h.commands[0].advanced->domain == 16 && near(h.commands[0].value, 87.5), "the driver's own overvoltage needs no XOC");
+}
+void power_target_row(bool classic) {
+    Harness h; h.unlocked = true; h.s.data.xoc_enabled = false;
+    h.s.data.power_policies.clear(); h.s.data.rail_controls.clear();
+    auto percent = control(100, "%"); percent.low = 50; percent.high = 106; percent.stock = 100;
+    h.s.data.advanced_controls = {{{AdvancedKind::power_target, 0}, "Power limit (%)", percent, "power"}};
+    const auto draw = [&](std::vector<Command>& commands) { return draw_power_target(h.s, true, classic, h.state, commands); };
+    ImGui::NewFrame(); ImGui::Begin("power"); std::vector<Command> commands;
+    check(draw(commands) && commands.empty() && h.state.drafts.at(1600).value == 100, "the percent limit has a row of its own");
+    ImGui::End(); ImGui::Render();
+    const auto narrow = [&] {
+        ImGui::NewFrame(); ImGui::SetNextWindowSize({classic ? 1024.0f : 620.0f, 300}); ImGui::Begin("power narrow"); draw(commands);
+        auto* window = ImGui::GetCurrentWindow(); ImGui::End(); ImGui::Render(); return window;
+    };
+    if (!classic) {
+        const int key = 1600; const auto* window = narrow();
+        const auto slider = ImHashStr("##slider", 0, ImHashData(&key, sizeof(key), ImHashStr("daily-power-target", 0, window->ID)));
+        ImGui::ActivateItemByID(slider); narrow();
+        check(window->NavLastIds[ImGuiNavLayer_Main] == slider, "a narrow Focused column keeps the slider");
+    }
+    // A V/F hold does not block it: power leaves the held point alone.
+    h.s.data.tuning.owned = h.s.data.tuning.confirmed = true;
+    {
+        const int row = 1600; const auto* window = narrow(); commands.clear();
+        ImGui::ActivateItemByID(ImHashStr("Apply", 0, ImHashData(&row, sizeof(row), ImHashStr("daily-power-target", 0, window->ID)))); narrow();
+        check(hold_write_blocker(h.s.data.tuning) && commands.size() == 1 && commands[0].operation == Command::Operation::apply, "a V/F hold leaves the percent limit usable");
+    }
+    h.s.data.tuning = {};
+    ImGui::NewFrame(); ImGui::Begin("power");
+    h.s.data.advanced_controls.clear(); check(!draw(commands), "without one the watt row stays");
+    ImGui::End(); ImGui::Render();
 }
 void classic_clock_domain_labels_and_order() {
     SessionSnapshot s = snapshot();
@@ -893,12 +973,12 @@ void classic_rail_labels_and_soft_gate() {
     check(h.commands.empty() && h.state.rail_gate_flash_until > ImGui::GetTime(), "a mouse click on Apply still flashes the gate");
     ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX); classic_rails(h);
     h.commands.clear();
-    // XOC off: the MSVDD offset Apply stays refused, its Zero escape remains.
+    // XOC off: the MSVDD offset Apply stays refused, its Stock escape remains.
     h.s.data.xoc_enabled = false; h.state.rail_gate_flash_until = 0; h.state.xoc_gate_flash_until = 0;
     activate(1204, "Apply");
     check(h.commands.empty(), "MSVDD Apply stays XOC-gated");
-    activate(1204, "Zero");
-    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock, "MSVDD Zero stays available without XOC");
+    activate(1204, "Stock");
+    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock, "MSVDD Stock stays available without XOC");
 }
 // While this window owns a V/F hold, offset and rail-limit rows refuse Apply and Stock /
 // Initial; power-policy rows cannot move the held point and stay writable.
@@ -1155,9 +1235,9 @@ int main() {
         rail_sliders_use_whole_number_grid(false);
         rail_sliders_use_whole_number_grid(true);
         classic_rail_summary_and_link();
-        xbar_ratio_row(false); xbar_ratio_row(true);
+        xbar_ratio_row(false); xbar_ratio_row(true); clock_ratio_group(false); clock_ratio_group(true);
         direct_clock_row(false); direct_clock_row(true);
-        driver_voltage_row(false); driver_voltage_row(true);
+        driver_voltage_row(false); driver_voltage_row(true); power_target_row(false); power_target_row(true);
         classic_clock_domain_labels_and_order();
         known_clock_slider(false);
         known_clock_slider(true);

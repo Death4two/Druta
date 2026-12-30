@@ -224,8 +224,9 @@ struct VoltageTablesService::Impl {
             if(found==data.rows.end()){data.rows.push_back({});found=data.rows.end()-1;found->key=key;}
             auto& row=*found;row.label="Rail "+std::to_string(rail)+" "+fields[field];
             if(!(s.present&(1u<<rail))){row.stale=row.value.has_value();row.writable=false;row.availability=VoltagePolicyAvailability::transient;row.message=s.issues[rail].empty()?"Rail absent from current inventory":s.issues[rail];continue;}
-            row.value=signed_word(s.public_rows[rail],public_at(rail,field));row.policy_type=s.policy_type[rail];row.control_type=s.control_type[rail];row.binding=binding(s,rail);
-            const auto inserted=initial.emplace(row.binding+":field:"+std::to_string(field),*row.value);row.initial=inserted.first->second;
+            const auto request=signed_word(s.public_rows[rail],public_at(rail,field));
+            row.value=api.users?api.users(rail,field,request,false):request;row.policy_type=s.policy_type[rail];row.control_type=s.control_type[rail];row.binding=binding(s,rail);
+            const auto inserted=initial.emplace(row.binding+":field:"+std::to_string(field),api.users?api.users(rail,field,request,true):request);row.initial=inserted.first->second;
             row.stale=false;row.availability=VoltagePolicyAvailability::available;
             row.writable=s.complete()&&data.gate_enabled==true&&api.public_set&&api.interface_present&&api.interface_present(gpu,public_set_id)!=0&&recovery.empty();
             row.message=!s.complete()?"Incomplete active inventory: requests readable; complete preservation required for SET":data.gate_enabled!=true?"Admission gate disabled or unreadable; enable separately":!api.public_set?"Public six-word SET interface unavailable":field>=4?"Stored VCRIT request; effective threshold unverified":"Stored request, not measured voltage";

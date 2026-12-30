@@ -17,6 +17,7 @@ struct LaunchOptions {
     std::string slot, expected_uuid, weight_result;
     Page page = Page::daily;
     std::optional<Presentation> presentation;
+    bool neon = false, theme_given = false; // --theme neon: the look of one capture or preview, saved nowhere
     bool preview = false, startup_profile = false, elevation_attempted = false;
     SessionModes restore_modes; // gates to turn back on after a firmware override
 };

@@ -86,9 +86,9 @@ std::int64_t highest_vmin(const Json& policy_uv) {
 
 Json floor_fields(const Json& changes) { return rail_fields(changes, {"VMIN"}); }
 void check_separate(const Json& changes, const Json& selected) {
-    for (const auto& item : changes.items())
-        require(item.key().compare(0, 8, "voltage.") != 0 || selected.contains(item.key()),
-                "Apply VMIN and other voltage-equation changes in separate transactions");
+    const Json others = rail_fields(changes, {"REL.maximum", "REL.value", "ALT.addend", "OV.constant"});
+    require(selected.empty() || others.empty(),
+            "Apply VMIN and other voltage-equation changes in separate transactions");
 }
 Json plan_floor(dc_gpu* gpu, const Image& image, const Json& changes) {
     const Json selected = floor_fields(changes);

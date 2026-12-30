@@ -174,7 +174,10 @@ public:
         State target=s;
         if(r.reset) {target.a &= ~8; target.b &= ~8; target.command=0;}
         else {double max=c.xoc?1600:1281; if(!std::isfinite(r.value) || r.value<600 || r.value>max) return {false,false,recovery,"Target outside VID range"}; target.command=uint8_t(2+std::ceil((1600-r.value)/6.25)); target.a|=8; target.b|=8;}
-        return transition(s,target);
+        const bool held=initial.has_value(); auto result=transition(s,target);
+        // Auto for a voltage Druta had not set, such as one left by a crash: Release must not bring it back.
+        if(result.ok && r.reset && !held && s.enabled()) {initial.reset(); last.reset(); permitted.clear();}
+        return result;
     }
     I2cResult restore() override {
         if(profile)return restore_ncp4206({profile});

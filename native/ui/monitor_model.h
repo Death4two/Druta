@@ -3,6 +3,7 @@
 #pragma once
 #include "session.h"
 #include "shunt_model.h"
+#include <initializer_list>
 #include <optional>
 #include <string>
 #include <utility>
@@ -35,6 +36,20 @@ struct MemoryClockText { std::string value, detail; };
 MemoryClockText memory_clock_text(const LiveData& data, std::optional<double> reported);
 // Consumes the worker's existing snapshot only; never polls or changes tuning.
 MonitorFreshness monitor_freshness(const SessionSnapshot& snapshot, uint64_t bit);
+// What the board draws. Many cards before RTX 20 give no watts, only a percentage of their default power;
+// the watts are then an estimate from the power that the running BIOS rates the board at.
+struct BoardPower {
+    MonitorFreshness freshness = MonitorFreshness::unavailable;
+    std::optional<double> watts, percent, rated_w;
+    bool estimated = false;  // the watts come from the percentage
+    bool gpu_only = false;   // the percentage is the GPU's; the card gives none for the board
+    std::string basis() const;  // "35.2 % of the 250 W in this BIOS"
+};
+BoardPower board_power(const SessionSnapshot& snapshot);
+// The programmed frequency of the first clock with one of these names. Rows that count at twice the
+// clock (XBAR2CLK and others up to GTX 10) are halved.
+struct RealClock { std::optional<double> mhz; MonitorFreshness freshness = MonitorFreshness::unavailable; };
+RealClock real_clock(const SessionSnapshot& snapshot, std::initializer_list<const char*> names);
 // classic: the MEM CLOCK tile follows Python mem_fmt (memory_clock_text); groups[0]
 // holds exactly Python's seven BARS (GPU, Board, TDP used, GPU/FB/VID/BUS util) and
 // the other power readings lead groups[2] (State & sensors).

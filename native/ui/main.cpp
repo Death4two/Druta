@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <commdlg.h>
 #include <d3d9.h>
+#include <dwmapi.h>
 #include "imgui.h"
 #include "implot.h"
 #include "imgui_impl_win32.h"
@@ -13,20 +14,19 @@
 #include "imgui_freetype.h"
 #include "refresh_policy.h"
 #include "renderer_recovery.h"
+#include "app_version.h"
 #include "ui_view.h"
 #include "bug_report.h"
 #include "crash_reporter.h"
 #include "device_recovery.h"
 #include "console_commands.h"
 #include "launch_options.h"
-#include "timing_cuda_process.h"
 #include "overrides/editor_view.h"
 #include "overrides/host.h"
 #include "overrides/voltage_scaffold.h"
 #include "power_weight_host.h"
 #include <future>
 #include <fstream>
-#include "timing_capture.h"
 #include "classic_layout.h"
 #include "window_placement.h"
 #include "session.h"
@@ -34,12 +34,17 @@
 #include "safety_log.h"
 #include "i2c_view.h"
 #include "session_mode_restore.h"
+#include "max_clock_follow.h"
+#include "overrides/core_curve.h"
+#include "bios_clock_profile.h"
+#include "tune_resume.h"
 #include "curve_profile.h"
 #include "policy_annotation_profile.h"
 #include "profile_capture_request.h"
+#include "theme.h"
 #include "expert_download.h"
 #include "profile_startup.h"
-#include "timing_setup_host.h"
+#include "test_signing_host.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -54,7 +59,7 @@ namespace {
 constexpr int restore_hotkey = 1;
 constexpr UINT session_update_message = WM_APP + 1;
 constexpr UINT tray_message = WM_APP + 2;
-constexpr UINT_PTR tray_retry = 2;
+constexpr UINT_PTR tray_retry = 2, sizing_frame = 3;
 const UINT taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 // Only delivered by newer Windows; do not raise the Vista API import floor.
 constexpr UINT dpi_changed_message = 0x02e0;
@@ -144,7 +149,7 @@ public:
     ~MessageWait() { if (timer_) { CancelWaitableTimer(timer_); CloseHandle(timer_); } }
     void wait(double seconds) {
         // Use the precise timer only for interactive frame deadlines. Quiet
-        // windows retain ordinary coarse waits; Pause cancels recurring work.
+        // windows retain ordinary coarse waits; Monitoring off cancels regular reads.
         if (timer_ && std::isfinite(seconds) && seconds <= druta::ui::RefreshPolicy::active_interval) {
             LARGE_INTEGER due{};
             due.QuadPart = -LONGLONG(std::max(1.0, std::ceil(seconds * 10000000.0)));
@@ -165,10 +170,14 @@ struct App {
     IDirect3DDevice9* device = nullptr;
     D3DPRESENT_PARAMETERS present{};
     druta::ui::RefreshPolicy policy{now_seconds()};
+    bool sizing = false, rendering = false;
+    uint64_t drawn_revision = 0; // the session snapshot of the last frame
     druta::ui::ViewState view;
     std::unique_ptr<druta::ui::Session> session;
     std::wstring app_executable, app_directory;
+    bool title_bar_neon = false;
     bool closing = false, startup_hidden = false, tray_present = false;
+    bool any_size = false; // a --capture in the size asked for, also when the window is larger than the screen
     druta::ui::StartupProfileLaunch startup_launch;
     // Unset for previews, captures and smoke tests: they leave the user's state files alone.
     std::filesystem::path state_directory;
@@ -191,12 +200,16 @@ struct App {
         catch (const std::exception& e) { session->note(false, std::string("could not save the headroom setting: ") + e.what()); }
     }
     void end_windows_session(bool confirmed, std::uint32_t flags) {
-        if (journal) journal->end_session(confirmed, flags, !session || druta::ui::session_idle(*session->snapshot()));
-        if (!confirmed) return;
+        if (!confirmed) { if (journal) journal->end_session(false, flags, false); return; }
+        bool idle = !session || druta::ui::session_idle(*session->snapshot());
         // Windows may not let the loop end. A profile still waiting has changed nothing.
         if (!startup_launch.waiting().empty()) try { druta::ui::finish_profile_startup(); } catch (const std::exception&) {}
         windows_ending = true;
         if (!closing) request_close();
+        // A hold is no reason to call this end a crash when it is released in time. Windows waits 5 s.
+        for (int wait = 0; session && !restart_shutdown && !session->finished() && !session->snapshot()->close_refused && wait < 150; ++wait) Sleep(20);
+        idle = idle || (!restart_shutdown && session->finished());
+        if (journal) journal->end_session(true, flags, idle);
     }
     // A driver that no longer answers would refuse every close, so the second refusal in a row asks.
     void close_refused() {
@@ -335,7 +348,7 @@ struct App {
     std::future<std::vector<druta::ui::ExpertProfile>> expert_read;
     std::optional<uint64_t> history_stage_generation;
     bool library_read_for_history=false;
-    druta::ui::TimingSetupHost timing_setup;
+    druta::ui::TestSigningHost test_signing;
     struct OverridePreparation {
         uint64_t generation, actions;
         druta::ui::Command::Operation operation;
@@ -347,6 +360,120 @@ struct App {
     std::string weight_initial_receipt,weight_expected_slot,weight_expected_uuid;
     druta::ui::Page weight_reopen_page = druta::ui::Page::advanced;
     std::optional<druta::ui::ModeRestore> mode_restore;
+    // A profile load that waits for the running clock table.
+    struct BiosClockWait {
+        uint64_t generation, actions;
+        druta::ui::ProfileCatalogIntent intent;
+    };
+    std::optional<BiosClockWait> bios_clock_wait;
+    std::optional<druta::ui::BiosClockResume> bios_clock_handoff; // while its driver restart is prepared
+    std::optional<druta::ui::BiosClockResume> bios_clock_resume;  // from the window before that restart
+    bool bios_clocks_settled = false;                             // the restart did what that profile needs
+    std::wstring bios_clock_resume_path() const {
+        return state_directory.empty() ? std::wstring{} : (state_directory / L"bios-clock-profile.json").wstring();
+    }
+    void profile_load_failed(bool toolbar, const std::string& why) {
+        auto& bar = view.classic_profile_bar;
+        if (toolbar) { bar.apply = druta::ui::ViewState::ClassicProfileBar::ApplyState::failed; bar.status = why; }
+        else { view.profile_catalog_view.preflight_ok = false; view.profile_catalog_view.status = why; }
+    }
+    // True when the load has to wait, for a read of the clock table or for the user's answer.
+    bool defer_for_bios_clocks(const druta::ui::ProfileCatalogIntent& intent, const druta::ui::SessionSnapshot& now) {
+        using namespace druta::ui;
+        if (intent.expert || intent.bios_clocks == ProfileCatalogIntent::BiosClocks::leave) return false;
+        const auto wanted = profile_bios_clocks(intent.document);
+        if (!wanted) return false;
+        ViewState::BiosClockPrompt prompt;
+        prompt.generation = now.generation;
+        prompt.intent = intent;
+        try {
+            const auto saved = discover_weight_receipt({}, now.selected_slot, now.data.identity.uuid);
+            if (wanted->empty() && (!saved || changed_bios_clocks(*saved).empty())) return false;
+            if (!intent.clock_table_read) {
+                Command read; read.operation = Command::Operation::pascal_clock_read;
+                view.power_weights_saved.reset();
+                if (!submit_command(read, now.generation)) throw std::runtime_error("GPU session changed or is busy. Try again.");
+                bios_clock_wait = BiosClockWait{now.generation, now.completed_actions, intent};
+                return true;
+            }
+            if (!now.data.pascal_clock_fresh || !now.data.pascal_clocks)
+                throw std::runtime_error("They could not be compared with the card: " + now.data.pascal_clock_status);
+            // The read closes a change that ended with a crash or restart.
+            const auto active = discover_weight_receipt({}, now.selected_slot, now.data.identity.uuid);
+            const auto plan = plan_bios_clocks(*wanted, *now.data.pascal_clocks, active ? &*active : nullptr, now.data.pascal_clock_active_receipt);
+            if (!plan.problem.empty()) throw std::runtime_error(plan.problem);
+            if (plan.edits.empty()) return false;
+            prompt.table = *now.data.pascal_clocks;
+            prompt.edits = plan.edits;
+            prompt.restore = plan.restore;
+        } catch (const std::exception& e) { prompt.problem = e.what(); }
+        if (intent.bios_clocks == ProfileCatalogIntent::BiosClocks::set)
+            throw std::runtime_error("The BIOS clocks still differ from the profile after the driver restart, so the rest was not loaded. " + prompt.problem);
+        view.bios_clock_prompt = std::move(prompt);
+        return true;
+    }
+    void consume_bios_clocks(const druta::ui::SessionSnapshot& now) {
+        using namespace druta::ui;
+        using ApplyState = ViewState::ClassicProfileBar::ApplyState;
+        auto& bar = view.classic_profile_bar;
+        if (bios_clock_wait && now.generation != bios_clock_wait->generation) bios_clock_wait.reset();
+        else if (bios_clock_wait && !now.busy && now.completed_actions > bios_clock_wait->actions) {
+            auto intent = std::move(bios_clock_wait->intent);
+            bios_clock_wait.reset();
+            std::string answer;
+            for (const auto& row : now.log) if (row.id == now.last_action_log_id) answer = row.message;
+            // A read that failed leaves no fresh table. Otherwise it never ran, and its answer says why.
+            if (!now.last_action_ok && (now.data.pascal_clock_fresh || answer.rfind("Not run", 0) == 0))
+                profile_load_failed(intent.toolbar_generation.has_value(), answer);
+            else {
+                intent.clock_table_read = true;
+                view.profile_catalog_intents.push_back(std::move(intent));
+            }
+        }
+        if (view.bios_clock_prompt && view.bios_clock_prompt->choice != ViewState::BiosClockPrompt::Choice::none) {
+            auto answer = std::move(*view.bios_clock_prompt);
+            view.bios_clock_prompt.reset();
+            const bool toolbar = answer.intent.toolbar_generation.has_value();
+            if (answer.generation != now.generation || answer.choice == ViewState::BiosClockPrompt::Choice::cancel) {
+                if (toolbar) { bar.apply = ApplyState::idle; bar.status.clear(); }
+                else view.profile_catalog_view.status = "No settings applied.";
+            } else if (answer.choice == ViewState::BiosClockPrompt::Choice::leave) {
+                answer.intent.bios_clocks = ProfileCatalogIntent::BiosClocks::leave;
+                view.profile_catalog_intents.push_back(std::move(answer.intent));
+            } else {
+                const bool front = view.page == Page::daily;
+                const auto receipt = now.data.power_weights ? now.data.power_weights->receipt : nullptr;
+                if (answer.restore && !receipt) {
+                    profile_load_failed(toolbar, "The saved BIOS clock change is no longer available. Apply the profile again.");
+                    return;
+                }
+                bios_clock_handoff = BiosClockResume{{}, now.data.identity.uuid, now.selected_slot,
+                    toolbar && bar.selected ? bar.selected->id : std::string{}, toolbar && bar.selected ? bar.selected->name : std::string{},
+                    toolbar, answer.restore, answer.intent.document};
+                if (answer.restore) view.power_weights_intents.push_back(PowerWeightsIntent::for_receipt(PowerWeightsIntent::Operation::remove, *receipt, now.generation, front));
+                else view.power_weights_intents.push_back({PowerWeightsIntent::Operation::prepare_clocks, {}, std::move(answer.edits), front});
+            }
+        }
+        if (!bios_clock_resume || !weight_initial_receipt.empty() || now.opening) return;
+        if (now.selected_slot != bios_clock_resume->slot || (now.data.connected && bios_clock_resume->uuid != now.data.identity.uuid)) {
+            if (!now.selected_slot.empty()) bios_clock_resume.reset();
+            return;
+        }
+        if (!bios_clocks_settled || mode_restore || now.busy || !now.data.connected || view.select_slot) return;
+        const auto rest = std::move(*bios_clock_resume);
+        bios_clock_resume.reset();
+        ProfileCatalogIntent intent;
+        intent.operation = ProfileCatalogIntent::Operation::apply;
+        intent.document = rest.document;
+        intent.bios_clocks = ProfileCatalogIntent::BiosClocks::set;
+        if (rest.toolbar) {
+            bar.selected = ViewState::ClassicProfileBar::Selection{now.generation, rest.id, rest.name, rest.document, false};
+            bar.apply = ApplyState::running;
+            bar.status.clear();
+            intent.toolbar_generation = now.generation;
+        } else view.profile_catalog_view.open = true;
+        view.profile_catalog_intents.push_back(std::move(intent));
+    }
     // After the override's result is shown, turn the recorded gates back on.
     void consume_mode_restore() {
         if(!session||closing||!weight_initial_receipt.empty())return;
@@ -369,9 +496,9 @@ struct App {
     void queue_note(std::string& status,const char* text,const druta::ui::SessionSnapshot& before,bool show_result) {
         status=text;queued_notes.push_back({&status,status,before.generation,before.completed_actions,show_result});
     }
-    void consume_annotation_completions() {
+    void consume_annotation_completions(const std::shared_ptr<const druta::ui::SessionSnapshot>& current) {
         using namespace druta::ui;
-        if(!session)return;const auto current=session->snapshot();
+        if(!session||!current)return;
         if(annotation_generation!=current->generation){annotation_commits={};annotation_generation=current->generation;annotation_action_log=0;annotation_status.clear();}
         for(const auto& event:current->annotation_completions){
             if(event.generation!=current->generation)continue;
@@ -388,120 +515,60 @@ struct App {
             session->acknowledge_annotation_completion(event.generation,event.event_id);
         }
     }
-    // Released 1.9.1 run()/select_gpu(): one read-only timing capture per
-    // adapter once a helper is known, so the tab opens filled. Read only: no
-    // hold, no load, no write; nothing is submitted without a helper. Classic
-    // only: Focused keeps its explicit Read timings.
-    druta::ui::TimingStartupRead timing_startup;
-    void consume_timing_startup_read() {
+    // Files of the Timings page: a driver to install, and saved timings.
+    void consume_timing_requests() {
         using namespace druta::ui;
-        if(!session||closing)return;
-        const auto snapshot=session->snapshot();
-        if(!want_timing_startup_read(timing_startup,snapshot->generation,snapshot->busy,snapshot->opening,snapshot->data.connected,snapshot->data.timings.get(),
-                                     view.presentation==Presentation::classic))return;
-        Command command;command.operation=Command::Operation::timings_read;
-        if(!submit_command(command,snapshot->generation))timing_startup.done=false;
-        else timing_reads.queued(snapshot->generation,snapshot->completed_actions);
-    }
-    // Released 1.9.1 _tim_busy is set by every timing read, not only the held
-    // capture: a Re-read, the startup read or an automatic read in flight
-    // consumes a P0 entry in Classic.
-    druta::ui::TimingReadFlight timing_reads;
-    // Released 1.9.1 poll_timing_profile: once the session's save finishes,
-    // Classic names the file it wrote, or the error, on the profile line.
-    struct TimingSaveWait{uint64_t generation=0,completed=0;std::string path;};
-    std::optional<TimingSaveWait> timing_save_wait;
-    void consume_timing_profile_save() {
-        using namespace druta::ui;
-        if(!timing_save_wait||!session)return;
-        const auto snapshot=session->snapshot();const auto wait=*timing_save_wait;
-        const auto outcome=timing_setup_action_state(*snapshot,wait.generation,wait.completed,Command::Operation::timings_save_profile);
-        if(outcome==TimingSetupActionState::waiting)return;
-        timing_save_wait.reset();
-        // Focused keeps its operation-log sentence; a stale or superseded result is not claimed.
-        if(view.presentation!=Presentation::classic||outcome==TimingSetupActionState::stale)return;
-        // Classic still shows 'Choose a timing profile file...' here; an outcome
-        // another action overtook is pointed at, not claimed.
-        if(outcome==TimingSetupActionState::superseded){
-            if(view.timings_view.profile_status=="Choose a timing profile file...")
-                note_timing_profile(view.timings_view,"Timing profile save finished; its result is in the operation log.",true);
-            return;
-        }
-        std::string error;
-        if(outcome==TimingSetupActionState::rejected){
-            const auto found=std::find_if(snapshot->log.begin(),snapshot->log.end(),[&](const LogEntry& e){return e.id==snapshot->last_action_log_id;});
-            error=found!=snapshot->log.end()?found->message:std::string("Timing profile save failed.");
-        }
-        note_timing_profile_saved(view.timings_view,outcome==TimingSetupActionState::accepted,wait.path,error);
-    }
-    // Released 1.9.1 _timings_worker files every stable capture whatever
-    // tab is shown; reads finishing on another page still reach the comparison.
-    // Classic only: Focused syncs while its Timings page is drawn, as before.
-    // Classic also counts completed timing actions: a later one ends what
-    // 'Revert edits' cleared from tw_result (released 1.9.1 tw_clear).
-    uint64_t timing_actions_seen=0;
-    void consume_timing_captures() {
-        if(!session||view.presentation!=druta::ui::Presentation::classic)return;
-        const auto snapshot=session->snapshot();
-        druta::ui::sync_timings_view(view.timings_view,snapshot->data.timings.get(),snapshot->generation);
-        if(snapshot->completed_actions!=timing_actions_seen){timing_actions_seen=snapshot->completed_actions;
-            if(snapshot->last_action_operation&&druta::ui::is_timing_operation(*snapshot->last_action_operation))++view.timings_view.timing_actions;}
-    }
-    druta::ui::TimingAutoCapture timing_auto;
-    uint64_t timing_auto_read=0,timing_auto_generation=0;
-    void consume_timing_auto() {
-        using namespace druta::ui;
-        if(!session||closing)return;
-        const auto snapshot=session->snapshot();
-        // Re-read was queued while drawing, after the previous tick.
-        if(view.timings_view.read_requested){view.timings_view.read_requested=false;timing_reads.queued_since_observed();}
-        const bool reading=timing_reads.observe(snapshot->generation,snapshot->completed_actions,snapshot->busy);
-        // Released 1.9.1 tim_busy: '  reading…' while a plain capture runs.
-        view.timings_view.read_in_flight=reading;
-        const bool enabled=timing_auto_capture_armed(view.timings_view,view.presentation==Presentation::classic) && view.timings_view.generation==snapshot->generation;
-        const bool paused=!policy.telemetry_enabled()||snapshot->paused;
-        if(!enabled||paused){timing_auto.observe(enabled,paused,{});return;}
-        // Classic follows released 1.9.1 timings_p0_watch: a P0 entry seen
-        // while a timing read runs is consumed (another command only
-        // defers it), and auto_wanted skips a clock that already
-        // has a top-band capture or a read within AUTO_MIN_GAP. Focused keeps
-        // its own gating.
-        const bool classic=view.presentation==Presentation::classic;
-        const auto& live_timings=snapshot->data.timings;
-        const auto busy=timing_auto_busy(classic,snapshot->busy,reading||
-            (live_timings&&(live_timings->capture_running||live_timings->capture_hold_pending||live_timings->capture_workload_pending)));
-        if(busy==TimingAutoBusy::defer||snapshot->opening||!snapshot->data.connected)return;
-        // These read the result of the last finished action; a new action now would take its place.
-        if(catalog_pending||capture_pending||i2c_save_waiting||weight_prepare_pending)return;
-        if(timing_auto_generation==snapshot->generation && timing_auto_read==snapshot->completed_reads)return;
-        timing_auto_generation=snapshot->generation;timing_auto_read=snapshot->completed_reads;
-        std::optional<TimingBandObservation> observation;
-        const auto& data=snapshot->data;const auto& timings=data.timings;
-        constexpr auto required=DC_T_MEM|DC_T_PSTATE|DC_T_MEM_OFF;
-        if(timings&&!timings->helper_token.empty()&&data.telemetry_valid&&
-           (data.telemetry.present&required)==required&&!(snapshot->telemetry_stale_mask&required)) {
-            TimingBandObservation sample;sample.target={snapshot->generation,data.identity.uuid,data.identity.slot,timings->helper_token};
-            sample.pstate=data.telemetry.pstate;sample.memory_mhz=data.telemetry.mem;
-            sample.memory_offset_raw=data.telemetry.mem_off;sample.top_memory_mhz=data.timing_top_memory_mhz;observation=sample;
-        }
-        TimingAutoGate gate;gate.busy=busy==TimingAutoBusy::consume;
-        gate.captured_top_band=[this](uint32_t mem){const auto& caps=view.timings_view.captures;
-            return std::any_of(caps.begin(),caps.end(),[&](const TimingCapture& c){return c.memory_mhz==mem&&c.top_band;});};
-        // This adapter's enumerated memory states, as the last read listed them.
-        if(timings)gate.exit_below_mhz=timing_auto_exit_below(timings->snapshot.memory_states);
-        if(timing_auto.observe(enabled,false,observation,classic?&gate:nullptr)) {
-            Command command;command.operation=Command::Operation::timings_read;
-            if(!submit_command(command,snapshot->generation))timing_auto.reset();
-            else{
-                timing_reads.queued(snapshot->generation,snapshot->completed_actions);
-                // Released 1.9.1 timings_p0_watch logs a receipt, for a user who walked away.
-                if(classic&&observation&&observation->memory_mhz){
-                    const auto& log=snapshot->log;
-                    view.classic_log_lines.push_back({log.empty()?0:log.back().id,timing_auto_capture_receipt(*observation->memory_mhz,observation->top_memory_mhz),true});
-                    if(view.classic_log_lines.size()>200)view.classic_log_lines.erase(view.classic_log_lines.begin());
-                }
+        const bool driver=view.timing_driver_requested, save=view.timing_save_profile_requested, load=view.timing_load_profile_requested;
+        view.timing_driver_requested=view.timing_save_profile_requested=view.timing_load_profile_requested=false;
+        if(!session||(!driver&&!save&&!load))return;
+        const auto before=session->snapshot();
+        const auto say=[&](std::string text,bool ok){
+            const auto now=session->snapshot();
+            sync_timings_view(view.timings_view,now->data.timings.get(),now->generation);
+            note_timings(view.timings_view,now->data.timings.get(),std::move(text),ok);
+        };
+        wchar_t path[32768]{};OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);
+        dialog.hwndOwner=window;dialog.lpstrFile=path;dialog.nMaxFile=static_cast<DWORD>(std::size(path));
+        dialog.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
+        std::wstring title,folder;
+        try {
+            if(driver){
+                title=dialog_text("Select nvtune's driver (nvtunedrv.sys)");
+                dialog.lpstrFilter=L"nvtunedrv.sys\0nvtunedrv.sys\0*.sys\0*.sys\0\0";
+            }else{
+                if(!before->data.timings||!before->data.timings->snapshot.ok)throw std::runtime_error(tr("The timings of this card have not been read yet."));
+                if(save&&!before->data.timings->snapshot.top_band)throw std::runtime_error(tr("The timings on the page were not read at P0. Force P0 and press Refresh first."));
+                title=dialog_text(save?"Save timings":"Load timings");
+                dialog.lpstrFilter=L"*.json\0*.json\0\0";dialog.lpstrDefExt=L"json";
+                folder=(std::filesystem::path(discover_profile_directories().front().path)/L"timings").wstring();
+                std::error_code ignored;std::filesystem::create_directories(folder,ignored);
+                dialog.lpstrInitialDir=folder.c_str();
+                if(save)wcscpy_s(path,L"timings.json");
             }
-        }
+            dialog.lpstrTitle=title.c_str();
+            if(save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog)){
+                const auto current=session->snapshot();
+                if(current->generation!=before->generation)throw std::runtime_error(tr("Another card was selected while the file was chosen."));
+                if(load){
+                    const auto document=read_card_profile(path,*session);
+                    if(!current->data.timings)throw std::runtime_error(tr("The timings of this card have not been read yet."));
+                    sync_timings_view(view.timings_view,current->data.timings.get(),current->generation);
+                    load_timing_values(view.timings_view,*current->data.timings,document);
+                }else{
+                    Command command;
+                    command.operation=driver?Command::Operation::timings_start_driver:Command::Operation::timings_save_profile;
+                    if(driver)command.timing_driver_path=path;
+                    else{
+                        command.profile_path=path;
+                        auto request=std::make_shared<TimingEditorRequest>();request->fields=view.timings_view.edits;
+                        command.timing_editor=std::move(request);
+                    }
+                    view.timings_view.notice.clear();
+                    if(!submit_command(command,before->generation))throw std::runtime_error(tr("Druta is busy with another action. Try again in a moment."));
+                }
+            }else if(const auto error=CommDlgExtendedError())say(std::string(tr("The file dialog failed"))+" ("+std::to_string(error)+").",false);
+        }catch(const std::exception& error){say(error.what(),false);}
+        policy.note_activity(now_seconds());
     }
     static std::string path_utf8(const std::wstring& path) {
         const int length=WideCharToMultiByte(CP_UTF8,0,path.data(),static_cast<int>(path.size()),nullptr,0,nullptr,nullptr);
@@ -742,16 +809,6 @@ struct App {
             view.toolbar_save_status = "Capturing current settings...";
         } catch (const std::exception& e) { view.toolbar_save_status = e.what(); }
     }
-    void consume_toolbar_save_preferences() {
-        const auto change = view.toolbar_save_preference_change;
-        if (!change.scope && !change.destination_changed) return;
-        view.toolbar_save_preference_change = {};
-        try {
-            view.quick_profiles = druta::ui::remember_toolbar_save_preferences(druta::ui::quick_profile_settings_path(), change);
-        } catch (const std::exception& e) {
-            view.toolbar_save_status = std::string("Could not remember the Save selection: ") + e.what();
-        }
-    }
     void poll_toolbar_save() {
         using namespace druta::ui;
         if (!toolbar_capture || !session) return;
@@ -766,7 +823,7 @@ struct App {
             if (capture->operation != pending.operation || !capture->document)
                 throw std::runtime_error(capture->message.empty() ? "Profile capture failed" : capture->message);
             const auto result = save_toolbar_profile(discover_profile_directories().front(), quick_profile_settings_path(),
-                pending.request, *capture->document, pending.uuid, pending.pci_slot, capture->omitted_derived_currents);
+                pending.request, *capture->document, {pending.uuid, pending.pci_slot}, capture->omitted_derived_currents);
             auto& bar = view.classic_profile_bar;
             bar.selected = ViewState::ClassicProfileBar::Selection{live->generation, result.entry.id,
                 result.entry.name, *result.entry.document, result.entry.description.targets == std::vector<std::string>{"annotation:power"}};
@@ -774,12 +831,10 @@ struct App {
             bar.status.clear();
             if (result.slots) view.quick_profiles = *result.slots;
             view.toolbar_save_status = "Saved " + result.entry.name;
-            if (result.slots && pending.request.slot) view.toolbar_save_status += " to slot " + std::to_string(*pending.request.slot + 1);
+            if (result.slots) view.toolbar_save_status += " to slot " + std::to_string(pending.request.slot + 1);
             if (!result.notice.empty()) view.toolbar_save_status += "; " + result.notice;
-            if (!result.settings_error.empty()) {
-                view.toolbar_save_status += pending.request.slot ? ". Slot assignment failed: " : ". Could not remember the Save selection: ";
-                view.toolbar_save_status += result.settings_error;
-            }
+            if (!result.settings_error.empty())
+                view.toolbar_save_status += ". Slot assignment failed: " + result.settings_error;
             session->note(result.settings_error.empty(), view.toolbar_save_status);
             refresh_profile_library(true);
         } catch (const std::exception& e) {
@@ -796,18 +851,27 @@ struct App {
         view.quick_profile_assignment.reset();
         try {
             view.quick_profiles = druta::ui::assign_quick_profile(druta::ui::quick_profile_settings_path(),
-                view.profile_catalog_view.library, slot, id);
+                view.profile_catalog_view.library, slots_card, slot, id);
             view.quick_profile_status.clear();
         } catch (const std::exception& e) { view.quick_profile_status = e.what(); }
     }
     bool reload_quick_settings = true;
+    druta::ui::QuickProfileCard slots_card; // the card whose five slots are shown
     void poll_profile_library() {
         using namespace druta::ui;
+        if (const auto live = session ? session->snapshot() : nullptr) {
+            const QuickProfileCard card{live->data.identity.uuid, live->selected_slot};
+            if (!(card == slots_card)) {
+                slots_card = card;
+                view.quick_profiles = {};
+                reload_quick_settings = true;
+            }
+        }
         if (reload_quick_settings && !startup_hidden) {
             reload_quick_settings = false;
             try {
-                // Read preferences before the first frame and when returning from another GPU window.
-                auto settings = load_quick_profiles(quick_profile_settings_path(), {});
+                // Read the slots before the first frame, for another card and when returning from another GPU window.
+                auto settings = load_quick_profiles(quick_profile_settings_path(), view.profile_catalog_view.library, slots_card);
                 const bool slots_changed = view.quick_profiles.ids != settings.ids;
                 view.quick_profiles = std::move(settings);
                 if (slots_changed && view.quick_library_requested) refresh_profile_library(true);
@@ -817,7 +881,7 @@ struct App {
             try{
                 record_profile_library(view.profile_catalog_view,library_read.get());
                 try {
-                    view.quick_profiles = load_quick_profiles(quick_profile_settings_path(), view.profile_catalog_view.library);
+                    view.quick_profiles = load_quick_profiles(quick_profile_settings_path(), view.profile_catalog_view.library, slots_card);
                     view.quick_profile_status.clear();
                 } catch (const std::exception& e) { view.quick_profile_status = e.what(); }
                 if(library_read_for_history&&history_stage_generation){
@@ -896,6 +960,8 @@ struct App {
         auto& bar=view.classic_profile_bar;
         using ApplyState=ViewState::ClassicProfileBar::ApplyState;
         const auto snapshot=session->snapshot();
+        // The main loop does this too, but it stands still while the window is dragged.
+        consume_annotation_completions(snapshot);
         sync_profile_catalog_generation(workspace,snapshot->generation);
         if(catalog_pending) {
             if(snapshot->generation!=catalog_pending->generation) catalog_pending.reset();
@@ -931,6 +997,7 @@ struct App {
                 if(pending.operation==Command::Operation::apply_catalog_profile)refresh_profile_library();
             }
         }
+        consume_bios_clocks(*snapshot);
         const auto intents=std::move(view.profile_catalog_intents); view.profile_catalog_intents.clear();
         for(const auto& intent:intents) try {
             if(intent.operation==ProfileCatalogIntent::Operation::stage_newest_history){
@@ -950,7 +1017,7 @@ struct App {
                 if(intent.operation==ProfileCatalogIntent::Operation::save_named){
                     const auto directories=discover_profile_directories();const auto destination=std::find_if(directories.begin(),directories.end(),[](const auto& d){return d.writable;});
                     if(destination==directories.end())throw std::runtime_error("Native profile storage unavailable");
-                    command.profile_path=profile_library_named_path(*destination,intent.name);
+                    command.profile_path=profile_library_typed_path(*destination,intent.name);
                 }else if(!selected_profile_path(true,snapshot->generation,command.profile_path))continue;
                 auto queued=command;
                 if(command.operation==Command::Operation::i2c_save_profile)queued.operation=Command::Operation::i2c_prepare_profile;
@@ -984,7 +1051,7 @@ struct App {
                 continue;
             }
             if(intent.operation==ProfileCatalogIntent::Operation::preflight || intent.operation==ProfileCatalogIntent::Operation::apply) {
-                if(catalog_pending) throw std::runtime_error("A profile operation is still running.");
+                if(catalog_pending||bios_clock_wait||view.bios_clock_prompt||bios_clock_handoff) throw std::runtime_error("A profile operation is still running.");
                 const bool applying=intent.operation==ProfileCatalogIntent::Operation::apply;
                 const bool from_toolbar=intent.toolbar_generation.has_value();
                 const auto before=session->snapshot();
@@ -994,6 +1061,10 @@ struct App {
                         throw std::runtime_error("GPU session changed. Choose the profile again.");
                     if(!view.controls_unlocked && !bar.selected->metadata_only)
                         throw std::runtime_error("Unlock controls to apply this profile.");
+                }
+                if(applying && defer_for_bios_clocks(intent,*before)) {
+                    if(!from_toolbar) workspace.status="Comparing the BIOS clocks...";
+                    continue;
                 }
                 Command command;
                 command.operation=applying?Command::Operation::apply_catalog_profile:Command::Operation::preflight_catalog_profile;
@@ -1073,10 +1144,11 @@ struct App {
         policy.note_activity(now_seconds());
     }
 
-    void pause() {
-        policy.set_explicit_pause(true, now_seconds());
-        if (session) session->set_paused(true);
-        ShowWindow(window, SW_MINIMIZE);
+    // Applies the view's refresh choices; Monitoring off stops polls, not the window.
+    void follow_refresh_choices() {
+        policy.set_always_refresh(view.always_refresh, now_seconds());
+        policy.set_monitoring(view.monitoring, now_seconds());
+        if (session) session->set_paused(!policy.telemetry_enabled());
     }
     void restore() {
         if (startup_hidden) {
@@ -1088,7 +1160,7 @@ struct App {
         policy.set_minimized(false, now_seconds());
         policy.set_explicit_pause(false, now_seconds());
         policy.note_activity(now_seconds());
-        if (session) druta::ui::StartupProfileLaunch::resume(*session);
+        if (session && policy.telemetry_enabled()) druta::ui::StartupProfileLaunch::resume(*session);
         SetForegroundWindow(window);
     }
     void request_close(bool for_device_restart=false) {
@@ -1137,6 +1209,7 @@ struct App {
                     case druta::ui::Page::timings:page=L"timings";break;
                     case druta::ui::Page::rails:page=L"rails";break;
                     case druta::ui::Page::i2c:page=L"i2c";break;
+                    case druta::ui::Page::bios:page=L"bios";break;
                     default:break;
                     }
                     arguments.insert(arguments.end(),{L"--page",page});
@@ -1289,6 +1362,15 @@ struct App {
         else if(receipt.is_pascal_clocks() && operation!=PowerWeightOperation::verify)
             restart_device_target(*current,why,view.app_actions.administrator);
         const bool clock_apply=receipt.is_pascal_clocks() && operation==PowerWeightOperation::apply;
+        const auto resume_path=bios_clock_resume_path();
+        if(why.empty()) {
+            (void)take_bios_clock_resume(resume_path);
+            if(bios_clock_handoff) try {
+                auto rest=*bios_clock_handoff;
+                rest.receipt=receipt.id;
+                write_bios_clock_resume(resume_path,rest);
+            } catch(const std::exception& e) {why=std::string("The rest of the profile could not be kept for after the restart: ")+e.what();}
+        }
         if(!why.empty()) {
             if(clock_apply) {
                 try{cancel_unused_clock_preparation(receipt);}
@@ -1308,7 +1390,9 @@ struct App {
         // Gates this window has not yet turned back on stay wanted for the same adapter.
         if(mode_restore&&mode_restore->targets(receipt.identity.slot,receipt.uuid))
             request.modes=request.modes|mode_restore->pending();
+        request.modes.max_clock=max_clock.wanted()||max_clock_at_start;
         if(!launch_power_weight_host(request,why)) {
+            (void)take_bios_clock_resume(resume_path);
             if(clock_apply)canceled_clock_refresh=app_target(*current);
             throw std::runtime_error(why);
         }
@@ -1326,18 +1410,33 @@ struct App {
     druta::ui::overrides::EditorActions override_actions;
     std::shared_ptr<OverrideJob> override_job;
     uint64_t override_generation = 0;
+    // The finished actions whose results consume_actions() has seen, and the automatic tasks among all of them.
+    uint64_t consumed_actions = 0, automatic_tasks = 0;
     std::shared_ptr<OverrideJob> definitions_job;
     uint64_t definitions_generation = 0;
     bool definitions_wanted = false;
+    // The BIOS and driver setting changes still active after Reset controls; null without a question.
+    druta::ui::overrides::Json reset_receipt;
+    std::shared_ptr<OverrideJob> reset_job;
+    uint64_t reset_generation = 0, reset_answered = 0;
+    bool reset_wanted = false;
+    // The hold at the highest V/F point that belongs to Boost Lock+.
+    druta::ui::MaxClockFollow max_clock;
+    std::optional<uint64_t> boost_lock_generation;
+    bool boost_lock_on = false, max_clock_at_start = false, steady_clock = false;
+    bool max_clock_asked = false; // by the restart that opened this window; Temp Boost alone takes no hold
+    std::shared_ptr<OverrideJob> boost_lock_job;
+    bool boost_lock_check = false;
 
     std::shared_ptr<OverrideJob> begin_job(std::function<void(const std::string&)> fail, const char* done,
-                                           std::function<void(OverrideJob&, dc_gpu*)> work) {
+                                           std::function<void(OverrideJob&, dc_gpu*)> work, bool captures = false, bool automatic = false) {
         using namespace druta::ui;
         const auto current = session ? session->snapshot() : nullptr;
         auto job = std::make_shared<OverrideJob>();
         job->fail = fail;
         Command command;
         command.operation = Command::Operation::gpu_task;
+        command.enabled = captures;
         command.task = std::make_shared<const GpuTask>([job, done, work = std::move(work)](dc_gpu* gpu) -> std::string {
             try {
                 work(*job, gpu);
@@ -1349,10 +1448,11 @@ struct App {
             }
         });
         if (current) job->completed_actions = current->completed_actions;
-        if (!current || closing || !session->submit(std::move(command), current->generation)) {
+        if (!current || closing || !session->submit(std::move(command), current->generation, automatic)) {
             fail("Wait for the selected GPU, then try again.");
             return nullptr;
         }
+        if (automatic) ++automatic_tasks;
         return job;
     }
     void collect_job(std::shared_ptr<OverrideJob>& pending) {
@@ -1364,14 +1464,107 @@ struct App {
         if (job->deliver) job->deliver();
         else job->fail("The read did not finish. Try again.");
     }
-    void begin_override_job(std::function<void(OverrideJob&, dc_gpu*)> work) {
+    void begin_override_job(std::function<void(OverrideJob&, dc_gpu*)> work, bool captures = false, bool automatic = false) {
         if (auto job = begin_job([this](const std::string& message) { overrides.set_error(message); },
-                                 "BIOS and driver setting overrides read.", std::move(work)))
+                                 "BIOS and driver setting overrides read.", std::move(work), captures, automatic))
             override_job = std::move(job);
     }
-    // Closes Druta; the helper changes the registry, restarts the GPU and opens Druta again.
-    void launch_override(const druta::ui::overrides::Json& receipt, bool restore, uint64_t generation,
+    // The restart makes the driver forget the clocks and limits, so they are read first and set again after it.
+    struct OverrideLaunch {
+        druta::ui::overrides::Json receipt;
+        druta::ui::overrides::HelperAction action;
+        uint64_t generation = 0, actions = 0;
+        std::function<void(const std::string&)> fail;
+    };
+    std::optional<OverrideLaunch> override_launch;          // while they are read
+    std::optional<druta::ui::TuneResume> tune_resume;       // from the window before the restart
+    std::optional<double> tune_ratio;                       // the XBAR/SYS ratio of it, which no profile holds
+    bool tune_ratio_asked = false;
+    std::wstring tune_resume_path() const {
+        return state_directory.empty() ? std::wstring{} : (state_directory / L"restart-tune.json").wstring();
+    }
+    void launch_override(const druta::ui::overrides::Json& receipt, druta::ui::overrides::HelperAction action, uint64_t generation,
                          const std::function<void(const std::string&)>& fail) {
+        using namespace druta::ui;
+        (void)take_tune_resume(tune_resume_path());
+        // Reset controls wants the card's own settings, and another BIOS has its own clocks.
+        const bool keeps = action != overrides::HelperAction::restore_all && !tune_resume_path().empty() &&
+                           overrides::member(receipt, overrides::kBiosFileChanges).empty();
+        if (const auto current = session ? session->snapshot() : nullptr; keeps && current && !closing && !view.select_slot) try {
+            auto command = profile_capture_request(ProfileScope::full_tune, view, *current);
+            command.return_captured_profile = true;
+            if (generation == current->generation && session->submit(std::move(command), generation, true)) {
+                override_launch = OverrideLaunch{receipt, action, generation, current->completed_actions, fail};
+                return;
+            }
+        } catch (const std::exception&) {}  // the change itself does not need them
+        start_override(receipt, action, generation, fail);
+    }
+    void poll_override_launch() {
+        using namespace druta::ui;
+        if (!override_launch) return;
+        const auto current = session->snapshot();
+        const bool same = !closing && !view.select_slot && current->generation == override_launch->generation;
+        if (same && (current->busy || current->completed_actions <= override_launch->actions)) return;
+        const auto launch = std::move(*override_launch);
+        override_launch.reset();
+        if (!same) return launch.fail("The selected GPU changed. Read its settings again.");
+        const auto& capture = current->profile_capture;
+        if (capture && capture->action > launch.actions && capture->operation == Command::Operation::save_full_profile && capture->document) try {
+            TuneKeep keep;
+            for (const auto& change : overrides::member(launch.receipt, "changes").items())
+                if (change.key().rfind("power", 0) == 0) keep.power = false;
+            keep.voltage = overrides::member(launch.receipt, "startup_changes").empty();
+            const auto tune = tune_for_restart(*capture->document, *current, keep);
+            if (!tune.empty()) write_tune_resume(tune_resume_path(), tune);
+        } catch (const std::exception& e) { session->note(false, std::string("the clocks will not be set again after the GPU restart: ") + e.what()); }
+        start_override(launch.receipt, launch.action, launch.generation, launch.fail);
+    }
+    void consume_tune_resume() {
+        using namespace druta::ui;
+        if ((!tune_resume && !tune_ratio) || closing || mode_restore || startup_launch.pending() || !weight_initial_receipt.empty()) return;
+        const auto now = session->snapshot();
+        if (now->opening || now->busy || !now->data.connected) return;
+        if (tune_resume) {
+            auto tune = std::move(*tune_resume);
+            tune_resume.reset();
+            if (view.select_slot || tune.slot != now->selected_slot || tune.uuid != now->data.identity.uuid) return;
+            std::string left;
+            for (const auto& name : fit_tune(tune, *now)) left += (left.empty() ? "" : ", ") + name;
+            if (!left.empty()) session->note(false, "not set again after the GPU restart, because this card does not accept it now: " + left);
+            tune_ratio = tune.xbar_ratio;
+            tune_ratio_asked = false;
+            if (tune.document.is_null()) return;
+            StartupProfile profile{"restart", "settings from before the GPU restart", tune.uuid, tune.slot, tune.document};
+            profile.after_restart = true;
+            try { profile.xoc = startup_xoc(tune.document, *now) || tune_ratio; }
+            catch (const std::exception& e) { session->note(false, std::string("your settings were not set again: ") + e.what()); return; }
+            startup_launch.start(*session, std::move(profile), false);
+            return;
+        }
+        const auto& rows = now->data.advanced_controls;
+        const auto row = std::find_if(rows.begin(), rows.end(), [](const auto& one) { return one.id.kind == AdvancedKind::xbar_ratio; });
+        Command command;
+        if (row != rows.end() && !(now->data.xoc_known && now->data.xoc_enabled) && !tune_ratio_asked) {
+            tune_ratio_asked = true;
+            command.operation = Command::Operation::set_xoc;
+            command.enabled = true;
+            if (session->submit(std::move(command), now->generation, true)) return;
+        }
+        const double ratio = *std::exchange(tune_ratio, std::nullopt);
+        if (row != rows.end()) {
+            command = {};
+            command.operation = Command::Operation::apply;
+            command.advanced = row->id;
+            command.expected_binding = row->binding;
+            command.value = ratio;
+            if (session->submit(std::move(command), now->generation, true)) return;
+        }
+        session->note(false, "the XBAR/SYS ratio was not set again after the GPU restart");
+    }
+    // Closes Druta; the helper changes the registry, restarts the GPU and opens Druta again.
+    void start_override(const druta::ui::overrides::Json& receipt, druta::ui::overrides::HelperAction action, uint64_t generation,
+                        const std::function<void(const std::string&)>& fail) {
         using namespace druta::ui;
         try {
             const auto current = session ? session->snapshot() : nullptr;
@@ -1381,28 +1574,37 @@ struct App {
                 throw std::runtime_error("The selected GPU changed. Read its settings again.");
             if (!restart_device_target(*current, why, view.app_actions.administrator)) throw std::runtime_error(why);
             std::vector<std::wstring> relaunch{view.presentation == Presentation::classic ? L"--classic" : L"--focused",
-                                               L"--page", L"advanced"};
+                                               L"--page", view.page == Page::daily ? L"daily"
+                                                          : view.presentation != Presentation::classic ? L"bios" : L"advanced"};
             SessionModes modes{current->data.xoc_known && current->data.xoc_enabled,
                                current->data.rail_mode_known && current->data.rail_mode_enabled, current->data.i2c.gate};
             if (mode_restore && mode_restore->targets(current->selected_slot, current->data.identity.uuid))
                 modes = modes | mode_restore->pending();
+            overrides::WindowsHost host;
+            const auto boost = action == overrides::HelperAction::apply ? overrides::new_boost(receipt, host) : overrides::Json();
+            modes.max_clock = max_clock.wanted() || max_clock_at_start ||
+                (!boost.is_null() && overrides::member(boost, overrides::kTemperatureOnly) != true);
             // The modes return only to a card that can be recognised again.
             if (const std::string& uuid = current->data.identity.uuid; !uuid.empty()) {
                 if (modes.xoc) relaunch.push_back(L"--restore-xoc");
                 if (modes.rail_limits) relaunch.push_back(L"--restore-rail-limits");
                 if (modes.i2c_rail) relaunch.push_back(L"--restore-i2c-rail");
+                if (modes.max_clock) relaunch.push_back(L"--restore-max-clock");
                 relaunch.insert(relaunch.end(), {L"--expect-uuid", std::wstring(uuid.begin(), uuid.end())});
             }
-            overrides::launch_helper(receipt, restore, relaunch);
+            overrides::launch_helper(receipt, action, relaunch);
             request_close();
-        } catch (const std::exception& error) { fail(overrides::readable(error)); }
+        } catch (const std::exception& error) {
+            (void)take_tune_resume(tune_resume_path());
+            fail(overrides::readable(error));
+        }
     }
     // The voltage policy offset definitions: a change of the override engine with its controls
     // beside the offsets.
-    void begin_definitions_job(const char* done, std::function<void(OverrideJob&, dc_gpu*)> work) {
+    void begin_definitions_job(const char* done, std::function<void(OverrideJob&, dc_gpu*)> work, bool captures = false) {
         view.voltage_tables_view.status.clear();
         auto job = begin_job([this](const std::string& message) { view.voltage_tables_view.status = message; },
-                             done, std::move(work));
+                             done, std::move(work), captures);
         if (job) definitions_job = std::move(job);
     }
     void show_definitions(const druta::ui::overrides::ScaffoldStatus& status) {
@@ -1420,8 +1622,8 @@ struct App {
             overrides::Json edit;
             edit[overrides::kScaffoldChanges] = "all";
             const overrides::Json receipt = overrides::prepare(gpu, edit, host);
-            job.deliver = [this, fail = job.fail, receipt] { launch_override(receipt, false, definitions_generation, fail); };
-        });
+            job.deliver = [this, fail = job.fail, receipt] { launch_override(receipt, overrides::HelperAction::apply, definitions_generation, fail); };
+        }, true);
     }
     void remove_definitions() {
         using namespace druta::ui;
@@ -1431,7 +1633,7 @@ struct App {
             job.deliver = [this, fail = job.fail, status] {
                 show_definitions(status);
                 if (status.receipt.is_null()) fail("The offset definitions cannot be removed now.");
-                else launch_override(status.receipt, true, definitions_generation, fail);
+                else launch_override(status.receipt, overrides::HelperAction::restore, definitions_generation, fail);
             };
         });
     }
@@ -1451,30 +1653,124 @@ struct App {
             job.deliver = [this, status = overrides::scaffold_status(gpu, host)] { show_definitions(status); };
         });
     }
-    void draw_overrides() {
+    // Reset controls puts back what lasts until the GPU restarts. The changes of the override engine
+    // need that restart, so they are offered afterwards.
+    // The views take the result of an action from the drawn snapshot. What follows by itself waits for that.
+    bool result_drawn(const druta::ui::SessionSnapshot& current) const {
+        return view.live && !view.live->busy && view.live->completed_actions == current.completed_actions;
+    }
+    void update_reset_question() {
+        using namespace druta::ui;
+        const auto current = session->snapshot();
+        if (reset_generation != current->generation) {
+            reset_generation = current->generation;
+            reset_answered = current->completed_actions;
+            reset_job.reset();
+            reset_receipt = nullptr;
+            reset_wanted = false;
+        }
+        if (current->last_action_operation == Command::Operation::reset_controls && current->completed_actions != reset_answered) {
+            reset_answered = current->completed_actions;
+            reset_wanted = true;
+        }
+        collect_job(reset_job);
+        if (!reset_wanted || reset_job || !result_drawn(*current) || current->busy || current->opening || !current->data.connected) return;
+        reset_job = begin_job([](const std::string&) {}, "Active BIOS and driver setting changes checked.",
+                              [this](OverrideJob& job, dc_gpu* gpu) {
+            overrides::WindowsHost host;
+            auto data = std::make_shared<overrides::EditorData>(overrides::read_recovery(gpu, host));
+            const std::string why = data->error(overrides::Part::receipt);
+            if (!why.empty()) throw std::runtime_error(why);
+            job.deliver = [this, data] { reset_receipt = std::move(data->receipt); };
+        });
+        reset_wanted = !reset_job;
+    }
+    druta::ui::overrides::Json boost_lock_receipt(const druta::ui::SessionSnapshot& current) {
+        using namespace druta::ui;
+        if (current.data.clock_architecture == 10u) try {
+            overrides::WindowsHost host;
+            return overrides::active_change(host, current.selected_slot, overrides::kBoostLock);
+        } catch (const std::exception&) {}  // the editor reports what it cannot read
+        return nullptr;
+    }
+    void boost_lock_found(const druta::ui::SessionSnapshot& current, const druta::ui::overrides::Json& receipt) {
+        using namespace druta::ui;
+        boost_lock_on = overrides::fixes_core_curve(receipt);
+        const bool holds = max_clock_asked || overrides::member(receipt, overrides::kTemperatureOnly) != true;
+        if (std::exchange(max_clock_at_start, false) && boost_lock_on && holds) max_clock.start(current.generation);
+    }
+    void update_max_clock() {
+        using namespace druta::ui;
+        const auto current = session->snapshot();
+        if (closing || current->opening || current->busy || !current->data.connected || !result_drawn(*current)) return;
+        if (current->completed_actions != consumed_actions) return; // while the window is dragged, the main loop has not used the result
+        if (boost_lock_generation != current->generation) {
+            boost_lock_generation = current->generation;
+            boost_lock_on = false;
+            boost_lock_job.reset();
+            const overrides::Json receipt = boost_lock_receipt(*current);
+            // The driver may have started again without it since: only the running BIOS tells.
+            boost_lock_check = overrides::member(receipt, overrides::kOneStart) == true;
+            if (!boost_lock_check) boost_lock_found(*current, receipt);
+        }
+        collect_job(boost_lock_job);
+        if (boost_lock_job) return;
+        if (boost_lock_check) {
+            boost_lock_job = begin_job([](const std::string&) {}, "Boost Lock+ checked.", [this](OverrideJob& job, dc_gpu* gpu) {
+                overrides::WindowsHost host;
+                overrides::end_unloaded(gpu, host);
+                job.deliver = [this] {
+                    const auto now = session->snapshot();
+                    boost_lock_found(*now, boost_lock_receipt(*now));
+                };
+            }, false, true);
+            boost_lock_check = !boost_lock_job;
+            return;
+        }
+        // Gates and profiles of the start come first: they may bring a lock of their own.
+        if (mode_restore || startup_launch.pending() || tune_resume || tune_ratio || !weight_initial_receipt.empty()) return;
+        const auto bound = max_clock.due(*current, boost_lock_on, !view.select_slot && view.commands.empty(), steady_clock, view.controls_unlocked);
+        if (!bound) return;
+        Command command;
+        command.operation = Command::Operation::hold_max_point;
+        command.value = *bound;
+        command.enabled = steady_clock;
+        // On its own when it only brings a hold back that made way.
+        if (session->submit(std::move(command), current->generation, current->data.tuning.yielded)) max_clock.submitted(*current);
+    }
+    enum class OverrideView { editor, limits, compact_limits };
+    void draw_overrides(OverrideView shown) {
         using namespace druta::ui;
         const auto current = session ? session->snapshot() : nullptr;
         const uint64_t generation = current ? current->generation : 0;
         const bool ready = current && current->data.connected && !current->opening && !closing && !view.select_slot;
+        // This runs while drawing. An automatic read must not take the place of the last action before its result is used.
+        const bool settled = current && current->completed_actions == consumed_actions;
+        if (!settled) policy.note_activity(now_seconds()); // the next frame can read
         if (override_generation != generation) {
             overrides = overrides::Editor{};
             override_job.reset();
             override_generation = 0;
-            if (ready && !current->busy) { // find what Restore would undo
+            if (ready && settled && !current->busy) { // find what Restore would undo
                 override_generation = generation;
                 overrides.begin(overrides::Editor::State::reading);
                 begin_override_job([this](OverrideJob& job, dc_gpu* gpu) {
                     overrides::WindowsHost host;
                     auto data = std::make_shared<overrides::EditorData>(overrides::read_recovery(gpu, host));
                     job.deliver = [this, data] { overrides.set_data(std::move(*data)); };
-                });
+                }, false, true);
             }
         }
         collect_job(override_job);
         override_actions.administrator = view.app_actions.administrator;
         override_actions.unlocked = view.controls_unlocked;
         override_actions.busy = !ready || current->busy;
-        overrides::draw_editor(overrides, override_actions);
+        override_actions.settled = settled;
+        const auto held = current ? held_max_point(current->data) : std::nullopt;
+        override_actions.held_max = held ? std::optional(overrides::HeldMaximum{held->freq_mhz, held->volt_mv, current->data.tuning.steady}) : std::nullopt;
+        override_actions.keep_steady = steady_clock;
+        if (shown == OverrideView::editor) overrides::draw_editor(overrides, override_actions);
+        else overrides::draw_bios_limits(overrides, override_actions, shown == OverrideView::compact_limits);
     }
     void connect_overrides() {
         using namespace druta::ui;
@@ -1483,22 +1779,60 @@ struct App {
                 overrides::WindowsHost host;
                 auto data = std::make_shared<overrides::EditorData>(overrides::read_editor(gpu, host));
                 job.deliver = [this, data] { overrides.set_data(std::move(*data)); };
-            });
+            }, false, override_actions.quiet);
         };
         override_actions.prepare = [this](overrides::Json edit) {
             begin_override_job([this, edit = std::move(edit)](OverrideJob& job, dc_gpu* gpu) {
                 overrides::WindowsHost host;
                 auto receipt = std::make_shared<overrides::Json>(overrides::prepare(gpu, edit, host));
                 job.deliver = [this, receipt] { overrides.set_prepared(std::move(*receipt)); };
-            });
+            }, true);
         };
-        const auto launch = [this](const overrides::Json& receipt, bool restore) {
-            launch_override(receipt, restore, override_generation,
+        override_actions.lock_max = [this] {
+            Command command;
+            command.operation = Command::Operation::hold_max_point;
+            command.enabled = steady_clock;
+            view.commands.push_back(std::move(command));
+        };
+        // A hold that is there takes the setting over, see update_max_clock().
+        override_actions.set_steady = [this](bool on) {
+            steady_clock = on;
+            if (!state_directory.empty()) try { save_steady_setting(state_directory / L"steady-clock.json", on); }
+            catch (const std::exception& e) { session->note(false, std::string("could not save the steady clock setting: ") + e.what()); }
+        };
+        override_actions.choose_bios = [this] {
+            wchar_t path[32768] = L"";
+            OPENFILENAMEW dialog{};
+            dialog.lStructSize = sizeof(dialog);
+            dialog.hwndOwner = window;
+            dialog.lpstrFilter = L"*.rom;*.bin\0*.rom;*.bin\0*.*\0*.*\0\0";
+            dialog.lpstrFile = path;
+            dialog.nMaxFile = static_cast<DWORD>(std::size(path));
+            const std::wstring title = dialog_text("Choose BIOS file");
+            dialog.lpstrTitle = title.c_str();
+            dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            const uint64_t generation = override_generation;
+            const bool chosen = GetOpenFileNameW(&dialog) != FALSE;
+            policy.note_activity(now_seconds());
+            if (chosen && generation == override_generation)
+                overrides.set_bios_file(std::filesystem::path(path).u8string());
+        };
+        const auto launch = [this](const overrides::Json& receipt, overrides::HelperAction action) {
+            launch_override(receipt, action, override_generation,
                             [this](const std::string& message) { overrides.set_error(message); });
         };
-        override_actions.apply = [launch](overrides::Json receipt) { launch(receipt, false); };
-        override_actions.restore = [launch](overrides::Json receipt) { launch(receipt, true); };
-        view.draw_overrides = [this] { draw_overrides(); };
+        override_actions.apply = [launch](overrides::Json receipt) { launch(receipt, overrides::HelperAction::apply); };
+        override_actions.restore = [launch](overrides::Json receipt) { launch(receipt, overrides::HelperAction::restore); };
+        view.draw_overrides = [this] { draw_overrides(OverrideView::editor); };
+        view.draw_bios_limits = [this](bool compact) { draw_overrides(compact ? OverrideView::compact_limits : OverrideView::limits); };
+        view.draw_reset_question = [this] {
+            const auto current = session ? session->snapshot() : nullptr;
+            const bool ready = current && current->data.connected && !current->busy && !current->opening && !closing && !view.select_slot;
+            overrides::draw_reset_question(reset_receipt, ready, view.app_actions.administrator, [this](overrides::Json receipt) {
+                launch_override(receipt, overrides::HelperAction::restore_all, reset_generation,
+                                [this](const std::string& message) { view.app_actions.status = message; });
+            });
+        };
     }
     void consume_power_weights() {
         using namespace druta::ui;
@@ -1507,7 +1841,7 @@ struct App {
         if(canceled_clock_refresh) {
             if(!app_target_matches(*canceled_clock_refresh,*current))canceled_clock_refresh.reset();
             else if(!current->busy&&!current->opening&&!view.select_slot) {
-                Command read;read.operation=view.page==Page::timings?Command::Operation::pascal_timing_read:Command::Operation::pascal_clock_read;
+                Command read;read.operation=view.page==Page::timings||(view.page==Page::bios&&!view.firmware_timings.changes.empty())?Command::Operation::pascal_timing_read:Command::Operation::pascal_clock_read;
                 if(session->submit(read,current->generation,true)) {
                     view.power_weights_saved.reset();
                     canceled_clock_refresh.reset();
@@ -1520,10 +1854,14 @@ struct App {
         if(!weight_initial_receipt.empty()&&!current->opening&&!current->busy){
             sync_power_weights_view(view.power_weights_view,current->data.power_weights.get(),current->generation);
             const auto id=std::move(weight_initial_receipt);weight_initial_receipt.clear();
+            std::string clock_change="Its saved change could not be read";
             bool clock_result=false,timing_result=false,feedback_result=false,ceiling_result=false;
             view.returned_feedback.reset();
             try{auto receipt=read_weight_receipt({},id);if(receipt.identity.slot!=weight_expected_slot||receipt.uuid!=weight_expected_uuid)throw std::runtime_error("Saved override belongs to another startup target");
                 clock_result=receipt.is_pascal_clocks();
+                clock_change=receipt.message;
+                bios_clocks_settled=bios_clock_resume&&clock_result&&
+                    (bios_clock_resume->restore?receipt.phase=="removed":receipt.phase=="active"&&!receipt.uncertain&&!receipt.restoring);
                 feedback_result=receipt.feedback_edit.has_value();
                 ceiling_result=receipt.is_maxwell_power();
                 timing_result=clock_result && weight_reopen_page!=Page::daily && receipt_timing_sample(receipt,PascalTimingPhase::applied).has_value();
@@ -1551,7 +1889,16 @@ struct App {
                 if(data->receipt) data->receipt_message=data->receipt->phase+": "+data->receipt->message;
                 view.power_weights_saved=std::move(data);
             }catch(const std::exception& e){view.power_weights_view.status=e.what();}
-            view.page=timing_result?Page::timings:clock_result?weight_reopen_page:Page::advanced;
+            if(bios_clock_resume&&!bios_clocks_settled) {
+                const auto why="The BIOS clocks of the profile were not set, so the rest of it was not loaded. "+clock_change;
+                session->note(false,why);
+                view.profile_catalog_view.open=view.profile_catalog_view.open||!bios_clock_resume->toolbar;
+                profile_load_failed(bios_clock_resume->toolbar,why);
+                bios_clock_resume.reset();
+            }
+            const bool classic=view.presentation==Presentation::classic;
+            view.open_bios_timings_requested=timing_result;
+            view.page=timing_result?(classic?Page::timings:Page::bios):clock_result?weight_reopen_page:Page::advanced;
             view.open_board_maximum_requested=ceiling_result;
             view.open_power_weights_requested=!clock_result&&!feedback_result&&!ceiling_result;view.open_pascal_clocks_requested=clock_result&&!timing_result;
             if(feedback_result){
@@ -1701,6 +2048,12 @@ struct App {
                     command.operation==Command::Operation::pascal_clock_prepare && intent.arm_safe_mode,command.firmware_feedback_edit};
                 (intent.feedback?view.power_integral_view.status:view.power_weights_view.status)="Saving the recovery record before activation...";}
         }catch(const std::exception& e){(intent.feedback?view.power_integral_view.status:view.power_weights_view.status)=e.what();}
+        if(bios_clock_handoff&&!weight_prepare_pending&&!closing) {
+            const auto& why=view.power_weights_view.status;
+            profile_load_failed(bios_clock_handoff->toolbar,why.empty()?"The driver restart did not start, so nothing was applied.":why);
+            (void)take_bios_clock_resume(bios_clock_resume_path());
+            bios_clock_handoff.reset();
+        }
     }
     void consume_appearance() {
         using namespace druta::ui;
@@ -1744,12 +2097,13 @@ struct App {
         consume_app_actions();
         if (!closing) consume_expert_library();
         if (!session || closing) { view.commands.clear(); return; }
+        // While the window is dragged, the main loop has not seen the result (tick_startup_profile).
+        if (const auto current = session->snapshot(); !current->busy && !sizing) consumed_actions = current->completed_actions;
         consume_quick_profile_assignment();
-        consume_toolbar_save_preferences();
         consume_toolbar_save();
         configure_startup();
         consume_profile_catalog();
-        consume_voltage_controls();update_definitions();consume_saving_controls();consume_policy_profiles();consume_power_weights();
+        consume_voltage_controls();update_definitions();update_reset_question();update_max_clock();consume_saving_controls();consume_policy_profiles();consume_power_weights();
         // Python logs the rail Link toggle as "[ok] rail ceilings ...": a log line only.
         for(const auto& note:view.advanced_view.log_notes)session->note(true,note);
         view.advanced_view.log_notes.clear();
@@ -1786,7 +2140,7 @@ struct App {
             session->reconnect();
         }
         if (view.capability_refresh_requested || view.refresh_requested) {
-            session->request_poll(view.capability_refresh_requested ? druta::ui::PollKind::capabilities : druta::ui::PollKind::details);
+            session->refresh(view.capability_refresh_requested ? druta::ui::PollKind::capabilities : druta::ui::PollKind::details);
             view.capability_refresh_requested = view.refresh_requested = false;
         }
         if (view.i2c_cancel_requested) {
@@ -1814,66 +2168,9 @@ struct App {
                 } else i2c_profile_dialog(false,*view.live);
             }
         }
-        timing_setup.consume(*session,view,window);
-        if (view.timing_save_profile_requested || view.timing_load_profile_requested) {
-            const bool save=view.timing_save_profile_requested;
-            view.timing_save_profile_requested=view.timing_load_profile_requested=false;
-            const auto before=session->snapshot(); const auto staged=view.timings_view.staged;
-            const bool classic=view.presentation==druta::ui::Presentation::classic;
-            wchar_t path[32768]{}; OPENFILENAMEW dialog{}; dialog.lStructSize=sizeof(dialog);
-            dialog.hwndOwner=window; dialog.lpstrFile=path; dialog.nMaxFile=static_cast<DWORD>(std::size(path));
-            dialog.lpstrFilter=L"Druta timing profile (*.json)\0*.json\0\0"; dialog.lpstrDefExt=L"json";
-            const auto dialog_title = dialog_text(save ? "Save captured timings with staged fields" : "Load timing fields into draft");
-            dialog.lpstrTitle = dialog_title.c_str();
-            dialog.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
-            // Released 1.9.1 open_timing_profile: Classic refuses before the
-            // picker, then opens it in the profile library's timings folder
-            // with its own title, filter and default name.
-            std::string refusal; druta::ui::TimingProfileDialog picker;
-            if (classic) {
-                refusal=druta::ui::classic_timing_profile_refusal(view.timings_view,before->data.timings.get(),save);
-                if (refusal.empty()) try {
-                    const auto directories=druta::ui::discover_profile_directories();
-                    const auto library=std::find_if(directories.begin(),directories.end(),[](const auto& d){return d.writable;});
-                    if (library==directories.end()) throw std::runtime_error("no writable profile library");
-                    picker=druta::ui::classic_timing_profile_dialog(save,library->path);
-                } catch (const std::exception& error) { refusal=std::string("Cannot open the timing profile folder: ")+error.what(); }
-                if (refusal.empty()) {
-                    wcscpy_s(path,picker.file.c_str()); dialog.lpstrInitialDir=picker.folder.c_str(); dialog.lpstrTitle=picker.title.c_str();
-                    dialog.lpstrFilter=L"Timing profiles (*.json)\0*.json\0\0";
-                    druta::ui::note_timing_profile(view.timings_view,"Choose a timing profile file...",true);
-                }
-            }
-            const BOOL selected=refusal.empty()&&(save?GetSaveFileNameW(&dialog):GetOpenFileNameW(&dialog));
-            if (!refusal.empty()) druta::ui::note_timing_profile(view.timings_view,refusal,false);
-            else if (selected) {
-                try {
-                    const auto current=session->snapshot();
-                    if (current->generation!=before->generation || !before->data.timings || !current->data.timings ||
-                        current->data.timings->helper_path!=before->data.timings->helper_path ||
-                        current->data.timings->helper_token!=before->data.timings->helper_token)
-                        throw std::runtime_error("Timing helper or adapter changed while choosing the profile");
-                    if (save) {
-                        auto request=std::make_shared<druta::ui::TimingEditorRequest>(); request->fields=staged;
-                        druta::ui::Command command; command.operation=druta::ui::Command::Operation::timings_save_profile;
-                        command.profile_path=path; command.timing_editor=std::move(request);
-                        if (!submit_command(command,before->generation)) throw std::runtime_error("Session is busy; timings were not saved");
-                        // Classic keeps released 1.9.1's line until the save reports (consume_timing_profile_save).
-                        if (!classic) druta::ui::note_timing_profile(view.timings_view,"Capturing timings; save result appears in the operation log.",true);
-                        timing_save_wait=TimingSaveWait{current->generation,current->completed_actions,path_utf8(path)};
-                    } else {
-                        const auto document=read_card_profile(path, *session);
-                        const auto fresh=session->snapshot();
-                        if (fresh->generation!=before->generation || !fresh->data.timings)
-                            throw std::runtime_error("Selected session changed while loading timings");
-                        druta::ui::stage_timing_profile(document,*fresh->data.timings,view.timings_view,classic,path_utf8(path));
-                    }
-                } catch (const std::exception& error) { druta::ui::note_timing_profile(view.timings_view,error.what(),false); }
-            } else if (const auto error=CommDlgExtendedError()) druta::ui::note_timing_profile(view.timings_view,"Timing profile dialog failed (Windows error "+std::to_string(error)+").",false);
-            // Released 1.9.1 poll_timing_profile says a cancelled picker; Focused said nothing.
-            else if (classic) druta::ui::note_timing_profile(view.timings_view,"File selection cancelled.",true);
-            policy.note_activity(now_seconds());
-        }
+        if (view.test_signing_requested) { view.test_signing_requested=false; test_signing.open(); }
+        test_signing.consume(window);
+        consume_timing_requests();
         if (view.save_profile_requested || view.load_profile_requested) {
             const bool save = view.save_profile_requested;
             view.save_profile_requested = view.load_profile_requested = false;
@@ -1977,10 +2274,6 @@ struct App {
             }
             policy.note_activity(now_seconds());
         }
-        if(view.timing_capture_cancel_requested){
-            view.timing_capture_cancel_requested=false;
-            if(view.live)session->cancel_timing_capture(view.live->generation);
-        }
         if (view.clock_checks_cancel_requested) {
             view.clock_checks_cancel_requested = false;
             if (view.live) session->cancel_clock_checks(view.live->generation);
@@ -1992,9 +2285,15 @@ struct App {
                 druta::ui::mark_scoped_profile_pending(view.scoped_profile_view, *baseline, command.operation, true);
         }
         view.commands.clear();
+        // The rest of an interrupted start (gates, sign-in profile, BIOS clocks) goes first.
+        if (view.i2c_auto_command && !closing && !mode_restore && !bios_clock_resume && !startup_launch.pending()) {
+            const auto current = session->snapshot();
+            if (view.live && !current->busy && !current->opening && current->data.connected && current->generation == view.live->generation &&
+                session->submit(*view.i2c_auto_command, current->generation, true)) view.i2c_auto_generation = current->generation;
+        }
         if (view.automatic_clock_read && !closing) {
             const auto current = session->snapshot();
-            if (!current->busy && !current->opening && current->data.connected &&
+            if (!current->busy && current->completed_actions == consumed_actions && !current->opening && current->data.connected &&
                 current->generation == *view.automatic_clock_read && !current->data.pascal_clock_fresh) {
                 druta::ui::Command read;
                 read.operation = druta::ui::Command::Operation::pascal_clock_read;
@@ -2047,7 +2346,26 @@ struct App {
         if (FAILED(hr)) { made_d3d->Release(); made_d3d = nullptr; made_device = nullptr; return hr; }
         present = params; return hr;
     }
-    bool create_device() { return SUCCEEDED(make_device(d3d, device)); }
+    bool create_device() { return SUCCEEDED(device_status = make_device(d3d, device)); }
+    bool first_device() {
+        for (;;) {
+            if (druta::ui::first_device([this] { return create_device(); }, now_seconds, [this] {
+                    MsgWaitForMultipleObjects(0, nullptr, FALSE, 500, QS_ALLINPUT);
+                    MSG message;
+                    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                        if (message.message == WM_QUIT) { quit = true; return false; }
+                        TranslateMessage(&message); DispatchMessageW(&message);
+                    }
+                    return true;
+                })) return true;
+            if (quit) return false;
+            wchar_t text[300];
+            swprintf_s(text, L"Windows gives Druta no Direct3D 9 device to draw with (0x%08lX). This can happen while the graphics "
+                             L"driver restarts after a crash. Wait a moment, then try again. If it stays like this, restart Windows.",
+                       static_cast<unsigned long>(device_status));
+            if (MessageBoxW(nullptr, text, L"Druta", MB_RETRYCANCEL | MB_ICONERROR) != IDRETRY) return false;
+        }
+    }
     // The device did not come back (see RendererRecovery). Swap in a new one only
     // once it exists; otherwise keep the old one and let Reset keep trying.
     bool replace_device(double now) {
@@ -2112,13 +2430,45 @@ struct App {
         }
         if (copy) copy->Release(); back->Release(); return ok;
     }
+    // The title bar follows Neon and goes back to Windows' own colours after it. A Windows that does not
+    // know one of these attributes refuses it and keeps its title bar.
+    void color_title_bar() {
+        const bool neon = view.appearance.neon;
+        if (neon == title_bar_neon) return;
+        title_bar_neon = neon;
+        const auto set = [&](DWORD attribute, DWORD value) { DwmSetWindowAttribute(window, attribute, &value, sizeof(value)); };
+        constexpr DWORD dark_mode = 20, border = 34, caption = 35, text = 36, windows_default = 0xFFFFFFFF;
+        set(dark_mode, neon);
+        set(border, neon ? RGB(23, 35, 42) : windows_default);
+        set(caption, neon ? RGB(0, 7, 12) : windows_default);
+        set(text, neon ? RGB(244, 247, 250) : windows_default);
+    }
+    // Windows runs its own message loop while the window is moved or resized, so the loop of main() stands still.
+    // The page follows the window and the readings go on from here.
+    void render_while_sizing() {
+        const double now = now_seconds();
+        if (!sizing || rendering || !initialized || !device || now < device_retry_at || !policy.rendering_enabled()) return;
+        if (session) {
+            view.live = session->snapshot();
+            if (!closing && policy.telemetry_due(now)) { session->request_poll(); policy.sampled(now); }
+        }
+        render();
+        policy.rendered(now_seconds());
+        if (view.live) drawn_revision = view.live->revision;
+    }
     bool render(const std::wstring& capture_path = {}) {
+        struct Busy { bool& flag; bool before; ~Busy() { flag = before; } } busy{rendering, std::exchange(rendering, true)};
         // Windows checks the tracking limit during a drag. Switching layouts
         // or restoring a previously narrow window also needs to grow the client.
         const bool classic = view.presentation == druta::ui::Presentation::classic;
-        if (classic && (!was_classic || resize_pending || pending_scale > 0) && !IsIconic(window) && !IsZoomed(window)) {
-            const int minimum = druta::ui::classic_minimum_client_width(layout_scale());
-            if (int(width) < minimum) client_size(minimum, height, true);
+        // Not while the user drags the frame: Windows would put its own rectangle back at the next move.
+        if (classic && !sizing && (!was_classic || resize_pending || pending_scale > 0) && !IsIconic(window) && !IsZoomed(window)) {
+            // A window as wide as a narrow screen can not grow, and stays where the user moved it.
+            const RECT work = work_area();
+            RECT outer{};
+            if (GetWindowRect(window, &outer) && outer.right - outer.left <
+                    druta::ui::classic_minimum_window_width(layout_scale(), frame_width(), work.right - work.left))
+                client_size(druta::ui::classic_minimum_client_width(layout_scale()), height, true);
         }
         was_classic = classic;
         if (device_lost || resize_pending) {
@@ -2134,13 +2484,10 @@ struct App {
         // The Win32 backend reports zero client size when minimized. Always refresh
         // deliberately renders the last full viewport, preserving its draft/layout.
         ImGui::GetIO().DisplaySize = ImVec2(float(width), float(height));
-        ImGui::NewFrame(); druta::ui::draw(view); timing_setup.draw(); ImGui::Render();
-        policy.set_always_refresh(view.always_refresh, now_seconds());
-        if (session) session->set_paused(!policy.telemetry_enabled());
+        ImGui::NewFrame(); druta::ui::draw(view); test_signing.draw(); ImGui::Render();
+        follow_refresh_choices();
         consume_actions();
-        if (view.pause_requested) {
-            view.pause_requested = false; pause(); return false;
-        }
+        color_title_bar();
         device->SetRenderState(D3DRS_ZENABLE, FALSE);
         device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
         device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
@@ -2178,6 +2525,17 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             break;
         case WM_TIMER:
             if (wparam == tray_retry && app->startup_hidden) { app->set_tray_icon(true); return 0; }
+            if (wparam == sizing_frame) { app->render_while_sizing(); return 0; }
+            break;
+        case WM_ENTERSIZEMOVE:
+            app->sizing = true;
+            SetTimer(window, sizing_frame, USER_TIMER_MINIMUM, nullptr);
+            break;
+        case WM_EXITSIZEMOVE:
+            app->sizing = false;
+            app->was_classic = false; // the next frame checks the width of the layout
+            KillTimer(window, sizing_frame);
+            app->policy.note_activity(now_seconds());
             break;
         case tray_message: app->on_tray_message(lparam); return 0;
         case WM_SIZE:
@@ -2187,6 +2545,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             if (wparam != SIZE_MINIMIZED && LOWORD(lparam) && HIWORD(lparam)) {
                 app->width = LOWORD(lparam); app->height = HIWORD(lparam);
                 app->resize_pending = app->device != nullptr;
+                app->render_while_sizing();
             }
             return 0;
         case dpi_changed_message: {
@@ -2205,6 +2564,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         case WM_GETMINMAXINFO: {
             auto* bounds = reinterpret_cast<MINMAXINFO*>(lparam);
             bounds->ptMinTrackSize = POINT{640, 480};
+            if (app->any_size) bounds->ptMaxTrackSize = POINT{16384, 16384};
             if (app->window && app->view.presentation == druta::ui::Presentation::classic) {
                 const RECT work = app->work_area();
                 bounds->ptMinTrackSize.x = druta::ui::classic_minimum_window_width(
@@ -2267,6 +2627,19 @@ bool load_font(std::vector<unsigned char>& chinese) {
     druta::ui::classic_fonts.heading = load(L"seguisb.ttf", 26, nullptr);
     druta::ui::classic_fonts.mono = load(L"consola.ttf", 14, nullptr);
     druta::ui::classic_fonts.mono_plain = load(L"consola.ttf", 14, stb);
+    // Neon's figures and icons: Consolas Bold, and the icon font of Windows 11, 10 or 8.
+    druta::ui::figure_font = load(L"consolab.ttf", 18, stb);
+    druta::ui::icon_font = load(L"SegoeIcons.ttf", 18, stb);
+    if (!druta::ui::icon_font) druta::ui::icon_font = load(L"segmdl2.ttf", 18, stb);
+    if (!druta::ui::icon_font) if (auto* symbols = load(L"seguisym.ttf", 18, stb)) {
+        // The first version of this font, in Windows 7, lacks most of them. Neon then goes without icons.
+        namespace glyph = druta::ui::glyph;
+        if (std::all_of(std::begin(glyph::symbols), std::end(glyph::symbols),
+                        [&](const glyph::SymbolIcon& icon) { return symbols->IsGlyphInFont(icon.symbol); })) {
+            druta::ui::icon_font = symbols;
+            druta::ui::symbol_icons = true;
+        }
+    }
 
     // ImGui 1.92 rasterizes on demand. Share a single Windows Chinese font
     // file across the UI, heading and data faces until the atlas is destroyed.
@@ -2299,9 +2672,9 @@ struct Smoke {
     static constexpr int phase_count=24;
     const wchar_t* captures[phase_count] = {L"01-focused.bmp", L"02-always.bmp", L"03-minimized.bmp", nullptr,
         L"05-restored.bmp", nullptr, L"07-default.bmp", L"08-classic.bmp", L"09-advanced.bmp",
-        L"10-monitor.bmp", L"11-small.bmp", L"12-shunt.bmp", L"13-catalog-focused.bmp", L"14-catalog-classic.bmp", L"15-policy-workspace.bmp", L"16-timing-capture.bmp", L"17-power-saving.bmp", L"18-clock-gating.bmp", L"19-policy-profiles.bmp", L"20-integral-profiles.bmp", L"21-voltage-requests.bmp", L"22-device-delays.bmp", L"23-power-weights.bmp", L"24-device-replaced.bmp"};
-    const char* names[phase_count] = {"visible_default", "always_visible", "always_minimized", "explicit_pause",
-        "hotkey_restore", "default_minimized", "default_restored", "classic", "advanced", "monitor", "resize_1024x768", "shunt_editor", "catalog_focused", "catalog_classic", "policy_workspace", "timing_capture_controls", "power_saving_controls", "clock_gating_controls", "policy_profile_controls", "integral_profile_controls", "voltage_request_controls", "voltage_delay_controls", "power_weight_controls", "device_replaced"};
+        L"10-monitor.bmp", L"11-small.bmp", L"12-shunt.bmp", L"13-catalog-focused.bmp", L"14-catalog-classic.bmp", L"15-policy-workspace.bmp", L"16-timings.bmp", L"17-power-saving.bmp", L"18-clock-gating.bmp", L"19-policy-profiles.bmp", L"20-integral-profiles.bmp", L"21-voltage-requests.bmp", L"22-device-delays.bmp", L"23-power-weights.bmp", L"24-device-replaced.bmp"};
+    const char* names[phase_count] = {"visible_default", "always_visible", "always_minimized", "monitoring_off",
+        "hotkey_restore", "default_minimized", "default_restored", "classic", "advanced", "monitor", "resize_1024x768", "shunt_editor", "catalog_focused", "catalog_classic", "policy_workspace", "timings", "power_saving_controls", "clock_gating_controls", "policy_profile_controls", "integral_profile_controls", "voltage_request_controls", "voltage_delay_controls", "power_weight_controls", "device_replaced"};
     int phase = 0; bool captured = false, passed = true, finished = false, live = false;
     double start = 0, cpu = 0;
     unsigned long long frames = 0, presents = 0, samples = 0;
@@ -2324,20 +2697,17 @@ struct Smoke {
         // wait if a capture never becomes possible.
         if (captures[phase] && !captured) return;
         const auto f = app.frames-frames, p = app.presents-presents, t = sample_count(app)-samples;
-        // Pause may finish one read which was already in flight.
+        // Monitoring off may finish one read which was already in flight.
         bool ok = (phase == 3 || phase == 5) ? (f == 0 && t <= (live ? 1u : 0u)) : (f > 0 && p > 0 && captured);
         if (live) {
             const auto snapshot = app.session->snapshot();
-            // Allow only the bounded clock reads plus the Timings helper selection.
+            // Allow only the bounded clock reads.
             const auto clock_reads = static_cast<uint64_t>(std::count_if(snapshot->log.begin(), snapshot->log.end(), [](const auto& log) {
                 return log.automatic && log.operation == druta::ui::Command::Operation::pascal_clock_read;
             }));
-            // Classic discovers its helper on entry, even on the Control page.
-            const auto helper_selections = static_cast<uint64_t>(std::count_if(snapshot->log.begin(), snapshot->log.end(), [](const auto& log) {
-                return log.automatic && log.ok && log.operation == druta::ui::Command::Operation::timings_select_helper;
-            }));
-            ok = ok && snapshot->data.connected && clock_reads <= 2 && helper_selections <= 1 &&
-                snapshot->completed_actions == clock_reads + helper_selections;
+            // The BIOS limits read their fields by themselves; such a read is not in the log.
+            ok = ok && snapshot->data.connected && clock_reads <= 2 && snapshot->completed_actions >= clock_reads &&
+                snapshot->completed_actions <= clock_reads + app.automatic_tasks;
         }
         if (live && phase == 2) ok = ok && t > 0;
         if (phase >= 7) {
@@ -2355,8 +2725,7 @@ struct Smoke {
                 (intents.empty() || pending_read);
         }
         if (phase == 14) ok = ok && app.view.policy_workspace.open && !app.view.save_policy_annotations && !app.view.policy_workspace.preview;
-        if (phase == 15) ok = ok && !app.view.timings_view.auto_capture &&
-            !app.view.timings_view.classic_auto_capture && app.view.commands.empty();
+        if (phase == 15) ok = ok && app.view.commands.empty();
         if(phase==16)ok=ok&&app.view.power_saving_intents.empty()&&!app.view.open_power_saving_requested;
         if(phase==17)ok=ok&&app.view.clock_gating_intents.empty()&&!app.view.open_clock_gating_requested;
         if(phase==18)ok=ok&&app.view.voltage_policy_profile_intents.empty()&&!app.view.open_voltage_policy_requested;
@@ -2389,7 +2758,8 @@ struct Smoke {
         }
         if (phase == 1) { app.view.always_refresh = true; app.policy.set_always_refresh(true, now_seconds()); }
         if (phase == 2 || phase == 5) ShowWindow(app.window, SW_MINIMIZE);
-        if (phase == 3) app.pause();
+        if (phase == 3) { app.view.monitoring = false; app.follow_refresh_choices(); } // still minimized
+        if (phase == 4) { app.view.monitoring = true; app.follow_refresh_choices(); }
         if (phase == 4) SendMessageW(app.window, WM_HOTKEY, restore_hotkey, 0); // delivery test, not physical keyboard
         if (phase == 5) { app.view.always_refresh = false; app.policy.set_always_refresh(false, now_seconds()); }
         if (phase == 6) app.restore();
@@ -2435,7 +2805,6 @@ std::optional<int> dispatch_helper(std::vector<std::wstring>& arguments) {
     std::vector<wchar_t*> argv;
     for (auto& argument : arguments) argv.push_back(argument.data());
     const int count = static_cast<int>(argv.size());
-    if (arguments[1] == L"--timing-cuda-worker") return druta::ui::timing_cuda_worker_entry(count, argv.data());
     int exit_code = 2;
     if (druta::ui::dispatch_crash_reporter(count, argv.data(), exit_code) ||
         druta::ui::dispatch_power_weight_host(count, argv.data(), exit_code) ||
@@ -2518,6 +2887,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (options.startup_profile) return 3;
         }
     }
+    app.any_size = !options.capture.empty();
     if (!options.preview && options.smoke_dir.empty() && options.capture.empty()) app.state_directory = druta::ui::local_state_directory();
     std::string startup_blocked;
     if (!app.state_directory.empty()) {
@@ -2528,6 +2898,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         app.saved_headroom = druta::ui::load_headroom_setting(app.state_directory / L"vf-headroom.json");
         app.view.hold_headroom = app.saved_headroom.enabled;
         app.view.headroom_margin_mv = app.saved_headroom.margin_mv;
+        app.steady_clock = druta::ui::load_steady_setting(app.state_directory / L"steady-clock.json");
         druta::ui::set_nct3933_display_file(app.state_directory / L"nct3933-board.json");
     }
     app.scale_override = options.scale;
@@ -2544,7 +2915,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, window_proc, 0, 0, instance, nullptr,
         LoadCursorW(nullptr, IDC_ARROW), nullptr, nullptr, window_class, nullptr};
     if (!RegisterClassExW(&wc)) return 3;
-    app.window = CreateWindowExW(0, window_class, options.preview ? L"Druta Native UI - Preview" : L"Druta - Native", WS_OVERLAPPEDWINDOW,
+    app.window = CreateWindowExW(0, window_class, options.preview ? L"Druta Native UI - Preview" : L"" DRUTA_APP_NAME, WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, instance, nullptr);
     if (app.window) {
         app.scale = options.scale > 0 ? options.scale : ImGui_ImplWin32_GetDpiScaleForHwnd(app.window);
@@ -2565,8 +2936,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             app.width = UINT(client.right); app.height = UINT(client.bottom);
         }
     }
-    if (!app.window || !app.create_device()) {
-        MessageBoxW(nullptr, L"The Direct3D 9 preview window could not be created.", L"Druta native preview", MB_ICONERROR);
+    if (!app.window) MessageBoxW(nullptr, L"The window could not be created.", L"Druta", MB_ICONERROR);
+    if (!app.window || !app.first_device()) {
         if (app.device) app.device->Release(); if (app.d3d) app.d3d->Release();
         if (app.window) DestroyWindow(app.window); UnregisterClassW(window_class, instance); active = nullptr; return 4;
     }
@@ -2581,22 +2952,27 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         try { app.view.appearance.restore(appearance_path()); }
         catch (const std::exception&) { app.view.appearance.error = "Could not read appearance settings."; }
     }
+    if (options.theme_given) { if (options.neon) app.view.appearance.use_neon(); else app.view.appearance.use_default(); }
     druta::ui::apply_theme(app.scale); ImGui::GetStyle().FontScaleDpi = app.scale;
     ImGui_ImplWin32_Init(app.window); ImGui_ImplDX9_Init(app.device); app.initialized = true;
     app.view.page = options.page;
     app.view.preview = options.preview;
     app.connect_overrides();
     if(!options.preview){druta::ui::set_shunt_config(app.view.shunt,druta::ui::ShuntConfig::load());app.initialize_policy_notes();}
+    bool resumes_tune=false;
     if(!options.recovery_receipt.empty()){
         try{const auto receipt=druta::ui::read_device_recovery_receipt(options.recovery_receipt,druta::ui::device_recovery_directory(),options.slot,options.expected_uuid);
             app.override_actions.last_recovery=receipt.message;
-            app.view.app_actions.status=receipt.message+(receipt.reboot_required?" Windows reports that a reboot is required.":"")+" A fresh session was opened; no tuning was reapplied.";
+            app.view.app_actions.status=receipt.message+(receipt.reboot_required?" Windows reports that a reboot is required.":"")+" A fresh session was opened.";
+            // Not when it is unknown what the card runs now.
+            resumes_tune=!receipt.uncertain&&!receipt.reboot_required;
         }catch(const std::exception& e){app.view.app_actions.status=std::string("Recovery receipt unavailable: ")+e.what();}
     }
     app.view.hotkey_available = RegisterHotKey(app.window, restore_hotkey, MOD_CONTROL | MOD_SHIFT, VK_F11) != FALSE;
     if (!options.preview) {
         auto backend = druta::ui::create_core_backend(app.state_directory.empty() ? nullptr :
-            std::make_shared<druta::ui::HeadroomMarkers>(app.state_directory / L"vf-headroom-active"));
+            std::make_shared<druta::ui::HeadroomMarkers>(app.state_directory / L"vf-headroom-active"), app.state_directory.empty() ? nullptr :
+            std::make_shared<druta::ui::SteadyRecords>(app.state_directory / L"steady-clock-active"));
         app.view.planner_api = backend->planner_api(); // pure calls
         app.session = std::make_unique<druta::ui::Session>(std::move(backend),
             [window = app.window] { PostMessageW(window, session_update_message, 0, 0); },
@@ -2617,6 +2993,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             }
         }
         app.session->set_live_readouts(!app.startup_hidden && app.view.presentation == druta::ui::Presentation::classic);
+        app.session->set_rail_readouts(!app.startup_hidden);
         if (!options.slot.empty()) druta::ui::crash_reporter_selection(options.slot);
         app.session->start(options.slot,options.expected_uuid);
         if(!elevation_status.empty())app.session->note(false,elevation_status);
@@ -2631,9 +3008,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!app.startup_hidden) { ShowWindow(app.window, SW_SHOW); UpdateWindow(app.window); }
     app.weight_initial_receipt=options.weight_result;app.weight_expected_slot=options.slot;app.weight_expected_uuid=options.expected_uuid;
     app.weight_reopen_page=options.page;
+    if(app.session&&!app.state_directory.empty()) {
+        // Only the window that this restart opened continues the profile.
+        app.bios_clock_resume=druta::ui::take_bios_clock_resume(app.bios_clock_resume_path());
+        if(app.bios_clock_resume&&(options.weight_result.empty()||app.bios_clock_resume->receipt!=options.weight_result))app.bios_clock_resume.reset();
+    }
+    if(app.session&&!options.preview) {
+        auto tune=druta::ui::take_tune_resume(app.tune_resume_path());
+        if(tune&&resumes_tune&&tune->slot==options.slot)app.tune_resume=std::move(tune);
+        else if(tune&&!options.recovery_receipt.empty())app.session->note(false,"your clocks were not set again, because the result of the GPU restart is uncertain");
+    }
+    // After a restart only when that restart asks for it, and never after a session that did not end normally.
+    app.max_clock_at_start=options.recovery_receipt.empty()&&options.weight_result.empty()?startup_blocked.empty():options.restore_modes.max_clock;
+    app.max_clock_asked=options.restore_modes.max_clock;
     if(options.restore_modes.any()&&app.session)app.mode_restore.emplace(options.restore_modes,options.slot,options.expected_uuid);
     Smoke smoke(app); MessageWait waiter; const bool testing = !options.smoke_dir.empty();
-    if (testing) app.view.timings_view.classic_auto_capture = false;
     bool success = true, captured_output = false; unsigned settled_frames = 0;
     const double started = now_seconds();
     while (!app.quit) {
@@ -2645,43 +3034,46 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (app.quit) break;
         if (app.session) {
             app.view.live = app.session->snapshot();
+            if (app.view.live) app.policy.set_undrawn_result(app.view.live->revision != app.drawn_revision);
             if (app.view.live) druta::ui::settle_queued_notes(app.queued_notes, *app.view.live);
             if (app.view.live && app.view.live->data.connected &&
                 app.view.live->data.identity.slot[0]) {
                 const auto& id = app.view.live->data.identity;
                 druta::ui::crash_reporter_adapter(id.slot, id.name, id.driver);
             }
-            app.consume_annotation_completions();app.save_policy_notes();
+            app.consume_annotation_completions(app.view.live);app.save_policy_notes();
             app.tick_startup_profile();
             app.follow_safety();
             app.poll_profile_library();
-            if (!app.startup_hidden && !app.startup_launch.pending()) app.timing_setup.consume(*app.session,app.view,app.window);
+            if (!app.startup_hidden && !app.startup_launch.pending()) app.test_signing.consume(app.window);
             if(app.weight_prepare_pending||app.canceled_clock_refresh||!app.weight_initial_receipt.empty())app.consume_power_weights();
             if(app.mode_restore)app.consume_mode_restore();
+            app.poll_override_launch();
+            app.consume_tune_resume();
             if (app.closing && app.session->finished()) break;
-            if (app.closing && app.view.live->close_refused) app.close_refused();
+            if (app.closing) {
+                // A close begun above has already cleared the refusal of an earlier one.
+                app.view.live = app.session->snapshot();
+                if (app.view.live->close_refused) app.close_refused();
+            }
         }
         if (testing) {
             smoke.advance(app, options.smoke_dir);
             if (smoke.finished) { success = smoke.passed; break; }
         }
         const double now = now_seconds();
-        if (!app.startup_hidden && !app.startup_launch.pending()) {
-            app.consume_timing_profile_save();
-            if (!testing) app.consume_timing_startup_read();
-            app.consume_timing_captures();
-            // Smoke renders Timings but does not execute the helper or capture registers.
-            if (!testing) app.consume_timing_auto();
-        }
         if(app.view.advanced_view.rail_gate_flash_until>ImGui::GetTime() || app.view.advanced_view.xoc_gate_flash_until>ImGui::GetTime() || app.view.i2c_gate_flash_until>ImGui::GetTime())
             app.policy.note_activity(now);
+        // Also while monitoring is off: a refresh or the read after an action uses them too.
+        if (app.session && !app.closing && !app.startup_hidden) {
+            const bool classic_shown = app.view.presentation == druta::ui::Presentation::classic;
+            app.session->set_live_readouts(classic_shown);
+            app.session->set_rail_readouts(app.view.wants_rail_readouts());
+            // Classic's open Power policies section or core current limit row, docked or floating:
+            // the backend re-reads the policy table at most once a second (read-only; Focused never sets it).
+            app.session->set_policy_readouts(classic_shown && app.view.wants_policy_readouts());
+        }
         if (app.policy.telemetry_due(now)) {
-            // Only Classic shows the rail live/effective readouts; Focused makes no read for them.
-            if (app.session && !app.closing) app.session->set_live_readouts(app.view.presentation == druta::ui::Presentation::classic);
-            // Classic's open Power policies section: the backend re-reads the policy
-            // table at most once a second (read-only; Focused never sets it).
-            if (app.session && !app.closing) app.session->set_policy_readouts(app.view.presentation == druta::ui::Presentation::classic
-                && app.view.page == druta::ui::Page::advanced && app.view.power_policies_open);
             if (app.session && !app.closing) app.session->request_poll();
             else if (options.preview) ++app.fixture_sample_ticks;
             app.policy.sampled(now);
@@ -2689,7 +3081,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (app.policy.render_due(now) && now >= app.device_retry_at) {
             std::wstring capture;
             const bool view_ready = options.preview || (app.view.live && !app.view.live->opening &&
-                app.view.live->revision > 1 && (options.capture.empty() || druta::ui::front_clock_capture_ready(app.view)));
+                app.view.live->revision > 1 && (options.capture.empty() || (druta::ui::front_clock_capture_ready(app.view) && !app.overrides.busy())));
             if (testing && !smoke.captured && smoke.captures[smoke.phase] && app.frames-smoke.frames >= 2 && settled_frames >= 2)
                 capture = options.smoke_dir + L"\\" + smoke.captures[smoke.phase];
             // ImPlot applies auto-fit on the next frame after points arrive.
@@ -2697,6 +3089,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             const bool rendered = app.render(capture);
             if (rendered && view_ready) ++settled_frames; else if (!view_ready) settled_frames = 0;
             app.policy.rendered(now_seconds());
+            if (app.view.live) app.drawn_revision = app.view.live->revision;
             if (!capture.empty() && rendered) {
                 if (testing) smoke.captured = true;
                 if (!options.capture.empty()) { captured_output = true; break; }
@@ -2722,7 +3115,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         double delay = app.policy.wait_seconds(now_seconds(), app.device_retry_at);
         if (testing) delay = std::min(delay, std::max(0.001, smoke.start+2.0-now_seconds()));
         if (!options.capture.empty()) delay = std::min(delay, 0.25);
-        if(app.view.app_actions.recovery_preparing||app.library_read.valid()||app.timing_setup.pending())delay=std::min(delay,0.1);
+        if(app.view.app_actions.recovery_preparing||app.library_read.valid()||app.test_signing.pending())delay=std::min(delay,0.1);
         if (app.session) delay = app.startup_launch.wait_seconds(delay);
         waiter.wait(delay);
     }

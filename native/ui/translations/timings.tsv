@@ -1,0 +1,153 @@
+%s. Druta reads and writes timings through nvtune's kernel driver, nvtunedrv.sys.	%s. O Druta lê e grava os tempos pelo driver de kernel do nvtune, nvtunedrv.sys.	%s。Druta 通过 nvtune 的内核驱动 nvtunedrv.sys 读写时序。	%s。Druta 透過 nvtune 的核心驅動程式 nvtunedrv.sys 讀寫時序。
+Apply timings	Aplicar tempos	应用时序	套用時序
+Choose driver file...	Escolher arquivo do driver...	选择驱动文件...	選擇驅動程式檔案...
+Discard changes	Descartar alterações	放弃更改	捨棄變更
+Stock: %u	Original: %u	原始值：%u	原始值：%u
+Now	Atual	当前	目前
+Force P0	Forçar P0	强制 P0	強制 P0
+P0 is forced	P0 está forçado	已强制 P0	已強制 P0
+P0 is held by the V/F point hold	P0 mantido pela fixação do ponto V/F	P0 由 V/F 点锁定保持	P0 由 V/F 點鎖定保持
+P0 is held by a clock lock	P0 mantido por um bloqueio de clock	P0 由频率锁定保持	P0 由時脈鎖定保持
+P0 is held: adaptive clocking is off	P0 mantido: o clock adaptativo está desativado	P0 已保持：自适应频率已关闭	P0 已保持：自適應時脈已關閉
+P0 is not forced	P0 não está forçado	未强制 P0	未強制 P0
+Force P0 to change timings, so the card keeps them.	Force P0 para alterar os tempos, para que a placa os mantenha.	请先强制 P0 再更改时序，这样显卡才会保留它们。	請先強制 P0 再變更時序，這樣顯示卡才會保留它們。
+Holds the card at P0 with its memory at full clock, so it keeps the timings you apply. Releasing it lets the driver load its own timings again.	Mantém a placa em P0 com a memória no clock máximo, para que ela conserve os tempos aplicados. Ao liberar, o driver volta a carregar os próprios tempos.	使显卡保持在 P0、显存满频，从而保留您应用的时序。解除后驱动会重新加载自己的时序。	使顯示卡保持在 P0、記憶體全速，以保留您套用的時序。解除後驅動程式會重新載入自己的時序。
+Keep applying timings	Reaplicar os tempos	持续应用时序	持續套用時序
+Load...	Carregar...	加载...	載入...
+Loads a Druta or nvtune timing file into the table. Nothing is written until you apply it.	Carrega na tabela um arquivo de tempos do Druta ou do nvtune. Nada é gravado até você aplicar.	将 Druta 或 nvtune 时序文件加载到表格中。应用之前不会写入任何内容。	將 Druta 或 nvtune 時序檔載入表格。套用之前不會寫入任何內容。
+Memory %u MHz	Memória %u MHz	显存 %u MHz	記憶體 %u MHz
+No card is connected.	Nenhuma placa conectada.	未连接显卡。	未連接顯示卡。
+Not applied yet: %u	Ainda não aplicado: %u	尚未应用：%u	尚未套用：%u
+On the card: %u	Na placa: %u	显卡当前值：%u	顯示卡目前值：%u
+Range: 0 to %u	Faixa: 0 a %u	范围：0 到 %u	範圍：0 到 %u
+Register %s, bits %u to %u	Registrador %s, bits %u a %u	寄存器 %s，位 %u 到 %u	暫存器 %s，位元 %u 到 %u
+Restore stock	Restaurar original	恢复原始值	還原原始值
+Saves the timings of the card at P0 together with the changes in the table.	Salva os tempos da placa em P0 junto com as alterações da tabela.	保存显卡在 P0 的时序以及表格中的更改。	儲存顯示卡在 P0 的時序以及表格中的變更。
+Showing the last values read. 	Mostrando os últimos valores lidos. 	显示的是上次读取的值。	顯示的是上次讀取的值。
+Start timing driver	Iniciar driver de tempos	启动时序驱动	啟動時序驅動程式
+Starts the installed driver, or installs nvtunedrv.sys from the Druta folder and starts it. Windows must have test signing on and Memory integrity off.	Inicia o driver instalado ou instala o nvtunedrv.sys da pasta do Druta e o inicia. O Windows precisa estar com a assinatura de teste ativada e a Integridade da memória desativada.	启动已安装的驱动，或从 Druta 文件夹安装并启动 nvtunedrv.sys。Windows 必须开启测试签名并关闭内存完整性。	啟動已安裝的驅動程式，或從 Druta 資料夾安裝並啟動 nvtunedrv.sys。Windows 必須開啟測試簽署並關閉記憶體完整性。
+The card already uses the timings of this file.	A placa já usa os tempos deste arquivo.	显卡已在使用此文件中的时序。	顯示卡已在使用此檔案中的時序。
+The card has not reached P0 yet.	A placa ainda não chegou a P0.	显卡尚未进入 P0。	顯示卡尚未進入 P0。
+The driver loads its own timings whenever it changes the memory clock. With this on, Druta writes the timings you applied again as soon as the card is back at P0. It works while Monitoring is on and stops after repeated failures.	O driver carrega os próprios tempos sempre que muda o clock da memória. Com esta opção, o Druta grava de novo os tempos aplicados assim que a placa volta a P0. Funciona com o Monitoramento ativado e para após falhas repetidas.	驱动每次更改显存频率时都会加载自己的时序。启用后，显卡一回到 P0，Druta 就会重新写入您应用的时序。仅在监控开启时有效，多次失败后停止。	驅動程式每次變更記憶體時脈時都會載入自己的時序。啟用後，顯示卡一回到 P0，Druta 就會重新寫入您套用的時序。僅在監控開啟時有效，多次失敗後停止。
+The timing driver has not answered yet	O driver de tempos ainda não respondeu	时序驱动尚未响应	時序驅動程式尚未回應
+The timing driver (nvtunedrv) is not running	O driver de tempos (nvtunedrv) não está em execução	时序驱动 (nvtunedrv) 未运行	時序驅動程式 (nvtunedrv) 未執行
+The timing driver needs administrator rights. Restart Druta as administrator	O driver de tempos exige direitos de administrador. Reinicie o Druta como administrador	时序驱动需要管理员权限。请以管理员身份重新启动 Druta	時序驅動程式需要系統管理員權限。請以系統管理員身分重新啟動 Druta
+This version of the timing driver is not compatible	Esta versão do driver de tempos não é compatível	此版本的时序驱动不兼容	此版本的時序驅動程式不相容
+The timing driver is running.	O driver de tempos está em execução.	时序驱动正在运行。	時序驅動程式正在執行。
+Windows refused the driver's signature. Turn on test signing, restart the PC and try again. Windows 7 also needs update KB4474419 to read this kind of signature.	O Windows recusou a assinatura do driver. Ative a assinatura de teste, reinicie o PC e tente novamente. O Windows 7 também precisa da atualização KB4474419 para ler esse tipo de assinatura.	Windows 拒绝了驱动的签名。请开启测试签名，重启电脑后重试。Windows 7 还需要更新 KB4474419 才能识别此类签名。	Windows 拒絕了驅動程式的簽章。請開啟測試簽署，重新啟動電腦後再試。Windows 7 還需要更新 KB4474419 才能辨識此類簽章。
+Windows blocked the driver. Turn off Memory integrity (Windows Security, Core isolation), restart the PC and try again.	O Windows bloqueou o driver. Desative a Integridade da memória (Segurança do Windows, Isolamento de núcleo), reinicie o PC e tente novamente.	Windows 阻止了该驱动。请关闭内存完整性（Windows 安全中心 > 内核隔离），重启电脑后重试。	Windows 封鎖了該驅動程式。請關閉記憶體完整性（Windows 安全性 > 核心隔離），重新啟動電腦後再試。
+Starting the timing driver needs administrator rights. Restart Druta as administrator.	Iniciar o driver de tempos exige direitos de administrador. Reinicie o Druta como administrador.	启动时序驱动需要管理员权限。请以管理员身份重新启动 Druta。	啟動時序驅動程式需要系統管理員權限。請以系統管理員身分重新啟動 Druta。
+The driver file is missing. Choose nvtunedrv.sys.	O arquivo do driver não foi encontrado. Escolha nvtunedrv.sys.	缺少驱动文件。请选择 nvtunedrv.sys。	缺少驅動程式檔案。請選擇 nvtunedrv.sys。
+The timings of this card have not been read yet.	Os tempos desta placa ainda não foram lidos.	尚未读取此显卡的时序。	尚未讀取此顯示卡的時序。
+This card's memory controller takes no timing changes from outside. They work on GeForce GTX 10 and older cards.	O controlador de memória desta placa não aceita alterações de tempos vindas de fora. Elas funcionam na GeForce GTX 10 e em placas mais antigas.	此显卡的显存控制器不接受外部时序更改。此功能适用于 GeForce GTX 10 及更早的显卡。	此顯示卡的記憶體控制器不接受外部時序變更。此功能適用於 GeForce GTX 10 及更早的顯示卡。
+Timings loaded into the table. Apply writes them to the card.	Tempos carregados na tabela. Aplicar os grava na placa.	时序已加载到表格。点击应用后写入显卡。	時序已載入表格。按下套用後寫入顯示卡。
+Type a new value, then Apply timings. Hover over a timing to see what it does.	Digite um novo valor e clique em Aplicar tempos. Passe o mouse sobre um tempo para ver o que ele faz.	输入新值，然后点击「应用时序」。将鼠标悬停在时序上可查看其作用。	輸入新值，然後按「套用時序」。將滑鼠停在時序上可查看其作用。
+Undo	Desfazer	撤销	復原
+Unlock controls to change timings.	Desbloqueie os controles para alterar os tempos.	请先解锁控制再更改时序。	請先解鎖控制再變更時序。
+Writes back the stock timings: the values Druta first read at P0 since the PC started. They are only right if no other program had changed them before that.	Grava de volta os tempos originais: os valores que o Druta leu primeiro em P0 desde que o PC foi ligado. Só estão corretos se nenhum outro programa os alterou antes disso.	写回原始时序：开机后 Druta 首次在 P0 读取到的值。只有在此之前没有其他程序改动过时，这些值才准确。	寫回原始時序：開機後 Druta 首次在 P0 讀取到的值。只有在此之前沒有其他程式變更過時，這些值才準確。
+Timings applied and read back	Tempos aplicados e conferidos	时序已应用并读回确认	時序已套用並讀回確認
+Timings read	Tempos lidos	时序已读取	時序已讀取
+Timings saved	Tempos salvos	时序已保存	時序已儲存
+The card already uses these timings	A placa já usa estes tempos	显卡已在使用这些时序	顯示卡已在使用這些時序
+The earlier timings are back	Os tempos anteriores foram restaurados	已恢复之前的时序	已還原先前的時序
+The stock timings are back	Os tempos originais foram restaurados	已恢复原始时序	已還原原始時序
+Keep applying is on	A reaplicação está ativada	持续应用已开启	持續套用已開啟
+Keep applying is off	A reaplicação está desativada	持续应用已关闭	持續套用已關閉
+Keep applying starts with the next Apply timings	A reaplicação começa no próximo Aplicar tempos	将从下次「应用时序」开始持续应用	將從下次「套用時序」開始持續套用
+The card had loaded other timings; yours were applied again	A placa havia carregado outros tempos; os seus foram aplicados novamente	显卡加载过其他时序，已重新应用您的时序	顯示卡載入過其他時序，已重新套用您的時序
+The timings of the card's memory. Changes last until the driver changes the memory clock or the PC restarts.	Os tempos da memória da placa. As alterações duram até o driver mudar o clock da memória ou o PC reiniciar.	显卡显存的时序。更改在驱动改变显存频率或电脑重启之前有效。	顯示卡記憶體的時序。變更在驅動程式改變記憶體時脈或電腦重新啟動之前有效。
+  Timings\s\s	  Tempos\s\s	  时序\s\s	  時序\s\s
+Another card was selected while the file was chosen.	Outra placa foi selecionada enquanto o arquivo era escolhido.	选择文件时切换了显卡。	選擇檔案時切換了顯示卡。
+Druta is busy with another action. Try again in a moment.	O Druta está ocupado com outra ação. Tente novamente em instantes.	Druta 正在执行其他操作，请稍后重试。	Druta 正在執行其他操作，請稍後再試。
+Load timings	Carregar tempos	加载时序	載入時序
+Save timings	Salvar tempos	保存时序	儲存時序
+Select nvtune's driver (nvtunedrv.sys)	Selecione o driver do nvtune (nvtunedrv.sys)	选择 nvtune 的驱动 (nvtunedrv.sys)	選擇 nvtune 的驅動程式 (nvtunedrv.sys)
+The file dialog failed	A janela de arquivo falhou	文件对话框出错	檔案對話方塊發生錯誤
+The timings on the page were not read at P0. Force P0 and press Refresh first.	Os tempos da página não foram lidos em P0. Force P0 e clique em Atualizar primeiro.	页面上的时序不是在 P0 读取的。请先强制 P0 并点击刷新。	頁面上的時序不是在 P0 讀取的。請先強制 P0 並按重新整理。
+ACT to ACT, other bank / ODT delay	ACT para ACT, outro banco / atraso de ODT	ACT 到 ACT，其他 bank / ODT 延迟	ACT 到 ACT，其他 bank / ODT 延遲
+ACT to READ delay	Atraso de ACT a READ	ACT 到 READ 延迟	ACT 到 READ 延遲
+ACT to WRITE delay	Atraso de ACT a WRITE	ACT 到 WRITE 延迟	ACT 到 WRITE 延遲
+Address timing minimum	Tempo mínimo de endereço	地址时序最小值	位址時序最小值
+Auxiliary delay	Atraso auxiliar	辅助延迟	輔助延遲
+Auxiliary turnaround delay	Atraso de inversão auxiliar	辅助转向延迟	輔助轉向延遲
+CAS read latency	Latência CAS de leitura	CAS 读取延迟	CAS 讀取延遲
+CAS read latency, second byte	Latência CAS de leitura, segundo byte	CAS 读取延迟，第二字节	CAS 讀取延遲，第二位元組
+CAS read latency, second copy	Latência CAS de leitura, segunda cópia	CAS 读取延迟，第二份	CAS 讀取延遲，第二份
+CAS read latency, stored as the latency minus 1	Latência CAS de leitura, gravada como a latência menos 1	CAS 读取延迟，存储值为延迟减 1	CAS 讀取延遲，儲存值為延遲減 1
+CAS to CAS delay, last read (read data turnaround)	Atraso de CAS a CAS, última leitura (inversão dos dados de leitura)	CAS 到 CAS 延迟，末次读取（读数据转向）	CAS 到 CAS 延遲，末次讀取（讀取資料轉向）
+CAS to CAS delay, long (same bank group)	Atraso de CAS a CAS, longo (mesmo grupo de bancos)	CAS 到 CAS 延迟，长（同一 bank 组）	CAS 到 CAS 延遲，長（同一 bank 群組）
+CAS to CAS delay, short (different bank group)	Atraso de CAS a CAS, curto (outro grupo de bancos)	CAS 到 CAS 延迟，短（不同 bank 组）	CAS 到 CAS 延遲，短（不同 bank 群組）
+CAS write latency	Latência CAS de gravação	CAS 写入延迟	CAS 寫入延遲
+CAS write latency, stored as the latency minus 1	Latência CAS de gravação, gravada como a latência menos 1	CAS 写入延迟，存储值为延迟减 1	CAS 寫入延遲，儲存值為延遲減 1
+Extended timing 10, high floor (feeds T11_HI)	Tempo estendido 10, limite alto (usado por T11_HI)	扩展时序 10，高位下限（供 T11_HI 使用）	擴充時序 10，高位下限（供 T11_HI 使用）
+Extended timing 10, nibble 0	Tempo estendido 10, nibble 0	扩展时序 10，半字节 0	擴充時序 10，半位元組 0
+Extended timing 10, nibble 1	Tempo estendido 10, nibble 1	扩展时序 10，半字节 1	擴充時序 10，半位元組 1
+Extended timing 10, nibble 2	Tempo estendido 10, nibble 2	扩展时序 10，半字节 2	擴充時序 10，半位元組 2
+Extended timing 10, nibble 3	Tempo estendido 10, nibble 3	扩展时序 10，半字节 3	擴充時序 10，半位元組 3
+Extended timing 10, sub-timing byte 2	Tempo estendido 10, byte 2 de subtempo	扩展时序 10，子时序字节 2	擴充時序 10，子時序位元組 2
+Extended timing 6, clock band selector	Tempo estendido 6, seletor da faixa de clock	扩展时序 6，频段选择	擴充時序 6，頻段選擇
+Extended timing 6, low nibble (scales with the memory clock)	Tempo estendido 6, nibble baixo (acompanha o clock da memória)	扩展时序 6，低半字节（随显存频率变化）	擴充時序 6，低半位元組（隨記憶體時脈變化）
+Extended timing 8, sub-timing byte 1	Tempo estendido 8, byte 1 de subtempo	扩展时序 8，子时序字节 1	擴充時序 8，子時序位元組 1
+Extended timing 8, sub-timing byte 2	Tempo estendido 8, byte 2 de subtempo	扩展时序 8，子时序字节 2	擴充時序 8，子時序位元組 2
+Extended timing 8, sub-timing byte 3	Tempo estendido 8, byte 3 de subtempo	扩展时序 8，子时序字节 3	擴充時序 8，子時序位元組 3
+Four-activate window	Janela de quatro ativações	四次激活窗口	四次啟動窗口
+Internal delay	Atraso interno	内部延迟	內部延遲
+Larger of the two ACT to CAS delays	O maior dos dois atrasos de ACT a CAS	两个 ACT 到 CAS 延迟中的较大值	兩個 ACT 到 CAS 延遲中的較大值
+Power-down entry to power-down exit	Da entrada à saída do modo de economia	从进入到退出掉电模式	從進入到離開省電模式
+Power-down exit latency	Latência de saída do modo de economia	掉电退出延迟	省電離開延遲
+Read preamble length	Duração do preâmbulo de leitura	读前导长度	讀取前導長度
+Read to precharge delay (tRTP), same bank	Atraso de leitura a pré-carga (tRTP), mesmo banco	读到预充电延迟 (tRTP)，同一 bank	讀取到預充電延遲 (tRTP)，同一 bank
+Read to write bus turnaround	Inversão do barramento de leitura para gravação	读转写总线转向	讀轉寫匯流排轉向
+Refresh cycle time	Tempo do ciclo de atualização	刷新周期时间	刷新週期時間
+Refresh cycle time, second copy	Tempo do ciclo de atualização, segunda cópia	刷新周期时间，第二份	刷新週期時間，第二份
+Refresh interval (tREFI)	Intervalo de atualização (tREFI)	刷新间隔 (tREFI)	刷新間隔 (tREFI)
+Row active time: ACT to PRE	Tempo de linha ativa: ACT a PRE	行激活时间：ACT 到 PRE	列啟動時間：ACT 到 PRE
+Row cycle time: ACT to ACT, same bank	Tempo do ciclo de linha: ACT a ACT, mesmo banco	行周期时间：ACT 到 ACT，同一 bank	列週期時間：ACT 到 ACT，同一 bank
+Row precharge time, second copy	Tempo de pré-carga da linha, segunda cópia	行预充电时间，第二份	列預充電時間，第二份
+Row precharge time: PRE to ACT	Tempo de pré-carga da linha: PRE a ACT	行预充电时间：PRE 到 ACT	列預充電時間：PRE 到 ACT
+Row to row activate delay	Atraso de ativação entre linhas	行间激活延迟	列間啟動延遲
+Same-bank refresh cycle, all banks (tRFCsb)	Ciclo de atualização no mesmo banco, todos os bancos (tRFCsb)	同 bank 刷新周期，所有 bank (tRFCsb)	同 bank 刷新週期，所有 bank (tRFCsb)
+Same-bank refresh cycle, per bank	Ciclo de atualização no mesmo banco, por banco	同 bank 刷新周期，每个 bank	同 bank 刷新週期，每個 bank
+Self-refresh / DLL exit cycle count	Ciclos de saída da autoatualização / DLL	自刷新 / DLL 退出周期数	自我刷新 / DLL 離開週期數
+Write CRC latency adder	Acréscimo de latência do CRC de gravação	写入 CRC 附加延迟	寫入 CRC 附加延遲
+Write preamble length	Duração do preâmbulo de gravação	写前导长度	寫入前導長度
+Write recovery time: last write data to PRE	Tempo de recuperação de gravação: último dado gravado a PRE	写恢复时间：末次写数据到 PRE	寫入恢復時間：末次寫入資料到 PRE
+Write to read bus turnaround	Inversão do barramento de gravação para leitura	写转读总线转向	寫轉讀匯流排轉向
+Timing 1, byte 2	Tempo 1, byte 2	时序 1，字节 2	時序 1，位元組 2
+Timing 3, byte 2	Tempo 3, byte 2	时序 3，字节 2	時序 3，位元組 2
+Timing 3, byte 3	Tempo 3, byte 3	时序 3，字节 3	時序 3，位元組 3
+Timing 4, byte 0	Tempo 4, byte 0	时序 4，字节 0	時序 4，位元組 0
+Timing 4, byte 1	Tempo 4, byte 1	时序 4，字节 1	時序 4，位元組 1
+Timing 4, byte 2	Tempo 4, byte 2	时序 4，字节 2	時序 4，位元組 2
+Timing 4, byte 3	Tempo 4, byte 3	时序 4，字节 3	時序 4，位元組 3
+Timing 6, byte 0	Tempo 6, byte 0	时序 6，字节 0	時序 6，位元組 0
+Timing 6, byte 1	Tempo 6, byte 1	时序 6，字节 1	時序 6，位元組 1
+Timing 6, byte 2	Tempo 6, byte 2	时序 6，字节 2	時序 6，位元組 2
+Timing 7, byte 2	Tempo 7, byte 2	时序 7，字节 2	時序 7，位元組 2
+Timing 8, byte 0	Tempo 8, byte 0	时序 8，字节 0	時序 8，位元組 0
+The timings could not be read	Não foi possível ler os tempos	无法读取时序	無法讀取時序
+Memory timings can be changed on GeForce GTX 10 and older cards; this one only shows them	Os tempos da memória podem ser alterados nas placas GeForce GTX 10 e anteriores; esta apenas os mostra	显存时序可在 GeForce GTX 10 及更早的显卡上更改；此卡仅可查看	記憶體時序可在 GeForce GTX 10 及更早的顯示卡上變更；此卡僅可檢視
+The card is not at P0	A placa não está em P0	显卡不在 P0	顯示卡不在 P0
+The performance state could not be read	Não foi possível ler o estado de desempenho	无法读取性能状态	無法讀取效能狀態
+The memory clock is not steady at P0	O clock da memória não está estável em P0	显存频率在 P0 未稳定	記憶體時脈在 P0 未穩定
+No timing is selected	Nenhum tempo selecionado	未选择时序	未選擇時序
+The card is busy	A placa está ocupada	显卡正忙	顯示卡忙碌中
+The card could not be identified	Não foi possível identificar a placa	无法识别显卡	無法識別顯示卡
+The card changed during the read	A placa mudou durante a leitura	读取期间显卡已变更	讀取期間顯示卡已變更
+The card changed since the timings were checked	A placa mudou desde a verificação dos tempos	检查时序后显卡已变更	檢查時序後顯示卡已變更
+The memory clock changed since the timings were checked	O clock da memória mudou desde a verificação dos tempos	检查时序后显存频率已变化	檢查時序後記憶體時脈已變化
+The timings changed again after the write	Os tempos mudaram novamente após a gravação	写入后时序再次变化	寫入後時序再次變化
+These timings belong to a different card	Estes tempos são de outra placa	这些时序属于另一张显卡	這些時序屬於另一張顯示卡
+These timings belong to a different register layout	Estes tempos usam outro layout de registradores	这些时序属于不同的寄存器布局	這些時序屬於不同的暫存器配置
+The stock timings are not known yet: the card has not been at P0 since Druta opened it	Os tempos originais ainda não são conhecidos: a placa não esteve em P0 desde que o Druta a abriu	尚不知道原始时序：Druta 打开此卡后它还未进入过 P0	尚不知道原始時序：Druta 開啟此卡後它還未進入過 P0
+The stock timings belong to a different card	Os tempos originais são de outra placa	原始时序属于另一张显卡	原始時序屬於另一張顯示卡
+No timing register layout is known for this chip	Nenhum layout de registradores de tempos é conhecido para este chip	此芯片的时序寄存器布局未知	此晶片的時序暫存器配置未知
+This timing driver does not offer the timing registers of this card generation	Este driver de tempos não oferece os registradores desta geração de placa	此时序驱动不提供该代显卡的时序寄存器	此時序驅動程式不提供該代顯示卡的時序暫存器
+The timing registers did not answer	Os registradores de tempos não responderam	时序寄存器没有响应	時序暫存器沒有回應
+The timing registers read as zero; the memory controller may be asleep	Os registradores de tempos retornaram zero; o controlador de memória pode estar em repouso	时序寄存器读数为零；显存控制器可能处于休眠状态	時序暫存器讀數為零；記憶體控制器可能處於休眠狀態
+The timing driver answered for a different card	O driver de tempos respondeu por outra placa	时序驱动返回的是另一张显卡	時序驅動程式回應的是另一張顯示卡
+The chip could not be identified	Não foi possível identificar o chip	无法识别芯片	無法識別晶片
+The nvtunedrv service is disabled in Windows.	O serviço nvtunedrv está desativado no Windows.	Windows 中的 nvtunedrv 服务已被禁用。	Windows 中的 nvtunedrv 服務已停用。
+Windows is still removing an older nvtunedrv service. Restart the PC and try again.	O Windows ainda está removendo um serviço nvtunedrv antigo. Reinicie o PC e tente novamente.	Windows 仍在移除旧的 nvtunedrv 服务。请重启电脑后重试。	Windows 仍在移除舊的 nvtunedrv 服務。請重新啟動電腦後再試。
+The memory timings of this card are unavailable	Os tempos da memória desta placa não estão disponíveis	此显卡的显存时序不可用	此顯示卡的記憶體時序無法使用
+Timings loaded into the table, but they were saved at %u MHz memory clock and the card is at %u MHz.	Tempos carregados na tabela, mas foram salvos com a memória a %u MHz e a placa está a %u MHz.	时序已加载到表格，但保存时显存频率为 %u MHz，而显卡当前为 %u MHz。	時序已載入表格，但儲存時記憶體時脈為 %u MHz，而顯示卡目前為 %u MHz。

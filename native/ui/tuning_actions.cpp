@@ -103,7 +103,15 @@ bool TuningActions::record(dc_rails_hold_record& out) {
 }
 bool TuningActions::check_marker() {
     watch_.check([&](dc_rails_limit_set& limits) { return api_.limits && api_.limits(gpu_, &limits) == DC_OK; });
-    return watch_.status.state == HeadroomMarkerStatus::State::foreign && adopt_foreign_priors();
+    const bool floor = adopt_steady_prior();
+    return (watch_.status.state == HeadroomMarkerStatus::State::foreign && adopt_foreign_priors()) || floor;
+}
+// The same for the voltage floor of another window's steady clock.
+bool TuningActions::adopt_steady_prior() {
+    const auto plan = steady_ ? std::nullopt : steady_elsewhere();
+    if (!plan || plan->floor_written_uv == plan->floor_prior_uv || !api_.lock || !api_.unlock || api_.lock(gpu_) != DC_OK) return false;
+    Unlock unlock{api_, gpu_};
+    return correct_initial(*plan);
 }
 bool TuningActions::adopt_foreign_priors() {
     const auto& raise = watch_.status.raise;
@@ -166,6 +174,7 @@ TuningResult TuningActions::hold(uint32_t domain, uint32_t voltage_uv, bool head
     dc_rails_hold_record prior{}; dc_vf_lock_status vf{}; dc_clk_lock_status clk{};
     if (state_.owned || state_.headroom || state_.recovery || api_.recovery_pending(gpu_) || (api_.headroom_record && (!record(prior) || prior.present)) || api_.vf_status(gpu_, 0, 0, &vf) != DC_OK || vf.error[0] || vf.locked || api_.clock_status(gpu_, &clk) != DC_OK || clk.error[0] || clk.locked) { result.message = "Existing or unreadable lock, headroom, or recovery; no hold issued"; return result; }
     // Record the possible ownership before dispatch, including exceptions after SET.
+    state_.max_point_cap_mv = 0; state_.yielded = state_.steady_kept = false;
     state_.owned = true; state_.confirmed = false; state_.domain = domain; state_.voltage_uv = voltage_uv; state_.tripped = false;
     dc_outcome out{}; result.may_have_changed = true;
     const auto status = api_.vf_set(gpu_, voltage_uv, 1, domain, &out);
@@ -248,6 +257,210 @@ TuningResult TuningActions::hold(uint32_t domain, uint32_t voltage_uv, bool head
     result.ok = true; result.message = "V/F hold confirmed"; return result;
 }
 TuningResult TuningActions::release() {
+    // Final also when a part of it fails: what is left is an ordinary hold until it is released.
+    state_.yielded = state_.steady_kept = false; state_.max_point_cap_mv = 0;
+    return release_owned();
+}
+TuningResult TuningActions::yield() {
+    bool lock_released = false;
+    const auto result = release_owned(&lock_released);
+    // A hold that something else had already ended does not come back. What is left of a steady clock is
+    // taken off before it does.
+    state_.yielded = (state_.yielded || (lock_released && state_.max_point_cap_mv > 0)) && !state_.owned && !state_.headroom && !state_.recovery;
+    state_.steady_kept &= state_.owned || state_.yielded;
+    return result;
+}
+// Each part is tried whatever became of the others: none may keep the clock up because another failed.
+TuningResult TuningActions::release_owned(bool* lock_released) {
+    if (!steady_) {
+        auto result = release_lock();
+        if (lock_released) *lock_released = result.may_have_changed;
+        return result;
+    }
+    bool changed = false;
+    const bool floor = drop_floor(changed);
+    auto result = release_lock();
+    if (lock_released) *lock_released = result.may_have_changed;
+    const bool curve = drop_curve(changed);
+    result.may_have_changed |= changed;
+    if (floor && curve) {
+        // The record names the hold too, so it stays until that is gone.
+        const bool gone = !state_.owned && !state_.recovery;
+        if (gone || !left_behind_) { state_.steady = false; state_.steady_mhz = 0; }
+        if (gone) { steady_.reset(); left_behind_ = false; api_.steady->clear(identity_.uuid); }
+    } else {
+        result.message = std::string(result.ok ? "" : result.message + "; ") + "The " + (floor ? "flat V/F curve" : curve ? "core voltage floor" : "flat V/F curve and the core voltage floor") +
+            " of the steady clock could not be taken off yet; Druta tries again";
+        result.ok = false;
+    }
+    return result;
+}
+std::optional<int32_t> TuningActions::floor_request() {
+    for (int i = 0; i < 2 && api_.limits; ++i) {
+        dc_rails_limit_set set{}; set.size = sizeof(set);
+        if (api_.limits(gpu_, &set) != DC_OK || !(set.present & 1u)) continue;
+        const double uv = std::nearbyint(set.rails[0].fields[3] * 1000);
+        if (std::isfinite(uv) && std::abs(uv) <= INT32_MAX) return static_cast<int32_t>(uv);
+    }
+    return {};
+}
+bool TuningActions::write_floor(int32_t request_uv) {
+    dc_rails_raw_request request{}; request.size = sizeof(request); request.count = 1;
+    request.order[0] = 3; request.passed[3] = 1; request.uv[3] = request_uv;
+    dc_outcome out{}; dc_rails_setter_writes writes{}; writes.size = sizeof(writes);
+    // The bound of the extended limits (XOC): the value is never above the held point, and that is within
+    // the voltage limit the card has now, which may itself be above the normal bound.
+    const auto status = api_.set_limits(gpu_, 0, &request, 1, 1, &out, &writes);
+    return status == DC_OK && out.ok && floor_request() == request_uv;
+}
+// The requests of the steady points now, in their order. A point can be missing when the table has
+// become another one since, for example with another driver: then nothing that was written is left there.
+bool TuningActions::curve_requests(std::vector<std::optional<int64_t>>& now) {
+    for (int i = 0; i < 2 && api_.snapshot; ++i) {
+        auto curve = std::make_unique<dc_vf_delta_snapshot>(); curve->size = sizeof(*curve);
+        if (api_.snapshot(gpu_, curve.get()) != DC_OK || !curve->count || curve->count > DC_VFP_POINTS) continue;
+        now.clear();
+        for (const auto& p : steady_->points) {
+            const auto* end = curve->deltas + curve->count;
+            const auto* row = std::find_if(static_cast<const dc_vf_delta*>(curve->deltas), end, [&](const dc_vf_delta& d) { return d.idx == p.idx; });
+            now.push_back(row == end ? std::nullopt : std::optional<int64_t>(row->delta_khz));
+        }
+        return true;
+    }
+    return false;
+}
+// Only values that are still the written ones go back: a driver restart or another program may have replaced them.
+bool TuningActions::drop_floor(bool& changed) {
+    if (!floor_left_) return true;
+    if (api_.lock(gpu_) != DC_OK) return false;
+    Unlock unlock{api_, gpu_};
+    if (!identity_ok()) return false;
+    for (int i = 0; i < 2 && floor_left_; ++i) {
+        const auto now = floor_request();
+        if (!now) continue;
+        if (*now != steady_->floor_written_uv) floor_left_ = false;
+        else {
+            // First, because the driver interface takes no lower voltage than the starting one or 650 mV.
+            correct_initial(*steady_);
+            changed = true; floor_left_ = !write_floor(steady_->floor_prior_uv);
+        }
+    }
+    if (floor_left_) return false;
+    correct_initial(*steady_);
+    return true;
+}
+// A session that opened over the floor took it for the starting value.
+bool TuningActions::correct_initial(const SteadyPlan& plan) {
+    int32_t has = 0, replaced = 0, first[DC_RAILS_LIMIT_FIELDS]{};
+    if (!api_.initial_get || !api_.initial_set || api_.initial_get(gpu_, 0, &has, first) != DC_OK || !has ||
+        first[3] != plan.floor_written_uv || first[3] == plan.floor_prior_uv) return false;
+    first[3] = plan.floor_prior_uv;
+    return api_.initial_set(gpu_, 0, first, &replaced) == DC_OK;
+}
+bool TuningActions::drop_curve(bool& changed) {
+    if (!curve_left_) return true;
+    if (api_.lock(gpu_) != DC_OK) return false;
+    Unlock unlock{api_, gpu_};
+    if (!identity_ok()) return false;
+    std::vector<std::optional<int64_t>> now;
+    for (int i = 0; i < 2 && curve_requests(now); ++i) {
+        std::vector<dc_vf_delta> back;
+        for (size_t k = 0; k < now.size(); ++k)
+            if (const auto& p = steady_->points[k]; now[k] == p.written_khz && p.prior_khz != p.written_khz) back.push_back({p.idx, p.prior_khz});
+        if (back.empty()) { curve_left_ = false; return true; }
+        dc_outcome out{}; changed = true;
+        api_.apply_deltas(gpu_, back.data(), back.size(), &out);  // the next read decides
+    }
+    if (curve_requests(now))
+        curve_left_ = !std::equal(now.begin(), now.end(), steady_->points.begin(), [](const auto& is, const SteadyPlan::Point& p) { return is != p.written_khz || p.prior_khz == p.written_khz; });
+    return !curve_left_;
+}
+TuningResult TuningActions::flatten(const SteadyPlan& plan) {
+    TuningResult result{};
+    if (!gpu_ || !api_.lock || !api_.unlock || !api_.snapshot || !api_.apply_deltas || !api_.limits || !api_.set_limits || !api_.steady || !identity_.uuid[0]) {
+        result.message = "Keeping the clock steady is unavailable for this card"; return result; }
+    if (state_.maintenance_needed()) { result.message = "Release the V/F hold first"; return result; }
+    if (api_.lock(gpu_) != DC_OK) { result.message = "GPU lock unavailable"; return result; } Unlock unlock{api_, gpu_};
+    if (!identity_ok()) { result.message = "GPU identity unreadable or changed"; return result; }
+    // On disk before anything is written, so that a crash in between leaves evidence.
+    try { api_.steady->write(identity_.uuid, plan); }
+    catch (const std::exception& error) { result.message = std::string("The clock is not kept steady: ") + error.what(); return result; }
+    steady_ = plan; left_behind_ = floor_left_ = curve_left_ = false;
+    // Another window may have taken its own steady clock off since the plan was made, and what was read then
+    // was not the user's. Its record is gone by now, so what the card has is.
+    std::vector<std::optional<int64_t>> prior;
+    if (floor_request() != plan.floor_prior_uv || !curve_requests(prior) ||
+        !std::equal(prior.begin(), prior.end(), plan.points.begin(), [](const auto& is, const SteadyPlan::Point& p) { return is == p.prior_khz; })) {
+        steady_.reset(); api_.steady->clear(identity_.uuid);
+        result.message = "The clock is not kept steady: the V/F curve or the lowest core voltage changed meanwhile"; return result;
+    }
+    state_.steady = true; state_.steady_mhz = plan.mhz;
+    curve_left_ = !plan.points.empty();
+    if (plan.points.empty()) { result.ok = true; result.message = "The curve is already flat"; return result; }
+    std::vector<dc_vf_delta> rows;
+    for (const auto& p : plan.points) rows.push_back({p.idx, p.written_khz});
+    dc_outcome out{}; result.may_have_changed = true;
+    const auto status = api_.apply_deltas(gpu_, rows.data(), rows.size(), &out);
+    std::vector<std::optional<int64_t>> now;
+    result.ok = status == DC_OK && out.ok && curve_requests(now) &&
+        std::equal(now.begin(), now.end(), plan.points.begin(), [](const auto& is, const SteadyPlan::Point& p) { return is == p.written_khz; });
+    result.message = result.ok ? "The top of the V/F curve is flat" : "The flat V/F curve could not be written";
+    return result;
+}
+TuningResult TuningActions::raise_floor() {
+    TuningResult result{};
+    if (!state_.steady || !steady_) { result.message = "No steady clock"; return result; }
+    if (steady_->floor_written_uv == steady_->floor_prior_uv) { result.ok = true; return result; }
+    if (api_.lock(gpu_) != DC_OK) { result.message = "GPU lock unavailable"; return result; } Unlock unlock{api_, gpu_};
+    if (!identity_ok()) { result.message = "GPU identity unreadable or changed"; return result; }
+    floor_left_ = true; result.may_have_changed = true;
+    result.ok = write_floor(steady_->floor_written_uv);
+    result.message = result.ok ? "The core voltage floor is set" : "The core voltage floor could not be set";
+    return result;
+}
+TuningResult TuningActions::recover_steady() {
+    TuningResult result{}; result.ok = true;
+    if (!gpu_ || !api_.steady || !identity_.uuid[0] || !api_.lock || !api_.unlock || !api_.apply_deltas || !api_.set_limits || state_.maintenance_needed()) return result;
+    auto found = api_.steady->read(identity_.uuid);
+    if (found.state != SteadyRecords::State::left_behind) return result;
+    steady_ = std::move(found.plan);
+    state_.steady = curve_left_ = floor_left_ = left_behind_ = true;
+    state_.owned = true; state_.confirmed = false; state_.domain = 6; state_.voltage_uv = steady_->hold_uv;
+    result = release();
+    if (result.ok) result.message = result.may_have_changed
+        ? "An earlier Druta session ended while it kept the clock steady. What it left on this card was taken off." : "";
+    return result;
+}
+void TuningActions::without_steady(std::vector<dc_vf_point>& points, uint32_t freq_div, bool others) const {
+    const auto plan = steady_ || !others ? steady_ : steady_elsewhere();
+    if (!plan || (steady_ && !curve_left_) || !freq_div) return;
+    for (auto& point : points)
+        for (const auto& p : plan->points)
+            if (p.idx == point.idx && p.written_khz == point.delta_khz) {
+                // The requests do not give it exactly: the driver rounds the clock of a point with an offset.
+                point.freq_mhz = p.prior_mhz > 0 ? p.prior_mhz : point.freq_mhz + (p.prior_khz - p.written_khz) / (1000.0 * freq_div);
+                point.delta_khz = static_cast<decltype(point.delta_khz)>(p.prior_khz);
+            }
+}
+std::optional<SteadyPlan> TuningActions::steady_elsewhere() const {
+    if (!gpu_ || !api_.steady || !identity_.uuid[0]) return {};
+    auto found = api_.steady->read(identity_.uuid);
+    if (found.state != SteadyRecords::State::running) return {};
+    return std::move(found.plan);
+}
+void TuningActions::without_steady(dc_vf_delta_snapshot& curve) const {
+    const auto plan = steady_ ? steady_ : steady_elsewhere();
+    if (!plan || (steady_ && !curve_left_)) return;
+    for (uint32_t i = 0; i < curve.count; ++i)
+        for (const auto& p : plan->points)
+            if (p.idx == curve.deltas[i].idx && p.written_khz == curve.deltas[i].delta_khz) { curve.deltas[i].delta_khz = p.prior_khz; break; }
+}
+int32_t TuningActions::without_steady(uint32_t rail, uint32_t field, int32_t request_uv, bool others) const {
+    if (rail != 0 || field != 3) return request_uv;
+    const auto plan = steady_ || !others ? steady_ : steady_elsewhere();
+    return plan && (!steady_ || floor_left_) && request_uv == plan->floor_written_uv ? plan->floor_prior_uv : request_uv;
+}
+TuningResult TuningActions::release_lock() {
     TuningResult result{}; if (!gpu_ || !api_.lock || !api_.unlock || !api_.vf_status || !api_.vf_clear || !api_.recovery_pending || !api_.recover) { result.message = "Release interfaces unavailable"; return result; }
     if (api_.lock(gpu_) != DC_OK) { result.message = "GPU lock unavailable"; return result; } Unlock unlock{api_, gpu_};
     if (!identity_ok()) { result.message = "GPU identity unreadable or changed"; return result; }
@@ -262,6 +475,19 @@ TuningResult TuningActions::release() {
     state_.owned = state_.confirmed = false; result.ok = true; result.message = "Owned hold released"; return result;
 }
 TuningResult TuningActions::maintain() {
+    if (left_behind_) return release();
+    TuningResult result{}; result.ok = true;
+    if (state_.owned || state_.headroom || state_.recovery) result = maintain_lock();
+    // The flat curve and the floor belong to the hold and go with it, and so does their record.
+    if (steady_ && !state_.owned && !state_.recovery) {
+        const auto rest = release_owned();
+        result.may_have_changed |= rest.may_have_changed;
+        if (!rest.ok) { result.ok = false; result.message = rest.message; }
+    }
+    state_.steady_kept &= state_.owned || state_.yielded;
+    return result;
+}
+TuningResult TuningActions::maintain_lock() {
     TuningResult result{}; if (!gpu_ || !api_.lock || !api_.unlock || !api_.vf_status || (state_.headroom && !api_.headroom_record)) { result.message = "Maintenance interfaces unavailable"; return result; }
     if (api_.lock(gpu_) != DC_OK) { result.message = "GPU lock unavailable"; return result; } Unlock unlock{api_, gpu_};
     if (!identity_ok()) { result.message = "GPU identity unreadable or changed"; return result; }

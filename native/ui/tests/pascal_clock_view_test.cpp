@@ -1,7 +1,10 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pascal_clock_view.h"
+#include "pascal_clock_fixture.h"
+#include <drutacore/drutacore.h>
 #include <imgui_internal.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -44,6 +47,28 @@ Frame frame(PascalClockViewState& state, const PascalClockTable* table, uint64_t
     ImGui::End();
     ImGui::Render();
     return f;
+}
+
+// The voltages go beside the power limits only where both fit.
+void check_side_by_side(const PascalClockTable& table) {
+    for (const bool wide : {false, true}) {
+        ImGui::GetIO().DisplaySize = {1920, 1000};
+        PascalClockViewState state;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize({(wide ? 90 : 50) * ImGui::GetFontSize(), 740});
+        ImGui::Begin(wide ? "Wide BIOS test" : "Narrow BIOS test");
+        const auto panel = ImGui::GetID("PascalClockSliders");
+        ImGui::LogToBuffer();
+        draw_pascal_clock_sliders(state, &table, 1, true, true, std::nullopt, {});
+        const std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
+        check((ImGui::TableFindByID(ImHashStr("firmware_columns", 0, panel)) != nullptr) == wide, "Two columns only in a wide page");
+        check(text.find("BIOS power and current limits") != std::string::npos && text.find("BIOS voltage limits") != std::string::npos,
+              "Both sections are drawn at every width");
+        check((text.find("BIOS clocks") < text.find("BIOS voltage limits")) == wide, "The left column is finished before the right one");
+        ImGui::End();
+        ImGui::Render();
+    }
 }
 
 void check_clock_column_widths(const PascalClockTable& clocks, float width, const ImGuiStyle& style) {
@@ -93,6 +118,27 @@ int main() {
 
     {
         using Kind = PascalClockKind;
+        PascalClockViewState view;
+        PascalClockTable pascal;
+        pascal.ok = true;
+        pascal.fields = {{PascalClockDomain::xbar, 0, 3695, 1417, 7390}, {PascalClockDomain::xbar, -1, 97, 1, 200},
+                         {PascalClockDomain::xbar, -1, 3695, 3695, 7390, Kind::maximum}};
+        const std::optional<PascalClockReference> peak{PascalClockReference{1911.0, 1200.0, 1200.0}};
+        view.sync(3);
+        view.stage(pascal.fields[0], 4000);
+        check(!view.has_ratio_edit(&pascal), "A state maximum alone offers no recovery boot");
+        auto shown = frame(view, &pascal, 3, nullptr, true, true, peak);
+        check(shown.text.find("XBAR and SYS maximum (all states)") != std::string::npos &&
+              shown.text.find("XBAR should stop at 1847.5 MHz: raise its maximum for all states.") != std::string::npos,
+              "The panel names the maximum that still holds XBAR");
+        view.stage(pascal.fields[2], 4000);
+        check(view.has_ratio_edit(&pascal) && !view.has_ratio_edit(), "Raising it offers the recovery boot");
+        shown = frame(view, &pascal, 3, "Review clock changes", true, true, peak);
+        check(shown.text.find("should stop at") == std::string::npos &&
+              shown.text.find("All states  XBAR maximum   1847.5 to 2000.0 MHz") != std::string::npos, "The review lists it");
+    }
+    {
+        using Kind = PascalClockKind;
         PascalClockViewState legacy;
         PascalClockTable targets;
         targets.ok = targets.state_targets = true;
@@ -132,6 +178,7 @@ int main() {
         const auto all = frame(limits, &targets, 1).text;
         for (const char* text : {"GPC max", "BIOS power and current limits", "Board power (250.0 W)", "Rated", "BIOS voltage limits", "REL max", "1200.00"})
             check(all.find(text) != std::string::npos, text);
+        check_side_by_side(targets);
         const auto clocks = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::clocks).text;
         const auto power = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::power).text;
         const auto voltage = frame(limits, &targets, 1, nullptr, true, true, {}, FirmwareGroup::voltage).text;
@@ -182,6 +229,11 @@ int main() {
         check(frame(steps, &stepped, 1, nullptr, true, true, {}, FirmwareGroup::voltage).text.find("CLK 0: 270.0 - 405.0 MHz") != std::string::npos,
               "A shared step voltage shows both clocks");
         check(voltage.find("Clock step") == std::string::npos, "A BIOS without clock steps shows no selector");
+        auto topped = targets;
+        topped.regulator_top = 1212500;
+        check(frame(limits, &topped, 1, nullptr, true, true, {}, FirmwareGroup::voltage).text.find("at most 1212.50 mV") != std::string::npos &&
+              voltage.find("The driver can ask for at most") == std::string::npos,
+              "The voltage limits say how far the driver can go, if the BIOS tells");
         const auto step_field = [&](Kind kind) {
             return *std::find_if(stepped.fields.begin(), stepped.fields.end(), [&](const auto& field) {
                 return field.domain == PascalClockDomain::volt_step && field.pstate == 36 && field.kind == kind; });
@@ -192,6 +244,49 @@ int main() {
         const auto step_review = frame(steps, &stepped, 1, "Review BIOS changes").text + frame(steps, &stepped, 1).text;
         check(step_review.find("CLK 36: 954.0 MHz  Minimum   950.00 to 1125.00 mV") != std::string::npos &&
               step_review.find("Maximum   1112.50 to 1150.00 mV") != std::string::npos, "The review names the clock step");
+
+        PascalClockViewState volts;
+        for (const auto kind : {Kind::minimum, Kind::maximum}) {
+            PascalClockField field{PascalClockDomain::volt_state, 0, 856250, 800000, 1125000, kind, 6250};
+            field.states = 5; field.added_high = 62500;
+            stepped.fields.push_back(field);
+        }
+        const auto floor = stepped.fields[stepped.fields.size() - 2], ceiling = stepped.fields.back();
+        const auto states = frame(volts, &stepped, 1, nullptr, true, true, {}, FirmwareGroup::voltage).text;
+        check(states.find("P0, P2 min") != std::string::npos && states.find("P0 total with the BIOS correction: 856.25 to 918.75 mV") != std::string::npos,
+              "The state voltages name their states and the total");
+        volts.stage(floor, 1125000);
+        volts.stage(ceiling, 1125000);
+        const auto state_review = frame(volts, &stepped, 1, "Review BIOS changes").text + frame(volts, &stepped, 1).text;
+        check(state_review.find("P0, P2 min   856.25 to 1125.00 mV") != std::string::npos &&
+              state_review.find("correction: 1125.00 to 1187.50 mV") != std::string::npos, "The review and the total follow the drafts");
+    }
+    {
+        // A Tesla card: a list of voltages for each state, and memory timings in clocks, not thousandths.
+        const auto tesla = inspect_pascal_clocks(test::tesla_bios_fixture(), DC_ARCH_TESLA);
+        const auto field = [&](PascalClockDomain domain, int pstate) {
+            return *std::find_if(tesla.fields.begin(), tesla.fields.end(), [&](const auto& f) { return f.domain == domain && f.pstate == pstate; });
+        };
+        PascalClockViewState view;
+        const auto all = frame(view, &tesla, 1).text;
+        check(all.find("BIOS memory timing") != std::string::npos && all.find("Row 1 (P0)") != std::string::npos && all.find("tRCDRD") != std::string::npos &&
+              all.find("BIOS voltage limits") != std::string::npos && all.find("1150.00") != std::string::npos &&
+              all.find("BIOS voltage limit |") == std::string::npos && all.find("Raise the minimum") == std::string::npos,
+              "The BIOS page has the timings and state voltages of a Tesla card");
+        check(view.selected_timing == 1, "The first timing row of P0 comes first");
+        check(frame(view, &tesla, 1, nullptr, true, true, {}, FirmwareGroup::limits).text.find("tRCDRD") == std::string::npos &&
+              frame(view, &tesla, 1, nullptr, true, true, {}, FirmwareGroup::timings).text.find("1150.00") == std::string::npos,
+              "Limits and timings can be shown apart");
+        view.stage(field(PascalClockDomain::mem_cl, 1), 12);
+        check(view.drafts.empty(), "A value outside the list is not staged");
+        view.stage(field(PascalClockDomain::mem_cl, 1), 7);
+        view.stage(field(PascalClockDomain::mem_rfc, 1), pascal_clock_raw_value(field(PascalClockDomain::mem_rfc, 1), 50));
+        view.stage(field(PascalClockDomain::volt_state, 0), 1180000);
+        const auto review = frame(view, &tesla, 1, "Review BIOS changes").text + frame(view, &tesla, 1).text;
+        check(review.find("Row 1 (P0)   CL   11 to 7") != std::string::npos && review.find("Row 1 (P0)   tRFC   56 to 50") != std::string::npos &&
+              review.find("P0   1150.00 to 1180.00 mV") != std::string::npos && review.find("too tight") != std::string::npos, "The review names the timing row");
+        const auto apply = frame(view, &tesla, 1, "Apply and refresh selected GPU").apply;
+        check(apply.edits.size() == 3 && plan_pascal_clocks(test::tesla_bios_fixture(), apply.edits, DC_ARCH_TESLA).ok, "The reviewed edits can be written");
     }
 
     PascalClockViewState state;

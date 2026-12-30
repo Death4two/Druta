@@ -35,6 +35,10 @@ struct ProfileCatalogIntent {
     std::string name;
     std::optional<std::uint64_t> toolbar_generation;
     std::shared_ptr<const ExpertRequest> expert;
+    // BIOS clocks need a driver restart: ask first, leave them alone, or expect them to be set by that restart.
+    enum class BiosClocks {ask,leave,set};
+    BiosClocks bios_clocks=BiosClocks::ask;
+    bool clock_table_read=false; // just now, for this request
 };
 struct ProfileCatalogViewOutput {std::vector<ProfileCatalogIntent> intents;};
 // Host supplies explicit file reads and worker results. Load and composition

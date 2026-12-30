@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "i2c_view.h"
 #include "translations.h"
+#include "theme.h"
 #include "ui_view.h"
 #include "session.h"
 #include "i2c_catalog.h"
@@ -76,17 +77,27 @@ ControlDraft& field_draft(ViewState& state,const I2cField& field) {
     if (state.live->data.i2c.family!=I2cFamily::icx && draft.dirty && !draft.editing && !field.stale && field.value &&
         std::abs(draft.value-*field.value)<=(field.step && *field.step>0 ? *field.step*0.25 : 1e-6)) draft.dirty=false;
     if (!draft.initialized) {
-        draft.value=field.value.value_or(field.key=="nvvdd"?950:field.key=="fbvdd"?1300:field.minimum.value_or(0));
+        draft.value=field.value.value_or(field.key=="nvvdd"?950:field.key=="fbvdd"?1300:field.start.value_or(field.minimum.value_or(0)));
         draft.baseline=field.value; draft.initialized=true;
     } else if (!draft.dirty && !draft.editing && !field.stale && field.value) {
         draft.value=*field.value; draft.baseline=field.value;
+    } else if (!draft.dirty && !draft.editing && !field.stale && field.start) {
+        draft.value=*field.start; draft.baseline.reset(); // back on Auto: the last fixed voltage is not the next one
     }
+    // The range can shrink under an edit (XOC switched off). Only lowered: raising a voltage is the user's step.
+    if (draft.dirty && !draft.editing && !field.stale && field.maximum && draft.value>*field.maximum) draft.value=*field.maximum;
     return draft;
 }
-void snap(double& value,const I2cField& field) {
-    if (!std::isfinite(value)) return;
-    if (field.step && *field.step>0) value=std::round(value / *field.step) * *field.step;
-    if (field.minimum && field.maximum) value=std::clamp(value,*field.minimum,*field.maximum);
+// The board maker preselects the scan; the user's own choice stays until another card is shown.
+void suggest_scope(ViewState& state) {
+    const auto& data=state.live->data; const auto& id=data.identity;
+    if (!id.nvapi_ok) return;
+    const uint64_t board=uint64_t(id.nvapi_subsys)<<32|id.nvapi_devid;
+    if (board!=state.i2c_scope_board) { state.i2c_scope_board=board; state.i2c_scope_chosen=false; }
+    if (state.i2c_scope_chosen) return;
+    const auto family=i2c_family_for_board(id.nvapi_subsys,id.nvapi_devid,data.clock_architecture);
+    if (family!=I2cFamily::unknown) { state.i2c_scan_scope=static_cast<int>(family); state.i2c_scope_suggested=true; }
+    else if (state.i2c_scope_suggested) { state.i2c_scan_scope=0; state.i2c_scope_suggested=false; }
 }
 double nct_gain(const std::string& key) { return key=="out2"?6.6:1.0; }
 I2cField display_field(const I2cField& native,bool mapped) {
@@ -95,7 +106,7 @@ I2cField display_field(const I2cField& native,bool mapped) {
     const double gain=nct_gain(field.key);
     field.label=field.key=="out3"?tr("GPU offset (OUT3)"):field.key=="out1"?tr("Memory offset (OUT1)"):tr("PEX-PLL offset (OUT2)");
     field.unit="mV";
-    if (native.value) field.value=-*native.value*gain;
+    if (native.value) field.value=0.0-*native.value*gain; // not "-0.00" at zero
     field.minimum=native.maximum?std::optional<double>(-*native.maximum*gain):std::nullopt;
     field.maximum=native.minimum?std::optional<double>(-*native.minimum*gain):std::nullopt;
     if (native.step) field.step=*native.step*gain;
@@ -143,9 +154,6 @@ void classic_family_help(const I2cViewData& data) {
     case I2cFamily::ncp4206:
         ImGui::TextWrapped(tr("Absolute VID command. Auto returns control to GPU VID; the target request is separate from controller VOUT and physical voltage. Verify this connection before applying a manual target."));
         break;
-    case I2cFamily::mp29816:
-        ImGui::TextWrapped(tr("Offset requests require an understood controller scale and a verified response. Readback is the stored offset; VOUT is reported separately. Unavailable scale or verification keeps writes disabled."));
-        break;
     case I2cFamily::mp2888:
         ImGui::TextWrapped(data.control_profile=="mp2888a-pmbus"
             ? tr("Manual PMBus voltage commands are nominal requests, not measured voltage. Verify this recipe at the owned low-clock clamp before Apply. Restore returns this session's captured controller state before releasing its clock.")
@@ -153,10 +161,66 @@ void classic_family_help(const I2cViewData& data) {
         break;
     default:
         if (i2c_board_family(data.family))
-            ImGui::TextWrapped(tr("Voltages set by the board's own controllers. Auto, Stock and Zero give a rail back to the GPU or the board. While the GPU still controls a rail, the first value cannot be lower than the most the GPU may ask for."));
+            ImGui::TextWrapped(tr("Voltages set by the board's own controllers. Auto, Stock and Zero give a rail back to the GPU or the board. On Auto, a slider starts at the most the GPU may ask for. A lower value can crash the GPU under load."));
         break;
     }
     ImGui::TextDisabled(tr("Slider / input stage only; readback is separate. Apply and reset affect the selected field. * = last confirmed read."));
+}
+void collect_live(ViewState& state,const I2cViewData& data) {
+    if (state.i2c_live_selection!=data.selection_revision || state.i2c_live_generation!=state.live->generation) {
+        state.i2c_live_selection=data.selection_revision; state.i2c_live_generation=state.live->generation; state.i2c_live_history.clear(); state.i2c_live_sequence=0;
+    }
+    if (state.i2c_live_sequence==data.live_sequence) return;
+    state.i2c_live_sequence=data.live_sequence;
+    for (const auto& voltage : data.controller.live) {
+        if (!voltage.mv || voltage.stale) continue;
+        const float mv=static_cast<float>(*voltage.mv);
+        auto found=std::find_if(state.i2c_live_history.begin(),state.i2c_live_history.end(),[&](const auto& h){return h.key==voltage.key;});
+        if (found==state.i2c_live_history.end()) found=state.i2c_live_history.insert(found,{voltage.key,mv,mv,{}});
+        found->low=std::min(found->low,mv); found->high=std::max(found->high,mv);
+        found->recent.push_back(mv); if (found->recent.size()>120) found->recent.erase(found->recent.begin());
+    }
+}
+// One tile per rail the board measures: the voltage, its lowest and highest value, and a small graph.
+void draw_live(ViewState& state,const I2cViewData& data) {
+    const auto& live=data.controller.live;
+    if (live.empty()) return;
+    collect_live(state,data);
+    const float unit=ImGui::GetFontSize()/18.0f, gap=ImGui::GetStyle().ItemSpacing.x, wide=ImGui::GetContentRegionAvail().x;
+    const int columns=std::clamp(static_cast<int>((wide+gap)/(260*unit+gap)),1,static_cast<int>(live.size()));
+    const float width=std::min((wide-gap*static_cast<float>(columns-1))/static_cast<float>(columns),420*unit);
+    ImGui::PushID("i2c-live");
+    ImGui::TextUnformatted(tr("Live voltages")); ImGui::SameLine();
+    const bool monitoring_off=state.live && state.live->paused;
+    ImGui::TextDisabled("%s",!data.gate?tr("paused: I2C rail is off"):monitoring_off?tr("Monitoring is off; displayed readings are last known."):tr("measured by the board, once a second"));
+    int column=0;
+    for (const auto& voltage : live) {
+        if (column) ImGui::SameLine();
+        column=(column+1)%columns;
+        ImGui::PushID(voltage.key.c_str());
+        const bool old=voltage.stale || data.controller.stale || !data.gate || monitoring_off;
+        if (ImGui::BeginChild("tile",{width,0},ImGuiChildFlags_Borders|ImGuiChildFlags_AutoResizeY,ImGuiWindowFlags_NoScrollbar)) {
+            ImGui::TextDisabled("%s",tr(voltage.label.c_str()));
+            char shown[40]; std::snprintf(shown,sizeof(shown),voltage.step_mv>0 && voltage.step_mv<1?"%.1f mV":"%.0f mV",voltage.mv.value_or(0));
+            ImGui::PushFont(nullptr,ImGui::GetStyle().FontSizeBase*1.7f);
+            if (!voltage.mv) ImGui::TextDisabled("--"); else if (old) ImGui::TextDisabled("%s",shown); else ImGui::TextUnformatted(shown);
+            ImGui::PopFont();
+            if (!voltage.mv && !voltage.note.empty()) ImGui::TextWrapped("%s",voltage.note.c_str());
+            const auto history=std::find_if(state.i2c_live_history.begin(),state.i2c_live_history.end(),[&](const auto& h){return h.key==voltage.key;});
+            if (history!=state.i2c_live_history.end()) {
+                ImGui::TextDisabled(tr("min %.0f   max %.0f"),history->low,history->high);
+                // At least a few reading steps high, so that one step does not look like a swing.
+                const float span=history->high-history->low, room=std::max(span*0.1f,(std::max(20.0f,static_cast<float>(voltage.step_mv)*5)-span)/2);
+                ImGui::PlotLines("##recent",history->recent.data(),static_cast<int>(history->recent.size()),0,nullptr,history->low-room,history->high+room,{-1,34*unit});
+            }
+        }
+        ImGui::EndChild();
+        if (ImGui::IsItemHovered() && voltage.step_mv>0) ImGui::SetTooltip(tr("Read from the voltage controller, in steps of %.1f mV. Not a calibrated measurement."),voltage.step_mv);
+        ImGui::PopID();
+    }
+    if (ImGui::SmallButton(tr_label("Reset min / max"))) state.i2c_live_history.clear();
+    ImGui::Spacing();
+    ImGui::PopID();
 }
 void draw_fields(ViewState& state,const I2cViewData& data) {
     const bool classic = state.presentation == Presentation::classic;
@@ -209,11 +273,14 @@ void draw_fields(ViewState& state,const I2cViewData& data) {
         ImGui::PushID(field.key.c_str());
         auto& native_draft=field_draft(state,*native);
         auto draft=native_draft;
-        if (mapped) draft.value=-draft.value*nct_gain(field.key);
+        if (mapped) draft.value=0.0-draft.value*nct_gain(field.key);
         const bool gated=ready(state) && field.writable && !data.gate;
         const bool edit=ready(state) && field.writable && state.controls_unlocked && data.gate;
         const bool apply=edit && !data.controller.recovery &&
             (!data.controller.needs_verification || data.controller.verified);
+        // Going back to the automatic setting needs no Verify on these two, so an offset left by a crash can go.
+        const bool reset=apply || ((data.family==I2cFamily::up9512r || data.family==I2cFamily::ncp4206) &&
+            ready(state) && state.controls_unlocked && data.gate && !data.controller.recovery && !field.stale);
         ImGui::TableNextRow(); ImGui::TableSetColumnIndex(0);
         ImGui::AlignTextToFramePadding(); ImGui::TextWrapped("%s%s%s%s",field.label.c_str(),field.unit.empty()?"":" (",field.unit.c_str(),field.unit.empty()?"":")");
         if (data.family==I2cFamily::nct3933 && field.step) ImGui::TextDisabled(tr("Step %.0f %s"),*field.step,field.unit.c_str());
@@ -241,23 +308,24 @@ void draw_fields(ViewState& state,const I2cViewData& data) {
             draft.editing=ImGui::IsItemActive();
         } else if (field.minimum && field.maximum && *field.minimum<*field.maximum) {
             if (ImGui::SliderScalar("##slider",ImGuiDataType_Double,&draft.value,&*field.minimum,&*field.maximum,classic?" ":"%.2f")) {
-                snap(draft.value,field); draft.dirty=true;
+                snap_i2c_value(draft.value,field); draft.dirty=true;
             }
             flash_gate_attempt(state,gated);
             draft.editing=ImGui::IsItemActive();
-        } else ImGui::TextDisabled(tr("Range unavailable"));
+        } else ImGui::TextDisabled("%s",tr("Range unavailable"));
         ImGui::TableSetColumnIndex(2);
         if (choices.empty()) {
             ImGui::SetNextItemWidth(-1);
             if (ImGui::InputDouble("##number",&draft.value,0,0,"%.2f")) draft.dirty=true;
-            if (ImGui::IsItemDeactivatedAfterEdit()) snap(draft.value,field);
+            if (ImGui::IsItemDeactivatedAfterEdit()) snap_i2c_value(draft.value,field);
             flash_gate_attempt(state,gated);
             draft.editing=draft.editing || ImGui::IsItemActive();
         }
         ImGui::EndDisabled();
         ImGui::TableSetColumnIndex(3); ImGui::AlignTextToFramePadding();
         if (classic) push_classic_mono();
-        if (field.value && classic) {
+        // A setting such as On or +5 % reads better by its name than as a number.
+        if (field.value && (classic || (i2c_board_family(data.family) && field.unit!="mV"))) {
             const auto choice=std::find_if(choices.begin(),choices.end(),[&](const auto& value){return value.second==*field.value;});
             if (choice!=choices.end()) ImGui::TextWrapped("%s%s",choice->first.c_str(),field.stale?" *":"");
             else ImGui::TextWrapped("%.2f %s%s",*field.value,field.unit.c_str(),field.stale?" *":"");
@@ -275,8 +343,8 @@ void draw_fields(ViewState& state,const I2cViewData& data) {
         ImGui::EndDisabled();
         if (classic) ImGui::TableSetColumnIndex(5);
         if (field.resettable) {
-            if (!classic) ImGui::SameLine(); ImGui::BeginDisabled(!apply);
-            if (ImGui::Button(field.reset_label.c_str(), ImVec2(classic?-1.0f:0.0f,0))) { auto c=command(state,Command::Operation::i2c_reset); c.i2c_field=field.key; state.commands.push_back(c); if (data.family==I2cFamily::nct3933) draft.dirty=false; }
+            if (!classic) ImGui::SameLine(); ImGui::BeginDisabled(!reset);
+            if (ImGui::Button(field.reset_label.c_str(), ImVec2(classic?-1.0f:0.0f,0))) { auto c=command(state,Command::Operation::i2c_reset); c.i2c_field=field.key; state.commands.push_back(c); if (data.family!=I2cFamily::icx) draft.dirty=false; }
             flash_gate_attempt(state,gated);
             ImGui::EndDisabled();
         }
@@ -289,6 +357,13 @@ void draw_fields(ViewState& state,const I2cViewData& data) {
 }
 void draw_manual(ViewState& state,const I2cViewData& data,const I2cControlProfile* profile) {
     const auto& status=data.status;
+    if (status.enabled && !status.owned && !status.recovery_pending) {
+        ImGui::TextWrapped("%s",tr("The controller is in manual mode, but not from this session. Auto gives the voltage back to the GPU."));
+        ImGui::BeginDisabled(!ready(state) || !state.controls_unlocked || !data.gate || status.stale);
+        if (ImGui::Button(tr_label("Auto"))) queue(state,Command::Operation::i2c_reset);
+        flash_gate_attempt(state,ready(state) && !data.gate);
+        ImGui::EndDisabled();
+    }
     if (!status.min_mv || !status.max_mv) return;
     const double low=*status.min_mv,high=*status.max_mv;
     const bool gated=ready(state) && !data.gate;
@@ -352,6 +427,32 @@ void draw_manual(ViewState& state,const I2cViewData& data,const I2cControlProfil
     ImGui::EndDisabled();
     if (status.requested_mv) ImGui::Text(tr("Command %.2f mV"),*status.requested_mv);
 }
+void draw_scan_scope(ViewState& state) {
+    suggest_scope(state);
+    state.i2c_scan_scope=std::clamp(state.i2c_scan_scope,0,int(i2c_family_names.size())-1);
+    ImGui::SetNextItemWidth(state.presentation==Presentation::classic ? classic_px(260) : dpi_px(225));
+    if (ImGui::Combo(tr("IC to scan"),&state.i2c_scan_scope,i2c_family_names.data(),int(i2c_family_names.size()))) {
+        state.i2c_scope_chosen=true; state.i2c_scope_suggested=false;
+    }
+}
+void draw_route_inputs(ViewState& state) {
+    ImGui::SetNextItemWidth(dpi_px(80)); ImGui::InputInt(tr("Port"),&state.i2c_port,0);
+    ImGui::SameLine(); ImGui::SetNextItemWidth(dpi_px(80));
+    ImGui::InputScalar(tr_label("Address (hex)"),ImGuiDataType_S32,&state.i2c_address,nullptr,nullptr,"%02X",ImGuiInputTextFlags_CharsHexadecimal);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(state.i2c_scan_scope==0);
+    if (ImGui::Button(tr_label("Probe route")) && state.i2c_port>=0 && state.i2c_port<=7 && state.i2c_address>=8 && state.i2c_address<=0x77) {
+        auto c=command(state,Command::Operation::i2c_select); c.i2c_family=static_cast<I2cFamily>(state.i2c_scan_scope);
+        c.i2c_route=I2cRoute{static_cast<uint8_t>(state.i2c_port),static_cast<uint8_t>(state.i2c_address)}; state.commands.push_back(c);
+    }
+    ImGui::EndDisabled();
+}
+}
+void snap_i2c_value(double& value,const I2cField& field) {
+    if (!std::isfinite(value)) return;
+    const auto step=value<0 && field.step_below ? field.step_below : field.step;
+    if (step && *step>0) value=std::round(value / *step) * *step;
+    if (field.minimum && field.maximum) value=std::clamp(value,*field.minimum,*field.maximum);
 }
 void draw_i2c_gate(ViewState& state) {
     bool enabled=state.live && state.live->data.i2c.gate;
@@ -362,12 +463,36 @@ void draw_i2c_gate(ViewState& state) {
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,ImVec4(1.0f,0.58f,0.12f,0.9f));
     }
     ImGui::BeginDisabled(!ready(state) || (!state.controls_unlocked && !enabled));
-    if (ImGui::Checkbox(tr_label("I2C rail"),&enabled)) { auto c=command(state,Command::Operation::i2c_gate); c.enabled=enabled; state.commands.push_back(c); }
+    if (gate_switch(tr_label("I2C rail"),&enabled)) { auto c=command(state,Command::Operation::i2c_gate); c.enabled=enabled; state.commands.push_back(c); }
     ImGui::EndDisabled();
     if (flashing) ImGui::PopStyleColor(2);
 }
 void set_nct3933_display_file(std::filesystem::path file) { nct_display_file=std::move(file); }
-void draw_i2c_panel(ViewState& state) {
+void request_i2c_auto_connect(ViewState& state) {
+    state.i2c_auto_command.reset();
+    if (state.preview || !state.appearance.i2c_auto_connect || !ready(state) || state.i2c_auto_generation==state.live->generation) return;
+    const auto& data=state.live->data; const auto& i2c=data.i2c;
+    if (!i2c.available || i2c.selected || i2c.status.owned || i2c.status.recovery_pending || i2c.discovery.running) return;
+    auto c=command(state,Command::Operation::i2c_scan);
+    if (data.identity.nvapi_ok) c.i2c_family=i2c_family_for_board(data.identity.nvapi_subsys,data.identity.nvapi_devid,data.clock_architecture);
+    c.i2c_auto_connect=true; state.i2c_auto_command=std::move(c);
+}
+void draw_i2c_routing(ViewState& state) {
+    ImGui::PushID("i2c-routing");
+    ImGui::TextWrapped("%s",tr("The board voltage controller is on Daily tuning. Here you can type in its port and address."));
+    if (state.live) {
+        const auto& data=state.live->data.i2c;
+        const bool owned=data.status.owned || data.status.recovery_pending || data.clock_owned || data.controller.owned || data.controller.recovery;
+        if (!data.available) ImGui::TextDisabled(tr("I2C transport unavailable"));
+        ImGui::BeginDisabled(!ready(state) || !data.available || owned);
+        draw_scan_scope(state);
+        draw_route_inputs(state);
+        ImGui::EndDisabled();
+        if (!data.message.empty()) ImGui::TextWrapped("%s",data.message.c_str());
+    }
+    ImGui::PopID();
+}
+void draw_i2c_panel(ViewState& state,bool compact) {
     ImGui::PushID("i2c-controller");
     if (!state.live) { ImGui::TextDisabled(tr("I2C transport unavailable")); ImGui::PopID(); return; }
     const auto& data=state.live->data.i2c;
@@ -375,7 +500,17 @@ void draw_i2c_panel(ViewState& state) {
     const auto& status=data.status;
     const bool owned=status.owned || status.recovery_pending || data.clock_owned || data.controller.owned || data.controller.recovery;
     const bool can=ready(state) && data.available;
-    if (!data.available) ImGui::TextDisabled(tr("I2C transport unavailable"));
+    // Recovery remains reachable when the connection or user unlock was lost.
+    const auto release=[&] {
+        ImGui::BeginDisabled(!idle(state) || !owned);
+        if (ImGui::Button(tr_label("Release / restore captured state"))) { queue(state,Command::Operation::i2c_release);
+            if (data.family!=I2cFamily::icx) for (auto& entry : state.i2c_field_drafts) entry.second.dirty=false; }
+        ImGui::EndDisabled();
+    };
+    if (!data.available) {
+        if (compact) same_line_if_fits(ImGui::CalcTextSize(tr("I2C transport unavailable")).x);
+        ImGui::TextDisabled(tr("I2C transport unavailable"));
+    }
     // Python i2c_scan_status: the amber instruction until a scan has produced anything.
     const bool classic=state.presentation==Presentation::classic;
     if (classic && data.available && !data.selected && data.candidates.empty() && !data.discovery.running
@@ -384,15 +519,23 @@ void draw_i2c_panel(ViewState& state) {
         ImGui::TextColored(ImVec4(1.0f,203/255.0f,71/255.0f,1.0f),tr("Enable I2C rail, choose an IC, then press Connect / Scan."));
     }
     ImGui::BeginDisabled(!can || owned);
-    state.i2c_scan_scope=std::clamp(state.i2c_scan_scope,0,int(i2c_family_names.size())-1);
-    ImGui::SetNextItemWidth(classic ? classic_px(260) : dpi_px(225));
-    ImGui::Combo(tr("IC to scan"),&state.i2c_scan_scope,i2c_family_names.data(),int(i2c_family_names.size()));
+    if (compact) same_line_input_if_fits(dpi_px(225),tr("IC to scan"));
+    draw_scan_scope(state);
     same_line_button_if_fits(tr_label("Connect / Scan"));
-    if (ImGui::Button(tr_label("Connect / Scan"))) { auto c=command(state,Command::Operation::i2c_scan); c.i2c_family=static_cast<I2cFamily>(state.i2c_scan_scope); state.commands.push_back(c); }
+    if (ImGui::Button(tr_label("Connect / Scan"))) { auto c=command(state,Command::Operation::i2c_scan); c.i2c_family=static_cast<I2cFamily>(state.i2c_scan_scope); c.i2c_scope_suggested=state.i2c_scope_suggested; state.commands.push_back(c); }
     same_line_button_if_fits(tr_label("Full scan"));
     if (ImGui::Button(tr_label("Full scan"))) { auto c=command(state,Command::Operation::i2c_scan); c.i2c_family=static_cast<I2cFamily>(state.i2c_scan_scope); c.i2c_full_scan=true; state.commands.push_back(c); }
+    ImGui::EndDisabled();
+    same_line_button_if_fits(tr_label("Auto connect"));
+    if (ImGui::Checkbox(tr_label("Auto connect"),&state.appearance.i2c_auto_connect)) {
+        state.appearance.changed=true; state.i2c_auto_generation.reset();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",tr("When a card opens, look for the controller Druta remembers for it,\nor else the one known for its board maker, and connect.\n"
+        "This only reads. Changing a voltage still needs I2C rail.\nDruta remembers this choice."));
+    ImGui::BeginDisabled(!can || owned);
     char selected_label[160]{};
     if (data.selected) std::snprintf(selected_label,sizeof(selected_label),tr("%s / port %u, 0x%02X"),i2c_family_name(data.family),data.selected->port,data.selected->addr7);
+    if (compact) same_line_if_fits(dpi_px(225));
     ImGui::SetNextItemWidth(-1);
     if (ImGui::BeginCombo("##controller-candidate",data.selected?selected_label:tr("Select controller"))) {
         const auto& candidates=data.discovery.running?data.discovery.candidates:data.candidates;
@@ -405,18 +548,7 @@ void draw_i2c_panel(ViewState& state) {
         }
         ImGui::EndCombo();
     }
-    if (ImGui::CollapsingHeader(tr_label("Advanced routing"))) {
-        ImGui::SetNextItemWidth(dpi_px(80)); ImGui::InputInt(tr("Port"),&state.i2c_port,0);
-        ImGui::SameLine(); ImGui::SetNextItemWidth(dpi_px(80));
-        ImGui::InputScalar(tr_label("Address (hex)"),ImGuiDataType_S32,&state.i2c_address,nullptr,nullptr,"%02X",ImGuiInputTextFlags_CharsHexadecimal);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(state.i2c_scan_scope==0);
-        if (ImGui::Button(tr_label("Probe route")) && state.i2c_port>=0 && state.i2c_port<=7 && state.i2c_address>=8 && state.i2c_address<=0x77) {
-            auto c=command(state,Command::Operation::i2c_select); c.i2c_family=static_cast<I2cFamily>(state.i2c_scan_scope);
-            c.i2c_route=I2cRoute{static_cast<uint8_t>(state.i2c_port),static_cast<uint8_t>(state.i2c_address)}; state.commands.push_back(c);
-        }
-        ImGui::EndDisabled();
-    }
+    if (!compact && ImGui::CollapsingHeader(tr_label("Advanced routing"))) draw_route_inputs(state);
     ImGui::EndDisabled();
     if(data.discovery.running || data.discovery.cancelled || data.discovery.total) {
         const auto& discovery=data.discovery;
@@ -460,6 +592,7 @@ void draw_i2c_panel(ViewState& state) {
         }
         flash_gate_attempt(state,can && !verification_readonly && !data.gate);
         ImGui::EndDisabled();
+        if (compact) { same_line_button_if_fits(tr_label("Release / restore captured state")); release(); }
         if (data.needs_clock_clamp) ImGui::TextDisabled(tr("Requests hold the graphics clock at the driver's minimum."));
         if (data.family==I2cFamily::nct3933) {
             draw_nct_mapping(state);
@@ -469,6 +602,7 @@ void draw_i2c_panel(ViewState& state) {
             ImGui::EndDisabled();
         }
         if (icx) ImGui::TextDisabled(tr("Controller requests, not physical voltage. NVVDD Auto and FBVDD are independent."));
+        draw_live(state,data);
         draw_fields(state,data);
         if (data.family==I2cFamily::mp2888 && data.control_profile=="mp2888a-pmbus") draw_manual(state,data,profile);
         if (status.controller_vout_mv) ImGui::Text("VOUT %.0f mV%s",*status.controller_vout_mv,status.stale?tr(" (last read)"):tr(" (controller)"));
@@ -489,10 +623,7 @@ void draw_i2c_panel(ViewState& state) {
         }
         if (!data.controller.message.empty()) ImGui::TextWrapped("%s",data.controller.message.c_str());
     }
-    // Recovery remains reachable when the connection or user unlock was lost.
-    ImGui::BeginDisabled(!idle(state) || !owned);
-    if (ImGui::Button(tr_label("Release / restore captured state"))) { queue(state,Command::Operation::i2c_release); drop_nct_drafts(state); }
-    ImGui::EndDisabled();
+    if (!compact || (!data.selected && owned)) release();
     if (data.clock_owned) ImGui::Text(tr("Owned graphics clamp: %u MHz"),data.clock_mhz);
     if (!data.message.empty()) ImGui::TextWrapped("%s",data.message.c_str());
     ImGui::PopID();

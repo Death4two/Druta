@@ -24,6 +24,10 @@ bool parse_power_weight_helper_flags(int argc,wchar_t** argv,int first,bool appl
 struct ClockWorkerCompletion {bool stopped=false,success=false;};
 bool clock_worker_admitted();
 void with_clock_operation_lock(const std::wstring& dir,const std::string& id,const std::function<void()>& action);
+// A crash or restart brings the original clock image back but leaves the saved change active. Closes that change when the
+// capture shows the original image and none of its registry records. Returns the closed receipt; throws when it is busy.
+std::optional<PowerWeightReceipt> close_ended_clock_receipt(const PowerWeightReceipt&,const PowerWeightCapture&,
+                                                            const std::wstring& directory={});
 // Cancels only a still-unused active clock preview. A current writer owns the receipt until its lock is released.
 void cancel_unused_clock_preparation(const PowerWeightReceipt&,const std::wstring& directory={});
 ClockWorkerCompletion run_clock_worker(const std::wstring& exe,std::wstring command,uint32_t timeout_ms);

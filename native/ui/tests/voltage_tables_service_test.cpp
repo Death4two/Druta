@@ -17,6 +17,14 @@ void normal(){Fake x;VoltageTablesService service(api(),x.gpu(),x.id);check(x.re
     check(service.restore_initial({VoltageTableFamily::requests,1,5}).ok&&x.value(1,5)==2555,"captured initial is an explicit selected value operation");
     check(x.depth==0,"GPU lock released after all operations");
 }
+// Requests that Druta has on the card for now are neither the value nor the starting value.
+void requests_of_the_user(){Fake x;x.set(0,3,275000);bool own=true;auto a=api();
+    a.users=[&own](uint32_t rail,uint32_t field,int32_t uv,bool others){return rail==0&&field==3&&uv==275000&&(own||others)?0:uv;};
+    VoltageTablesService s(std::move(a),x.gpu(),x.id);const auto row=[&]{for(const auto& r:s.state().rows)if(r.key==VoltageTableKey{VoltageTableFamily::requests,0,3})return r;return VoltageTableRow{};};
+    s.read(1);check(row().value==0&&row().initial==0&&x.sets==0,"a request of Druta itself is not shown");
+    own=false;s.read(1);check(row().value==275000&&row().initial==0,"what is on the card is shown when another window put it there");
+    x.set(0,3,5000);s.read(1);check(row().value==5000&&s.restore_initial({VoltageTableFamily::requests,0,3}).ok&&x.value(0,3)==0,"Restore initial goes back to the user's request");
+}
 // Python voltage_requests_panel._show / refresh: the inventory's reported policy per present
 // rail, the missing active rails and the gate's own failure come from the same read; a
 // failed Read keeps its reason, and whether the previous display was retained.
@@ -205,4 +213,4 @@ void refused_undo(){Fake x;VoltageTablesService s(api(),x.gpu(),x.id);s.read(1);
 void history_boundary(){Fake x;VoltageTablesService s(api(),x.gpu(),x.id);s.read(1);int calls=0;bool fail_history=false;s.set_history_callback([&]{++calls;if(fail_history)throw std::runtime_error("history refused");});
  auto same=request(s,0,0,1000);check(s.apply(same).ok&&calls==0&&x.sets==0,"No-op table request skips history and SET");x.admission=false;auto desired=request(s,0,0,1100);check(!s.apply(desired).ok&&calls==0&&x.sets==0,"Closed admission skips history");x.admission=true;check(s.apply(desired).ok&&calls==1&&x.sets==1,"Changed request captures once before SET");auto second=request(s,0,0,1200);fail_history=true;check(!s.apply(second).ok&&calls==2&&x.sets==1&&s.state().undo_available,"History failure blocks SET and preserves Undo");check(s.undo().ok&&x.value(0,0)==1000&&calls==2,"Undo bypasses history callback");}
 }
-int main(){history_boundary();normal();inventory_detail();qualification();recovery();profiles();exchange_profiles();nvapi_only();catalog_transactions();catalog_qualification();catalog_partial();catalog_chain_and_exceptions();catalog_publication();catalog_restore_whole_preflight();refused_undo();std::printf("Voltage tables service: %d failures\n",failures);return failures?1:0;}
+int main(){history_boundary();normal();requests_of_the_user();inventory_detail();qualification();recovery();profiles();exchange_profiles();nvapi_only();catalog_transactions();catalog_qualification();catalog_partial();catalog_chain_and_exceptions();catalog_publication();catalog_restore_whole_preflight();refused_undo();std::printf("Voltage tables service: %d failures\n",failures);return failures?1:0;}

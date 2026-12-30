@@ -70,15 +70,27 @@ public:
     virtual void pause(unsigned milliseconds) = 0;
 };
 
+// {"path", "allow_different"}: a complete BIOS file, see bios_file.h.
+inline constexpr const char* kBiosFileChanges = "bios_file_changes";
 // The receipt members holding what the user selected: BIOS fields by key,
 // model inputs by registry name, driver flags by key, the startup setting and
-// the voltage policy offset definitions.
+// the voltage policy offset definitions, and a complete BIOS file.
 inline constexpr const char* kChangeGroups[] = {"changes",          "named_changes",   "flag_changes",    "pstate_changes",
                                                 "clock_vf_changes", "startup_changes", "scaffold_changes",
-                                                "memory_voltage_changes"};
+                                                "memory_voltage_changes", kBiosFileChanges};
+
+// Members of a receipt. kOneStart: the change is loaded, but no longer in the registry, so the next start of
+// the driver is without it. kTemperatureOnly, also of an edit: Temp Boost, which is Boost Lock+ without its hold.
+inline constexpr const char *kOneStart = "one_start", *kTemperatureOnly = "temperature_only";
+// Of a prepared edit that is loaded together with Boost Lock+ or Temp Boost: the path of that receipt, which has
+// the edit as its parent. One restart loads both; the registry keeps the edit alone. Gone once both are active.
+inline constexpr const char* kLayer = "boost_receipt";
+// The image the driver runs, of an edit made while the boost was on; what it starts from is that one without the boost.
+inline constexpr const char* kRunningImage = "running_image_sha256";
 
 // edit holds the groups above; missing ones are empty. Its "scaffold_changes" is a list
-// of keys, or "all" for every definition the GPU supports. Returns the saved receipt.
+// of keys, or "all" for every definition the GPU supports. Returns the saved receipt. While Boost Lock+ or Temp
+// Boost runs, or with it in the same edit, the other changes get a receipt of their own, see kLayer.
 Json prepare(dc_gpu* gpu, const Json& edit, Host& host);
 
 // Why the receipt cannot be applied or restored now because of BIOS override records that others
@@ -94,6 +106,9 @@ std::string writer_conflict(Host& host, const Target& target);  // the same for 
 // saved before the edit is not what runs, because another override is gone since, the result is
 // "restored" or "rolled-back" too; the message says so.
 Json execute(Json receipt, bool restore, Host& host);
+// Restores the newest receipt and then every older one that is still active, until one fails or Windows
+// wants a reboot. Returns the last one.
+Json restore_all(Json receipt, Host& host);
 
 // The message as valid UTF-8. Windows describes some errors in the ANSI code page, which JSON cannot hold.
 std::string readable(const std::exception& error);
@@ -103,10 +118,19 @@ Json read_observation(dc_gpu* gpu, const std::string& name, const Json& receipt)
 
 // ---- receipts on disk ------------------------------------------------------------------------------------
 
-inline constexpr std::size_t kReceiptBytes = 16 * 1024 * 1024;
+inline constexpr std::size_t kReceiptBytes = 32 * 1024 * 1024;  // two voltage contracts take 16 MB
 std::string new_id();             // 32 hexadecimal digits
 bool is_id(const std::string& text);
 Json load_receipt(Host& host, const std::filesystem::path& path);
+// Of a prepared edit: the receipt that turns Boost Lock+ or Temp Boost on, its own or the one above it. Null when
+// it does not, also when the edit only keeps the one that runs.
+Json new_boost(const Json& receipt, Host& host);
+// For a recovery without Druta's window: skips a change for one start, which the registry does not hold any more.
+Json without_one_start(Json receipt, Host& host);
+// Ends the receipt of a change for one start when the driver has started again without it.
+void end_unloaded(dc_gpu* gpu, Host& host);
+// The newest active receipt for this slot that changed that BIOS field, or null.
+Json active_change(Host& host, const std::string& slot, const char* key);
 Json active_receipt(Host& host, const Target& target);        // null when none
 // The active receipt of a PCI slot, found without a working driver; null when none.
 Json recovery_receipt(Host& host, const std::string& slot);

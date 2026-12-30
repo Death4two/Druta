@@ -18,10 +18,17 @@
 #include "voltage_evidence_provider.h"
 #include "power_saving_service.h"
 #include "clock_gating_service.h"
+#include "timings_service.h"
 namespace druta::ui {
 // The core functions the interface calls. Tests inject their own table.
 struct CoreApi {
     std::shared_ptr<ProfileHistorySink> history;
+    // Memory timings: the registers of one card, the state of the kernel driver
+    // behind them, and its start, which only an explicit request runs.
+    std::function<std::unique_ptr<TimingDevice>(const dc_gpu_identity&)> timing_device;
+    std::function<TimingStockStore(const dc_gpu_identity&)> timing_stock;
+    std::function<TimingDriverInfo()> timing_driver_info;
+    std::function<TimingDriverStart(const std::wstring& file)> timing_driver_start;
     FrequencyLockApi frequency{};
     PerfViewApi perf{};
     PowerArbitrationApi arbitration{};
@@ -30,6 +37,7 @@ struct CoreApi {
     decltype(&dc_gpu_vbios_target_bind) clock_bind = nullptr;
     std::function<PowerWeightCapture(dc_gpu*, bool)> pascal_clock_capture;
     std::function<void(const PowerWeightReceipt&, const PowerWeightReceipt&)> replace_pascal_clock_receipt;
+    std::function<std::optional<PowerWeightReceipt>(const PowerWeightReceipt&, const PowerWeightCapture&)> close_ended_clock_receipt;
     PowerIntegralApi power_integral{};
     VoltagePolicyApi voltage_policy{};
     VoltageTablesApi voltage_tables{};
@@ -93,6 +101,8 @@ struct CoreApi {
     decltype(&dc_gpu_direct_clock_set) direct_clock_set = nullptr;
     decltype(&dc_gpu_driver_voltages) driver_voltages = nullptr;
     decltype(&dc_gpu_driver_voltage_set) driver_voltage_set = nullptr;
+    decltype(&dc_gpu_power_target) power_target = nullptr;
+    decltype(&dc_gpu_power_target_set) power_target_set = nullptr;
     decltype(&dc_gpu_clkdom_is_blackwell) clkdom_blackwell = nullptr;
     decltype(&dc_clock_bios_info) clock_info = nullptr;
     decltype(&dc_gpu_clkdom_pairing) clkdom_pairing = nullptr;
@@ -128,10 +138,8 @@ struct CoreApi {
     // Python native_power_limit_for_ui: read-only, Classic polls only.
     decltype(&dc_pl_native_power_limit) native_power = nullptr;
 };
-class TimingCudaProcess;
 CoreApi core_api();
 std::unique_ptr<IBackend> create_core_backend_for_test(CoreApi api);
-std::unique_ptr<IBackend> create_core_backend_for_test(CoreApi api,std::unique_ptr<TimingCudaProcess> workload);
 // Fresh paired read-only capture for the explicit transaction/verification hosts.
 PowerWeightCapture capture_power_weights_from_core(const std::string& slot,const std::string& uuid,bool registry,bool clock_only=false,bool timing=false,bool board_ceiling=false,bool feedback=false);
 }

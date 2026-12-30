@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "monitor_view.h"
 #include "translations.h"
+#include "theme.h"
 #include "clock_monitor_view.h"
 #include "clock_monitor_model.h"
 #include "classic_layout.h"
@@ -24,8 +25,8 @@ void reading(const MonitorReading& r){
     ImGui::TextColored(color(r.freshness),"%s",shown(r).c_str());
     ImGui::PopTextWrapPos();
 }
-void lamps(const char* title,const std::vector<MonitorReason>& reasons,bool classic){
-    if(!ImGui::CollapsingHeader(title,classic?ImGuiTreeNodeFlags_DefaultOpen:0))return;
+void lamps(const char* title,const std::vector<MonitorReason>& reasons,bool open){
+    if(!ImGui::CollapsingHeader(title,open?ImGuiTreeNodeFlags_DefaultOpen:0))return;
     const float right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
     bool first=true;
     for(const auto& r:reasons){
@@ -36,27 +37,44 @@ void lamps(const char* title,const std::vector<MonitorReason>& reasons,bool clas
         ImGui::PushStyleColor(ImGuiCol_Text,tint);ImGui::TextWrapped("%s",text.c_str());ImGui::PopStyleColor();first=false;
     }
 }
-void group(const MonitorGroup& data,bool open,bool classic){
+void group(const MonitorGroup& data,bool open){
     if(!ImGui::CollapsingHeader(tr(data.label.c_str()),open?ImGuiTreeNodeFlags_DefaultOpen:0))return;
-    if(!ImGui::BeginTable(data.label.c_str(),2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_RowBg))return;
-    ImGui::TableSetupColumn(tr("Reading"),ImGuiTableColumnFlags_WidthStretch,1.1f);
+    if(!ImGui::BeginTable(data.label.c_str(),2,ImGuiTableFlags_SizingStretchProp|ImGuiTableFlags_RowBg|ImGuiTableFlags_PadOuterX))return;
+    ImGui::TableSetupColumn(tr("Reading"),ImGuiTableColumnFlags_WidthStretch,0.8f);
     ImGui::TableSetupColumn(tr("Value"),ImGuiTableColumnFlags_WidthStretch,1.0f);
     for(const auto& r:data.readings){
-        ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::TextWrapped("%s",tr(r.label.c_str()));ImGui::TableNextColumn();reading(r);
+        ImGui::TableNextRow();ImGui::TableNextColumn();ImGui::TextWrapped("%s",tr(r.label.c_str()));ImGui::TableNextColumn();
+        const float wide=ImGui::GetContentRegionAvail().x;
+        reading(r);
         if(r.percentage && std::isfinite(*r.percentage)){
-            const float fraction=static_cast<float>(std::clamp(*r.percentage/100.0,0.0,1.0));
-            ImGui::ProgressBar(fraction,ImVec2(-1,u(classic?3.0f:5.0f)),"");
+            // The bar follows its number on the same line, in one column for all rows.
+            const float fraction=static_cast<float>(std::clamp(*r.percentage/100.0,0.0,1.0)),height=u(6);
+            const float number=ImGui::CalcTextSize(shown(r).c_str()).x,from=std::max(u(80),number+u(10));
+            if(wide-from>=u(60)){
+                ImGui::SameLine(0,from-number);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY()+std::floor((ImGui::GetTextLineHeight()-height)/2));
+            }
+            ImGui::ProgressBar(fraction,ImVec2(-1,height),"");
         }
     }
     ImGui::EndTable();
+}
+// Focused leaves out what the card has not reported; while it opens, everything stays.
+bool shown(const SessionSnapshot& snapshot,const MonitorReading& r){
+    return snapshot.opening || !snapshot.data.connected || r.freshness!=MonitorFreshness::unavailable;
+}
+void reported_group(const SessionSnapshot& snapshot,MonitorGroup data,bool open){
+    auto& all=data.readings;
+    all.erase(std::remove_if(all.begin(),all.end(),[&](const auto& r){return !shown(snapshot,r);}),all.end());
+    if(!all.empty())group(data,open);
 }
 
 // ---- Classic / Verbose: Python 1.9.1 build_monitor cards, lamps and bars ----
 ImVec4 tone(MonitorTone t){
     // druta.py ACCENT, VIOLET, GOOD, WARN, BAD, IDLE_COL; dim is the classic TextDisabled (DIM).
     switch(t){
-    case MonitorTone::accent:return {74/255.0f,163/255.0f,1,1};
-    case MonitorTone::violet:return {160/255.0f,108/255.0f,1,1};
+    case MonitorTone::accent:return tones.classic_accent;
+    case MonitorTone::violet:return tones.neon?tones.teal:ImVec4(160/255.0f,108/255.0f,1,1);
     case MonitorTone::good:return {70/255.0f,209/255.0f,122/255.0f,1};
     case MonitorTone::warn:return {1,203/255.0f,71/255.0f,1};
     case MonitorTone::bad:return {1,92/255.0f,92/255.0f,1};
@@ -100,7 +118,7 @@ void monitor_shunt_controls(ShuntViewState& shunt){
     bool enabled=configured && !shunt.monitor_raw;
     bool edit=false;
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(classic_px(4),0));
-    if(ImGui::Checkbox(tr("Shunt mod"),&enabled)){
+    if(gate_switch(tr("Shunt mod"),&enabled)){
         shunt.monitor_raw=!enabled;
         edit=enabled && !configured;
     }
@@ -210,7 +228,7 @@ void classic_tiles(const SessionSnapshot& snapshot,ShuntViewState& shunt){
     }
     store("tile-height",tallest);
     ImGui::PopID();
-    if(snapshot.paused)ImGui::TextWrapped(tr("Telemetry paused; displayed readings are last known."));
+    if(snapshot.paused)ImGui::TextWrapped(tr("Monitoring is off; displayed readings are last known."));
     if(!snapshot.data.telemetry_error.empty())ImGui::TextWrapped(tr("Telemetry: %s"),snapshot.data.telemetry_error.c_str());
     store("monitor-tiles-h",ImGui::GetCursorPosY()-top-ImGui::GetStyle().ItemSpacing.y);
 }
@@ -332,27 +350,54 @@ void classic_details(const SessionSnapshot& snapshot){
         end-ImGui::GetStyle().ItemSpacing.y-stored("monitor-top",end)-tiles-bands));
 }
 }
+static const char* tile_icon(const std::string& key){
+    return key=="core"?glyph::gauge:key=="xbar"?glyph::arrows:key=="mem"?glyph::memory:key=="pwr"?glyph::power:
+        key=="vcore"?glyph::bolt:glyph::thermometer;
+}
+int monitor_tile_columns(int tiles,float fit){
+    if(tiles<=0)return 1;
+    const int most=std::clamp(static_cast<int>(fit),1,tiles);
+    const int rows=(tiles+most-1)/most;
+    return (tiles+rows-1)/rows;
+}
 void draw_monitor_tiles(const SessionSnapshot& snapshot,ShuntViewState& shunt,bool classic){
     if(classic){classic_tiles(snapshot,shunt);return;}
     auto model=build_monitor_model(snapshot,classic);
     // Core/XBAR stay in driver clock units. Classic MEM follows Python mem_fmt: true MHz
     // only from the adapter's reported memory divisor, else raw and marked
     // "(raw)". No private-array B physical-measurement claim is introduced here.
-    const int columns=std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x/u(classic?135.0f:155.0f)),1,7);
-    if(ImGui::BeginTable("monitor-sensor-tiles",columns,ImGuiTableFlags_SizingStretchSame)){
-        for(auto& r:model.tiles){
-            ImGui::TableNextColumn();ImGui::TextDisabled("%s",tr(r.label.c_str()));
+    auto& tiles=model.tiles;
+    tiles.erase(std::remove_if(tiles.begin(),tiles.end(),[&](const auto& r){return !shown(snapshot,r);}),tiles.end());
+    const int columns=monitor_tile_columns(static_cast<int>(tiles.size()),ImGui::GetContentRegionAvail().x/u(tones.neon?165.0f:175.0f));
+    const auto surface=ImGui::GetStyleColorVec4(ImGuiCol_FrameBg),behind=ImGui::GetStyleColorVec4(ImGuiCol_ChildBg);
+    const ImU32 card=ImGui::GetColorU32(ImVec4((surface.x+behind.x)/2,(surface.y+behind.y)/2,(surface.z+behind.z)/2,1));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,ImVec2(u(12),u(8)));
+    if(!tiles.empty() && ImGui::BeginTable("monitor-sensor-tiles",columns,ImGuiTableFlags_SizingStretchSame|(tones.neon?0:ImGuiTableFlags_BordersInner)|ImGuiTableFlags_PadOuterX)){
+        for(auto& r:tiles){
+            ImGui::TableNextColumn();
+            const TableTile tile(ImGui::ColorConvertU32ToFloat4(card));
+            if(!tones.neon)ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,card);
+            icon(tile_icon(r.key),tones.accent,0.9f);
+            ImGui::TextDisabled("%s",tr(r.label.c_str()));
             const auto& correction=shunt.monitor_correction();
             std::string raw;
             if(r.key=="pwr" && r.freshness!=MonitorFreshness::unavailable && correction.valid && correction.active){
-                const auto watts=correction.apply(snapshot.data.telemetry.power_w);
+                const auto watts=correction.apply(board_power(snapshot).watts);
                 if(watts && std::isfinite(*watts)){
                     char text[80]{};std::snprintf(text,sizeof(text),"%.1f",*watts);
                     raw=r.text;r.text=text;r.unit=correction.exact?tr("W corrected"):tr("W estimate");
                 }
             }
-            reading(r);
+            ImGui::PushFont(nullptr,ImGui::GetStyle().FontSizeBase*1.35f);
+            if(tones.neon){
+                const auto unit=std::string(tr(r.unit.c_str()))+(r.freshness==MonitorFreshness::stale?tr(" (stale)"):"");
+                neon_figure(r.text.empty()?"--":r.text.c_str(),unit.c_str(),color(r.freshness),tones.secondary);
+            }else reading(r);
+            ImGui::PopFont();
             if(r.key=="pwr"){
+                // What the estimate comes from; its percentage is also under Power split. As text it would
+                // make every tile of the row taller.
+                if(!r.detail.empty() && ImGui::IsItemHovered())ImGui::SetTooltip("%s",r.detail.c_str());
                 monitor_shunt_controls(shunt);
                 if(!raw.empty())ImGui::TextDisabled(tr("%s W raw"),raw.c_str());
             }
@@ -363,10 +408,13 @@ void draw_monitor_tiles(const SessionSnapshot& snapshot,ShuntViewState& shunt,bo
                 if(!r.detail.empty()){ImGui::PushTextWrapPos(0);ImGui::TextDisabled("%s",r.detail.c_str());ImGui::PopTextWrapPos();}
             }
         }
+        if(!tones.neon)for(size_t i=tiles.size();i%static_cast<size_t>(columns);++i){ImGui::TableNextColumn();ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg,card);}
         ImGui::EndTable();
     }
-    if(snapshot.paused)ImGui::TextWrapped(tr("Telemetry paused; displayed readings are last known."));
+    ImGui::PopStyleVar();
+    if(snapshot.paused)ImGui::TextWrapped(tr("Monitoring is off; displayed readings are last known."));
     if(!snapshot.data.telemetry_error.empty())ImGui::TextWrapped(tr("Telemetry: %s"),snapshot.data.telemetry_error.c_str());
+    ImGui::Spacing();
 }
 void note_classic_monitor_page_end(){
     const float end=ImGui::GetCursorPosY();
@@ -375,16 +423,34 @@ void note_classic_monitor_page_end(){
 void draw_monitor_details(const SessionSnapshot& snapshot,bool classic){
     if(classic){classic_details(snapshot);return;}
     const auto model=build_monitor_model(snapshot,classic);ImGui::PushID("monitor-details");
-    draw_clock_monitor_table(snapshot,classic);
-    lamps(tr("Throttle / clocks-event reasons"),model.clock_reasons,classic);
-    lamps(tr("Performance-decrease reasons (NVAPI)"),model.perf_reasons,classic);
-    group(model.groups[0],true,classic);
-    const bool paired=ImGui::GetContentRegionAvail().x>=u(700);
+    const float width=ImGui::GetContentRegionAvail().x;
+    const auto reasons=[&](bool open){
+        lamps(tr("Throttle / clocks-event reasons"),model.clock_reasons,open);
+        lamps(tr("Performance-decrease reasons (NVAPI)"),model.perf_reasons,open);
+    };
+    // Room for two columns: the clock table keeps its columns together, and each name stays close to its value.
+    if(width>=u(1400)){
+        if(ImGui::BeginTable("monitor-wide-details",2,ImGuiTableFlags_SizingStretchProp)){
+            ImGui::TableSetupColumn("clocks",ImGuiTableColumnFlags_WidthStretch,1.35f);
+            ImGui::TableSetupColumn("readings",ImGuiTableColumnFlags_WidthStretch,1.0f);
+            ImGui::TableNextColumn();
+            draw_clock_monitor_table(snapshot);reasons(true);reported_group(snapshot,model.groups[1],true);
+            ImGui::TableNextColumn();
+            reported_group(snapshot,model.groups[0],true);reported_group(snapshot,model.groups[2],true);
+            ImGui::EndTable();
+        }
+        ImGui::PopID();
+        return;
+    }
+    draw_clock_monitor_table(snapshot);
+    reasons(false);
+    reported_group(snapshot,model.groups[0],true);
+    const bool paired=width>=u(700);
     if(paired && ImGui::BeginTable("monitor-paired-details",2,ImGuiTableFlags_SizingStretchSame)){
-        ImGui::TableNextColumn();group(model.groups[1],classic,classic);
-        ImGui::TableNextColumn();group(model.groups[2],classic,classic);
+        ImGui::TableNextColumn();reported_group(snapshot,model.groups[1],false);
+        ImGui::TableNextColumn();reported_group(snapshot,model.groups[2],false);
         ImGui::EndTable();
-    }else if(!paired){group(model.groups[1],classic,classic);group(model.groups[2],classic,classic);}
+    }else if(!paired){reported_group(snapshot,model.groups[1],false);reported_group(snapshot,model.groups[2],false);}
     ImGui::PopID();
 }
 }

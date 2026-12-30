@@ -27,7 +27,7 @@
 
 namespace druta::ui {
 
-enum class Page { daily, advanced, monitor, curve, timings, rails, i2c };
+enum class Page { daily, advanced, monitor, curve, timings, rails, i2c, bios };
 enum class Presentation { focused, classic };
 inline constexpr Presentation default_presentation = Presentation::classic;
 struct SessionSnapshot;
@@ -38,6 +38,7 @@ struct ControlDraft {
     bool initialized = false;
     bool dirty = false;
     bool editing = false;
+    std::string unit;
 };
 
 // Presentation state and explicit command intents; drawing never calls a GPU.
@@ -48,7 +49,7 @@ struct ViewState {
     Presentation presentation = default_presentation;
     Appearance appearance;
     bool always_refresh = false;
-    bool pause_requested = false;
+    bool monitoring = true; // regular readings; every start turns them on
     bool hotkey_available = true;
     bool focused_log_open = true;
     AppActionsState app_actions;
@@ -68,17 +69,24 @@ struct ViewState {
         ApplyState apply = ApplyState::idle;
         std::string status;
     } classic_profile_bar;
+    // A profile whose BIOS clocks differ from the running ones waits for an answer.
+    struct BiosClockPrompt {
+        enum class Choice { none, restart, leave, cancel };
+        std::uint64_t generation = 0;
+        ProfileCatalogIntent intent;
+        PascalClockTable table;
+        std::vector<PascalClockEdit> edits;
+        bool restore = false;
+        std::string problem; // why they cannot be set; the rest can still be loaded
+        Choice choice = Choice::none;
+    };
+    std::optional<BiosClockPrompt> bios_clock_prompt;
     using ToolbarSaveRequest = ToolbarProfileSaveRequest;
     struct ToolbarSaveDraft {
         std::uint64_t generation = 0;
-        std::array<char, 128> name{};
-        std::optional<std::size_t> slot;
-        std::optional<std::string> expected_slot_id;
-        ProfileScope scope = ProfileScope::daily;
-        bool name_edited = false, scope_chosen = false, awaiting_library = false;
+        bool picking = false; // the next click on a slot saves there
     } toolbar_save_draft;
     std::optional<ToolbarSaveRequest> toolbar_save_request;
-    ToolbarSavePreferenceChange toolbar_save_preference_change;
     bool toolbar_save_pending = false;
     std::string toolbar_save_status;
     QuickProfileSlots quick_profiles;
@@ -104,6 +112,8 @@ struct ViewState {
     std::shared_ptr<const PowerWeightsData> power_weights_saved;
     std::shared_ptr<const PowerWeightReceipt> returned_feedback;
     std::function<void()> draw_overrides; // the BIOS and driver setting editor, owned by the host
+    std::function<void(bool compact)> draw_bios_limits; // the short table over the same editor
+    std::function<void()> draw_reset_question; // after Reset controls, about the changes of that editor
     VoltagePolicyViewState voltage_policy_view;
     VoltageTablesViewState voltage_tables_view;
     VoltageLimitsViewState voltage_limits_view;
@@ -112,10 +122,10 @@ struct ViewState {
     std::vector<PowerIntegralIntent> power_integral_profile_intents;
     std::vector<VoltageLimitsIntent> voltage_limits_intents;
     bool open_power_saving_requested=false,open_clock_gating_requested=false;
-    bool open_board_voltage_requested=false;
+    double board_voltage_until=0; // Daily tuning stays scrolled to the I2C panel up to this ImGui time
     bool open_voltage_policy_requested=false,open_power_integral_requested=false;
     bool open_voltage_tables_requested=false,open_voltage_limits_requested=false,open_power_weights_requested=false;
-    bool open_board_maximum_requested=false;
+    bool open_board_maximum_requested=false,open_bios_timings_requested=false;
     PowerSavingViewState power_saving_view;ClockGatingViewState clock_gating_view;
     std::vector<PowerSavingIntent> power_saving_intents;std::vector<ClockGatingIntent> clock_gating_intents;
     PolicyWorkspaceViewState policy_workspace;
@@ -145,7 +155,7 @@ struct ViewState {
     bool load_profile_requested = false;
     bool save_curve_profile_requested = false, load_curve_profile_requested = false;
     std::string curve_profile_status;
-    bool timing_helper_requested = false, timing_forget_requested = false, test_signing_requested = false;
+    bool timing_driver_requested = false, test_signing_requested = false;
     bool timing_save_profile_requested = false, timing_load_profile_requested = false;
     TimingsViewState timings_view;
     ShuntViewState shunt;
@@ -153,7 +163,7 @@ struct ViewState {
     double headroom_margin_mv = 25;
     std::optional<std::string> select_slot;
     // The card whose choice was answered with a warning about staged edits.
-    std::string switch_armed;
+    std::string switch_armed, switch_armed_edits; // the card, and the staged edits the warning named
     std::vector<Command> commands;
     std::array<ControlDraft, static_cast<size_t>(ControlId::count)> drafts{};
     uint64_t draft_generation = 0;
@@ -227,22 +237,37 @@ struct ViewState {
     bool curve_window_open = false;
     bool curve_inline_active = false; // Recomputed each frame; only one editor is drawn.
     // Recomputed each frame: Classic's Advanced page drew its Power policies section
-    // open. The host passes it to Session::set_policy_readouts (read-only refresh).
+    // open, also in a floating window.
     bool power_policies_open = false;
+    // Recomputed each frame: Classic's Control page drew a core current limit row with its live current.
+    bool core_current_shown = false;
+    // For Session::set_rail_readouts: Focused's page with the rail limits.
+    bool wants_rail_readouts() const { return page == Page::daily; }
+    // The host passes this to Session::set_policy_readouts (read-only refresh).
+    bool wants_policy_readouts() const { return power_policies_open || core_current_shown; }
     bool curve_window_focus_requested = false;
     bool curve_fit_requested = true;
     std::optional<uint32_t> curve_drag_point;
     double curve_last_undo_time = -1;
-    // Editable route/target hints only. No automatic controller probing or SET.
+    // Editable route/target hints only. Only Auto connect probes by itself, and it never writes.
     int i2c_port = 1, i2c_address = 0x20;
     double i2c_target_mv = 1100;
     int i2c_scan_scope = 0;
+    uint64_t i2c_scope_board = 0; // The card the scope was last suggested for.
+    bool i2c_scope_suggested = false, i2c_scope_chosen = false;
+    // Recomputed each frame while Auto connect waits for its one try on this GPU session;
+    // the host notes the session it submitted it to.
+    std::optional<Command> i2c_auto_command;
+    std::optional<uint64_t> i2c_auto_generation;
     bool i2c_save_profile_requested = false, i2c_load_profile_requested = false;
     bool i2c_cancel_requested = false;
-    bool timing_capture_cancel_requested = false;
     bool clock_checks_cancel_requested = false;
     std::vector<std::pair<std::string, ControlDraft>> i2c_field_drafts;
     std::vector<I2cField> i2c_field_cache;
+    // The live voltages since the controller was selected: the lowest, the highest and the last two minutes.
+    struct I2cLiveHistory { std::string key; float low = 0, high = 0; std::vector<float> recent; };
+    std::vector<I2cLiveHistory> i2c_live_history;
+    uint64_t i2c_live_sequence = 0, i2c_live_selection = 0, i2c_live_generation = 0;
     uint64_t i2c_draft_generation = 0, i2c_draft_selection_revision = 0;
     bool i2c_draft_initialized = false;
     int i2c_nct_mapping = 0; // Explicit session display choice; native drafts stay in nominal uA.
@@ -255,6 +280,9 @@ struct ViewState {
 // Call after creating the ImGui and ImPlot contexts. Resets the base style,
 // then scales it once; the host owns font loading and DPI changes.
 void apply_theme(float scale);
+// Focused's text size, before display scaling: 17 in a maximized 1080p window,
+// growing with the window up to 22.
+float focused_font_size(float width, float height, float display_scale);
 void draw(ViewState& state);
 void mark_catalog_profile_apply(ViewState& state, const ProfileJson& document);
 bool front_clock_capture_ready(const ViewState& state);

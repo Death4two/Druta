@@ -93,6 +93,34 @@ bool legacy_p0_capable(const FrequencyLockData& data,const FrequencyLockViewCont
     return context.connected && !context.busy && context.unlocked && data.legacy_known && data.legacy_available
         && context.fan_manual_available;
 }
+// The state and its one button, for the Classic gate row and the window.
+static void draw_adaptive_clocking(const FrequencyLockData& data,const FrequencyLockViewContext& context,
+    std::vector<FrequencyLockIntent>& out,ImVec2 size={}) {
+    if(!data.adaptive_available)return;
+    ImGui::BeginDisabled(!context.connected || context.busy || !context.unlocked || !data.adaptive_known);
+    if(ImGui::Button(tr_label(data.adaptive_on?"Disable adaptive clocking":"Enable adaptive clocking"),size))
+        out.push_back({data.adaptive_on?FrequencyLockAction::adaptive_off:FrequencyLockAction::adaptive_on});
+    ImGui::EndDisabled();
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)){
+        ImGui::BeginTooltip();ImGui::PushTextWrapPos(ImGui::GetFontSize()*36);
+        ImGui::TextUnformatted(tr("With adaptive clocking on, the driver lowers the clocks when the card has little to do. "
+            "Off asks it to stop doing that; the card then uses more power and runs warmer at idle.\n\n"
+            "This is a separate setting from Lock P0. It stays when Druta closes. "
+            "Enable it here, or use Reset controls in the same session to put back what was set before."));
+        ImGui::PopTextWrapPos();ImGui::EndTooltip();
+    }
+    ImGui::SameLine();ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr(!data.adaptive_known?"Adaptive clocking: not read":data.adaptive_on?"Adaptive clocking: on":"Adaptive clocking: off"));
+}
+std::vector<FrequencyLockIntent> draw_adaptive_clocking_gate(const FrequencyLockData& data,const FrequencyLockViewContext& context,bool classic) {
+    std::vector<FrequencyLockIntent> out;
+    if(!data.adaptive_available)return out;
+    const ImVec2 size=classic?ImVec2(classic_px(210),classic_px(28)):ImVec2();
+    const float width=classic?size.x:ImGui::CalcTextSize(tr("Disable adaptive clocking")).x+ImGui::GetStyle().FramePadding.x*2;
+    same_line_if_fits(width+ImGui::GetStyle().ItemSpacing.x+ImGui::CalcTextSize(tr("Adaptive clocking: not read")).x);
+    draw_adaptive_clocking(data,context,out,size);
+    return out;
+}
 std::vector<FrequencyLockIntent> draw_legacy_p0_gate(const FrequencyLockData& data,const FrequencyLockViewContext& context) {
     std::vector<FrequencyLockIntent> out;
     const auto rgb=[](int r,int g,int b){return ImVec4(r/255.0f,g/255.0f,b/255.0f,1);};
@@ -185,6 +213,7 @@ std::vector<FrequencyLockIntent> draw_frequency_lock(FrequencyLockViewState& sta
         if(ImGui::Button(tr_label("Release clock / P0 request")))out.push_back({FrequencyLockAction::release});
         ImGui::EndDisabled();
         ImGui::TextWrapped(tr("Release checks the exact tracked request. P0 release leaves fan policy unchanged; use fan Undo / Auto."));
+        draw_adaptive_clocking(data,context,out);
         if(ImGui::CollapsingHeader(tr_label("Clock request details"))) {
             ImGui::TextWrapped(tr("NVML frequency locking and V/F point holding are different mechanisms. A failed or uncertain handover blocks acquisition. Ownership follows this session's unchanged exact request; NVML exposes no client-owner ID. Observed replacement requests are left untouched."));
             ImGui::TextWrapped(tr("Legacy P0 support is probed independently for Maxwell and older. P0 plus its top memory band does not guarantee maximum core boost. Fan Undo is captured before either part of P0 + maximum fan."));

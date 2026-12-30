@@ -257,6 +257,7 @@ Limits limits_of(char encoding) {
         case 'B': return {1, 0, 255};
         case 'H': return {2, 0, 65535};
         case 'h': return {2, -32768, 32767};
+        case 'T': return {3, 0, 16777215};
         case 'I': return {4, 0, 4294967295};
         case 'i': return {4, INT32_MIN, 2147483647};
         default: return {4, 0, 3.402823466e38};
@@ -270,6 +271,7 @@ double BiosDecoder::read(char encoding, std::size_t at) const {
         case 'B': return image_.span(at, 1)[0];
         case 'H': return image_.word(at);
         case 'h': return image_.signed_word(at);
+        case 'T': return image_.word(at) | image_.byte(at + 2) << 16;
         case 'I': return image_.dword(at);
         case 'i': return image_.signed_dword(at);
         default: return image_.real(at);
@@ -339,6 +341,7 @@ BiosTable BiosDecoder::table(const std::string& name, std::size_t offset, const 
 
 Json BiosDecoder::report() {
     group("power", [&] { power(); });
+    group("power limit sets", [&] { power_sets(); });
     group("clocks", [&] { clocks(); });
     group("factory", [&] { factory(); });
     group("thermal", [&] { thermal(); });
@@ -346,6 +349,8 @@ Json BiosDecoder::report() {
     group("lpwr", [&] { lpwr(); });
     group("fans", [&] { fans(); });
     group("voltage", [&] { voltage(); });
+    if (image_.has_objects()) group("voltage regulator", [&] { voltage_devices(); });
+    if (image_.has_objects()) group("core clock curve", [&] { core_curve(); });
     if (index_fields(fields_).size() != fields_.size()) bad_layout("duplicate field binding");
 
     Json images = Json::array(), tokens = Json::object();
@@ -389,7 +394,7 @@ Json BiosDecoder::report() {
             {"fan_policy_binding", std::move(fan_binding_)},
             {"diagnostics", std::move(diagnostics_)},
             {"source", kSource},
-            {"preservation", "only selected typed bytes; archive hashes and every other byte remain unchanged"}};
+            {"preservation", "only selected typed bytes, and for the voltage regulator the hashes and byte sums over them"}};
 }
 
 Json inspect_bios(const Bytes& image) {
@@ -501,6 +506,9 @@ double encoded_value(const std::string& key, const Json& field, const Json& valu
     require(whole || !(marked(field, "factory_effective") || marked(field, "factory_rated")),
             "factory clocks must be whole MHz");
     require(whole || !marked(field, "whole_uv"), "voltage constants must be whole microvolts");
+    if (const Json& step = member(field, "step");
+        !step.is_null() && std::fmod(displayed - field.at("current").get<double>(), step.get<double>()) != 0)
+        fail(key + " must change in whole steps");
     if (field.at("encoding") == "f") {
         if (static_cast<double>(static_cast<float>(raw)) != raw)
             fail(key + " cannot exactly represent the requested float32 value");
@@ -536,6 +544,15 @@ void plan_field(const std::string& key, const Json& value, const FieldIndex& fie
         }
     };
 
+    if (const Json& limited = member(field, "limited_variables"); !limited.is_null()) {
+        require(value == true, "Boost Lock+ is turned off by restoring the previous registry settings");
+        for (const Json& one : limited)  // the lower limit, then the upper one
+            for (const std::size_t delta : {0, 4})
+                write(one.at("offset").get<std::size_t>() + delta, encode('f', 4, one.at("locked").get<double>()));
+        for (const Json& one : member(field, "moved_inputs"))
+            write(one.at("offset"), {one.at("locked").get<std::uint8_t>()});
+        return;
+    }
     if (!field.at("mask").is_null()) {
         if (!value.is_boolean()) fail(key + " requires a boolean");
         if (marked(field, "disable_only") && value == true && field.at("current") != true)
@@ -565,6 +582,18 @@ void plan_field(const std::string& key, const Json& value, const FieldIndex& fie
         return;
     }
     const double raw = encoded_value(key, field, value);
+    if (const Json& channels = member(field, "fan_channels"); !channels.is_null()) {
+        // One byte in each of four tables switches a channel.
+        for (std::size_t i = 0; i < channels.size(); ++i) {
+            const bool on = static_cast<double>(i) < raw;
+            const Json& at = channels[i];
+            write(at.at("role"), {static_cast<std::uint8_t>(on ? i : 0xFF)});
+            write(at.at("cooler"), {on ? at.at("type").get<std::uint8_t>() : std::uint8_t{0}});
+            write(at.at("mapping"), {on});
+            write(at.at("control"), {on});
+        }
+        return;
+    }
     if (const bool effective = marked(field, "factory_effective"); effective || marked(field, "factory_rated")) {
         // The record holds its own enable flag; a zero offset is stored as disabled.
         if (value == field.at("current")) return;
@@ -593,7 +622,10 @@ void check_result(const Json& changes, const FieldIndex& before, const FieldInde
         const auto found = after.find(change.key());
         if (found == after.end() || found->second->at("current") != change.value())
             bad_layout(change.key() + " did not survive independent reparse");
-        if (found->second->at("capability") != "editable" && !marked(*before.at(change.key()), "disable_only"))
+        const Json& old = *before.at(change.key());
+        // Restore is the way back from these.
+        const bool one_way = marked(old, "disable_only") || old.contains("limited_variables");
+        if (found->second->at("capability") != "editable" && !one_way)
             bad_layout(change.key() + " would invalidate its structural or semantic capability");
         voltage |= starts_with(change.key(), "voltage.");
     }
@@ -624,6 +656,18 @@ Json plan_bios_edit(const Bytes& image, const Json& changes) {
     }
     check_ranges(changes, fields, proposed);
     check_constraints(report.at("constraints"), proposed, fields, changes);
+
+    // The driver may check the hashes over the voltage regulator's rows, so they follow the edit.
+    std::set<std::string> sealed;
+    for (const auto& change : changes.items())
+        if (marked(*fields.at(change.key()), "sealed")) sealed.insert(change.key());
+    if (!sealed.empty()) {
+        Bytes edited = image;
+        for (const auto& [at, write] : writes) edited[at] = write.byte;
+        const Bytes whole = seal_bios(BiosImage(image), edited);
+        for (std::size_t at = 0; at < whole.size(); ++at)
+            if (whole[at] != edited[at]) writes[at] = {whole[at], sealed};
+    }
 
     // One patch per contiguous run of bytes that really change, so unchanged
     // bytes of a value do not use up override capacity.

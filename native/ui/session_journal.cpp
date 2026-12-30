@@ -102,7 +102,7 @@ void SessionJournal::close(bool clean) {
 bool session_idle(const SessionSnapshot& s) {
     const auto& data = s.data;
     return !s.busy && !data.tuning.maintenance_needed() && !s.tuning_ownership_uncertain && !data.frequency.ownership.needs_cleanup() &&
-        !s.frequency_ownership_uncertain && !s.auxiliary_cleanup_pending && !s.timing_exit_pending && !data.i2c.clock_owned &&
+        !s.frequency_ownership_uncertain && !s.auxiliary_cleanup_pending && !data.i2c.clock_owned &&
         !data.i2c.status.owned && !data.i2c.status.recovery_pending && !s.i2c_ownership_uncertain;
 }
 }

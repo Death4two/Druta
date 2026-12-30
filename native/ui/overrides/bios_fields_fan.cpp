@@ -4,6 +4,7 @@
 #include "bios_fields_internal.h"
 
 #include <algorithm>
+#include <set>
 
 namespace druta::ui::overrides {
 
@@ -39,8 +40,11 @@ void BiosDecoder::fans() {
         const std::size_t c = cooler.row(i), p = policy.row(i), m = mapping.row(i), l = control.row(i),
                           s = speed.row(i);
         const bool enabled = byte(c) != 0;
-        for (const std::size_t at : {p, m, l, s})
+        // The policy and the speed of a channel can stay behind when it is switched off.
+        for (const std::size_t at : {m, l})
             if ((byte(at) != 0) != enabled) bad_layout("fan enable state disagrees across related tables");
+        for (const std::size_t at : {p, s})
+            if (enabled && !byte(at)) bad_layout("fan enable state disagrees across related tables");
         if (!enabled) continue;
         active.push_back(i);
         if (byte(p + 1) != 1 || byte(m + 1) != i || byte(l + 2) != i || byte(l + 5) != (0x30u | 1u << i) ||
@@ -66,6 +70,61 @@ void BiosDecoder::fans() {
         constraints_.push_back({{"kind", "fan_speed"}, {"channel", i}, {"speed", word(s + 2)}});
     }
     if (active.empty()) bad_layout("no active GPU-driven fan channel was identified");
+
+    // How many channels the driver uses. Fewer can always be used; a further one only when the BIOS
+    // describes it completely and gives it GPIO pins of its own.
+    const auto prepared = [&](std::uint32_t i) {
+        const std::size_t c = cooler.row(i), p = policy.row(i), m = mapping.row(i), l = control.row(i),
+                          s = speed.row(i);
+        const std::uint32_t masks = image_.dword(l + 5) | image_.dword(l + 9);
+        if (byte(p) != 1 || byte(p + 1) != 1 || byte(m + 1) != i || byte(m + 2) > 100 || !word(m + 3) ||
+            byte(l + 2) != i || !word(l + 3) || byte(l + 5) != (0x30u | 1u << i) || !byte(s) || byte(s + 1) != i)
+            return false;
+        for (std::uint32_t bit = 0; bit < 32; ++bit)
+            if (masks >> bit & 1 && (bit >= policy.count || byte(policy.row(bit)) != 1)) return false;
+        const std::uint32_t rpm_low = word(c + 14), rpm_high = word(c + 16), rpm = word(s + 2);
+        return byte(c + 2) < byte(c + 3) && byte(c + 3) <= 100 && rpm_low < rpm_high && rpm_low <= rpm &&
+               rpm <= rpm_high && word(c + 11) && !byte(c + 13);
+    };
+    const auto own_pins = [&](std::uint32_t count) {
+        const std::size_t dcb = word(0x36);
+        if (image_.dword(dcb + 6) != 0x4EDCBDCB) return false;
+        const std::size_t gpio = word(dcb + 10), entry = byte(gpio + 3);
+        if (byte(gpio) != 0x41 || byte(gpio + 1) < 6 || entry < 2) return false;
+        std::set<int> functions, pins;
+        for (std::uint32_t i = 0; i < count; ++i)
+            for (const std::size_t delta : {4, 10}) {
+                const int function = byte(cooler.row(i) + delta);
+                if (!functions.insert(function).second) return false;
+                int uses = 0;
+                for (std::size_t j = 0; j < byte(gpio + 2); ++j) {
+                    const std::size_t at = gpio + byte(gpio + 1) + entry * j;
+                    if (byte(at + 1) != function) continue;
+                    if (++uses > 1 || !pins.insert(byte(at) & 0x3F).second) return false;
+                }
+                if (uses != 1) return false;
+            }
+        return true;
+    };
+    const auto count = static_cast<std::uint32_t>(active.size());
+    bool ordered = active.back() + 1 == count;
+    for (std::uint32_t i = 0; i < channels; ++i)
+        ordered = ordered && byte(cooler.offset + 4 + i) == (i < count ? i : 0xFFu);
+    std::uint32_t most = count;
+    while (ordered && most < channels && prepared(most) && own_pins(most + 1)) ++most;
+    Json switches = Json::array();
+    for (std::uint32_t i = 0; i < channels; ++i)
+        switches.push_back({{"role", cooler.offset + 4 + i},
+                            {"cooler", cooler.row(i)},
+                            {"type", byte(cooler.row(i)) ? byte(cooler.row(i)) : byte(cooler.row(0))},
+                            {"mapping", mapping.row(i)},
+                            {"control", control.row(i)}});
+    Json& layout = add(Field("fan.channels", "Fan channels in use", "Fans", cooler.row(0), 'B', "channels")
+                           .range(1, most)
+                           .allow(ordered, "the fan channels are not in the understood order")
+                           .with({{"fan_channels", std::move(switches)}}));
+    layout["current"] = layout["raw"] = count;
+    layout["raw_values"] = {count};
 
     struct Policy {
         std::uint32_t index;
@@ -136,8 +195,8 @@ void BiosDecoder::fans() {
 
     // What a restarted driver must report for the policies and their controllers.
     Json bound = Json::array(), routes = Json::array();
-    for (const auto& [i, p] : policies)
-        if (byte(p) == 1)
+    for (std::uint32_t i = 0; i < policy.count; ++i)
+        if (const std::size_t p = policy.row(i); byte(p) == 1)
             bound.push_back({{"index", i},
                              {"selector_raw", byte(p + 1)},
                              {"flags", byte(p + 50)},

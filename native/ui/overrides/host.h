@@ -4,8 +4,9 @@
 // The override editor on this machine: the driver's registry key, the GPU
 // restart, and Druta's own executable started in modes that show no window.
 //
-//   --registry-overrides RECEIPT apply|restore SLOT PARENT-PID [--relaunch ARGS...]
-//        waits for the application to close, executes the receipt and reopens it
+//   --registry-overrides RECEIPT apply|restore|restore-all SLOT PARENT-PID [--relaunch ARGS...]
+//        waits for the application to close, executes the receipt and reopens it; restore-all goes on
+//        with the changes below it until none is active or one cannot be undone
 //   --registry-recover SLOT
 //        restores the active receipt of a slot without opening the GPU first;
 //        needs administrator rights
@@ -45,7 +46,8 @@ int replay_child(Host& host, const std::wstring& request, const std::wstring& re
 // --expect-uuid among them is the identity of the GPU as it is now; without one the
 // receipt's is used, and without any the --restore-... modes are left out, because
 // the application takes them only for an identified GPU. Throws order_conflict().
-void launch_helper(const Json& receipt, bool restore, const std::vector<std::wstring>& relaunch);
+enum class HelperAction { apply, restore, restore_all };
+void launch_helper(const Json& receipt, HelperAction action, const std::vector<std::wstring>& relaunch);
 
 // Call early in main. True when the command line named one of the modes above.
 bool dispatch(int argc, wchar_t** argv, int& exit_code, bool administrator);

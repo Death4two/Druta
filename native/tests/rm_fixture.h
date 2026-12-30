@@ -95,6 +95,7 @@ public:
     const ClientAbi client;
     std::map<u32, Policy> policies;
     std::vector<u32> info_fill, control_fill;  // what lies between the known fields
+    std::vector<u32> control_header{0, 0, 0, 255};  // the driver-wide setting before a mask in word 4
     static constexpr u32 kPowerPolInfo = 0x34206D86, kObject = 0xC0DE0001;
     u32 object = kObject;  // the RM object the getter's packet names
     int getter_status = 0;
@@ -158,8 +159,8 @@ public:
     std::vector<u32> control() const {
         std::vector<u32> out = control_fill;
         if (abi.control_mask) {
-            const u32 header[] = {0, 0, 0, 255, mask()};
-            std::copy(std::begin(header), std::end(header), out.begin());
+            std::copy(control_header.begin(), control_header.end(), out.begin());
+            out[abi.control_mask] = mask();
         } else {
             out[0] = mask();
         }

@@ -5,40 +5,39 @@
 #include <array>
 
 namespace druta::ui {
+// The slots of one card, like each card's own five in other tools.
+struct QuickProfileCard {
+    std::string uuid, pci_slot;
+    bool operator==(const QuickProfileCard& o) const { return uuid == o.uuid && pci_slot == o.pci_slot; }
+};
 struct QuickProfileSlots {
     std::array<std::string, 5> ids{};
-    std::optional<ProfileScope> save_scope;
-    std::optional<std::size_t> save_slot; // Library when empty.
-};
-struct ToolbarSavePreferenceChange {
-    std::optional<ProfileScope> scope;
-    bool destination_changed = false;
-    std::optional<std::size_t> slot;
 };
 
 struct ToolbarProfileSaveRequest {
     uint64_t generation = 0;
     std::string name;
-    std::optional<std::size_t> slot;
+    std::size_t slot = 0;
+    std::string expected_slot_id; // what the slot held when it was chosen
     std::string replace_id;
-    ProfileScope scope = ProfileScope::daily;
     std::optional<ProfileJson> replace_document;
-    std::optional<std::string> expected_slot_id;
+    ProfileScope scope = ProfileScope::full_tune;
 };
 struct ToolbarProfileSaveResult {
     ProfileLibraryEntry entry;
     std::optional<QuickProfileSlots> slots;
     std::string settings_error;
-    std::string notice; // Named currents the capture left out, when any.
+    std::string notice; // What the capture left out, when anything.
 };
 // omitted_derived: named currents the capture left out because the driver derived them from
-// the board request. An update may drop exactly those current_limits_ma keys.
+// the board request. An update may drop those current_limits_ma keys also when another read failed.
 ToolbarProfileSaveResult save_toolbar_profile(const ProfileLibraryDirectory& native, const std::wstring& settings,
-    const ToolbarProfileSaveRequest&, const ProfileJson& captured, const std::string& uuid, const std::string& pci_slot,
+    const ToolbarProfileSaveRequest&, const ProfileJson& captured, const QuickProfileCard& card,
     const std::vector<std::pair<uint32_t, std::string>>& omitted_derived = {});
 std::wstring quick_profile_settings_path();
-QuickProfileSlots load_quick_profiles(const std::wstring& path, const std::vector<ProfileLibraryEntry>& library);
-QuickProfileSlots remember_toolbar_save_preferences(const std::wstring& path, const ToolbarSavePreferenceChange& change);
+// A card without slots of its own takes over its profiles from the five that all cards shared before.
+QuickProfileSlots load_quick_profiles(const std::wstring& path, const std::vector<ProfileLibraryEntry>& library,
+                                      const QuickProfileCard& card);
 QuickProfileSlots assign_quick_profile(const std::wstring& path, const std::vector<ProfileLibraryEntry>& library,
-                                      std::size_t slot, const std::string& profile_id);
+                                      const QuickProfileCard& card, std::size_t slot, const std::string& profile_id);
 }

@@ -3,7 +3,6 @@ Owned V/F hold %.3f mV%s%s%s	Ponto V/F fixado nesta sessão a %.3f mV%s%s%s	本�
 \s/ recovery pending	\s/ aguardando recuperação	\s/ 等待恢复	\s/ 等待復原
 \s+ headroom	\s+ margem	\s+ 余量	\s+ 餘裕
 V/F hold ownership uncertain	Não foi possível confirmar qual sessão fixou o ponto V/F	无法确认 V/F 锁定归属	無法確認 V/F 鎖定歸屬
-Timing helper exit unconfirmed; a hold waits for it	A fixação aguarda a confirmação de que o auxiliar de timings foi encerrado	尚未确认时序辅助工具已退出，需等待后才能锁定	尚未確認時序輔助工具已結束，需等待後才能鎖定
 Curve unavailable: %s	Curva indisponível: %s	曲线不可用：%s	曲線無法使用：%s
 current	atual	当前	目前
 Current	Atual	当前	目前
@@ -29,7 +28,7 @@ Control details	Detalhes dos controles	控件详情	控制項詳細資料
 Range: %s to %s	Faixa de %s a %s	范围：%s 至 %s	範圍：%s 到 %s
 Revert local drafts	Descartar rascunhos locais	放弃本地草稿	捨棄本機草稿
 Undo hardware write	Desfazer gravação na GPU	撤销硬件写入	復原硬體寫入
-NVML enforced power limit: %s. This is separate from the configured request and actual draw.	O limite de potência imposto pela NVML é %s. O valor solicitado e o consumo real são dados distintos.	NVML 执行的功耗上限为 %s。此值与设定的请求值、实际功耗是三个不同的量。	NVML 強制執行的功耗上限為 %s。此值與設定的請求值、實際功耗是三個不同的量。
+The power limit that NVML enforces. This is separate from the configured request and actual draw.	O limite de potência imposto pela NVML. O valor solicitado e o consumo real são dados distintos.	NVML 执行的功耗上限。此值与设定的请求值、实际功耗是三个不同的量。	NVML 強制執行的功耗上限。此值與設定的請求值、實際功耗是三個不同的量。
 Plan could not be staged; draft unchanged	Não foi possível preparar o plano. O rascunho foi mantido.	无法暂存方案，草稿未更改。	無法暫存方案，草稿未變更。
 Staged\s	Rascunho com\s	已暂存\s	已暫存\s
 \spoints. Review the dots before Apply.	\sponto(s). Confira os pontos antes de aplicar.	\s个点。应用前请检查图中的各点。	\s個點。套用前請檢查圖中的各點。

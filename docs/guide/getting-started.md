@@ -30,9 +30,11 @@ opens a second window and leaves the hold alone.
 
 The **Layout** dropdown switches between **Verbose (Classic)**, the default with
 everything on a few dense tabs, and **Focused**, with one page per task. Both
-show the same session, drafts and undo history. **Load custom skin...** loads a
+show the same session, drafts and undo history. **Neon** is a dark theme with a
+purple to cyan accent for both layouts. **Load custom skin...** loads a
 colour file ([how to write one](../../native/ui/THEMES.md)); **Default colors**
-removes it.
+removes it. The Focused text size follows the size of the window, on top of the
+Windows display scaling.
 
 The dropdown beside it selects English, Brazilian Portuguese, Simplified Chinese
 or Traditional Chinese ([translations](../../native/ui/TRANSLATIONS.md)). In a
@@ -42,16 +44,21 @@ narrow window both are under **View**. Choices are kept in
 In Classic, drag a tab off the bar or right-click it and choose **Float page**
 to give it its own window; **Dock back** returns it.
 
-## Refresh and pause
+## Refresh and monitoring
 
 The window draws at up to 60 FPS while you use it and drops to about 10 FPS
 after 0.75 seconds without input. Minimizing stops drawing and telemetry.
-**File > Always refresh** keeps both running while minimized. **Pause** stops
-them in any case.
+**Always refresh** keeps both running while minimized.
+
+Untick **Monitoring** to stop all regular readings, for example during a
+benchmark. The window stays open, the header shows **PAUSED SESSION**, and
+settings can still be changed; each change and each refresh button reads the
+card once. Every start turns Monitoring on. In Classic, both options are in the
+**File** menu, and Monitoring is also under the panic button.
 
 Restore the window from the taskbar or with **Ctrl+Shift+F11**. Old readings
 stay marked as stale until fresh ones arrive. A held V/F point is still
-maintained while Druta is paused or minimized.
+checked about once a second while Monitoring is off or Druta is minimized.
 
 ## Session gates and the risk colour
 
@@ -63,8 +70,8 @@ Three checkboxes enable riskier groups of controls for the current session only:
 | **Rail limits** | Writes to the per-rail voltage limits | 2 |
 | **I2C rail** | Voltage controller access over I2C | 3 |
 
-The scores add up and tint the window: 0 green, 1 yellow, 2 amber, 3 red, 4 and
-more crimson. Ticking a box writes nothing. Clearing it does not undo what
+The scores add up, and the text beside the checkboxes (Classic: above them) shows the
+sum in its colour: 0 green, 1 yellow, 2 amber, 3 red, 4 and more crimson. Ticking a box writes nothing. Clearing it does not undo what
 is already applied.
 
 ## Undo and reset
@@ -75,7 +82,11 @@ cannot save it, it does not write, except for an explicit **Stock** or **Auto**.
 in the profile library. **Undo from history...** picks an older one.
 
 **Reset controls** takes the ordinary controls back to stock. Classic asks for a second
-press; Focused resets at once.
+press; Focused resets at once. With **I2C rail** on, it also resets the connected
+board's voltages: offsets to zero, a core voltage back to the GPU, everything else to
+what Druta found when it connected. Single-chip controllers return to what Druta found.
+**Undo** afterwards brings back the clocks, not the I2C voltages. If BIOS or driver setting changes such as
+Boost Lock+ are active, Druta then asks whether to undo them too, because that restarts the GPU.
 
 A setting that the driver confirms is a request. It is not a measurement: the
 clock, power or voltage the card really reaches is shown separately, and
@@ -121,7 +132,8 @@ to 100 log entries. It makes no new request to the card and uploads nothing.
 UUIDs and local paths are left out; still look through it before you post it.
 
 If the V/F curve is missing or wrong, also run `druta-probe.exe` and attach
-`druta-probe-report.txt`. The probe only reads.
+`druta-probe-report.txt`. The probe only reads. The file names your card, driver and
+Windows version; look through it before you post it.
 
 ## Command line
 
@@ -130,7 +142,7 @@ If the V/F curve is missing or wrong, also run `druta-probe.exe` and attach
 | `--gpu SLOT` | Open this PCI slot |
 | `--expect-uuid UUID` | With `--gpu`: refuse another card in that slot |
 | `--verbose`, `--classic`, `--focused` | Choose the layout |
-| `--page NAME` | `daily`, `curve`, `advanced`, `monitor`, `timings`, `rails` or `i2c` |
+| `--page NAME` | `daily`, `curve`, `advanced`, `monitor`, `timings`, `rails`, `bios` or `i2c` |
 | `--width N`, `--height N` | Window size in pixels, 640 to 7680 |
 | `--scale N` | Interface scale, 1 to 3 |
 | `--preview` | Show the interface with sample data; no GPU is opened |
@@ -143,9 +155,18 @@ If the V/F curve is missing or wrong, also run `druta-probe.exe` and attach
 
 ## Older Windows
 
-The package is built for Windows 7 SP1 x64, Vista SP2 x64 and XP Professional
+The package is built for Windows 8.1, 7 SP1 x64, Vista SP2 x64 and XP Professional
 x64 SP2 as well as current Windows, but it has only been run on Windows 10 and
-later. On an older system start with `druta-probe.exe`. Windows XP lacks the interface
+later. On an older system start with `druta-probe.exe`. The newest NVIDIA driver for
+that Windows decides which cards and controls work.
+
+On Windows 7:
+
+- The expert profiles come from GitHub over TLS 1.2, which needs Microsoft's update KB3140245.
+- The timing driver needs update KB4474419 besides test signing.
+- The Neon theme shows its icons only when the installed Segoe UI Symbol font has them.
+
+Windows XP lacks the interface
 used for fine current policies and the extended XOC power range; each other
 control appears if the installed driver offers it. There is no 32-bit
 application.

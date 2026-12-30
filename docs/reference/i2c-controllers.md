@@ -152,12 +152,17 @@ and the public ElmorLabs EVC2 device profile. Usual address `0x30`.
 | Register | Width | Meaning | Druta |
 | --- | --- | --- | --- |
 | `0xAD` | block | Device ID, bytes `04 16 A8 02 00` (count first) | Read |
-| `0x00` | 1 | Selected page, 0 or 1 | Read, never written |
+| `0x00` | 1 | Selected page: 0 core, 1 memory on the MSI RTX 5090 | Selected for a transfer, then put back |
 | `0x29` | 2 | Bits 12:10 select the voltage scale; 1 means 5 mV | Read |
 | `0x8B` | 2 | Output voltage in the low 12 bits, in that scale | Read |
 | `0x22` | 2 | Offset in bits 7:0, signed, 5 mV with scale 1 | Write low byte |
 
-Other scales give telemetry only. Verify steps are 5, 10, 15 and 20 mV.
+Other scales give telemetry only. For ports 0 to 2 the request can also name the port with `bIsDDCPort` 1 and a display
+mask of `1 << port`. Druta sends the port form first and this one only when the driver refused the first and the
+register is unchanged.
+
+MP2988: identity `0x27` = `25`, `0x28` = `98`; voltage code `0x41` (9 bits, 6.25 mV), enabled by bit 0 of `0x43`;
+output voltage `0x8B` in 12.5 mV steps.
 
 On an RTX 5080 Astral (port 2, address `0x30`, page 0) the reading matched NVAPI's
 within 5 mV under load. Driver 580.97 rejected every write, including writes of
@@ -186,8 +191,9 @@ FBVDD has no known automatic mode.
 
 ## Board layouts
 
-`native/ui/i2c_board_voltage.cpp`. Registers and codes were read from the board makers' own tuning
-programs without running them. No card has confirmed them. All are on port 1 unless noted.
+`native/ui/i2c_board_voltage.cpp`. Where the registers come from is in the
+[README](../../README.md#where-the-board-voltage-registers-come-from). Few of them have been confirmed on a card. All are on
+port 1 unless noted.
 
 | Board | Identity | Rails |
 | --- | --- | --- |
@@ -196,18 +202,34 @@ programs without running them. No card has confirmed them. All are on port 1 unl
 | EVGA with CHL8318 | index `0x38`: chip revision | Memory: `0x32` or `0x33`, PCIe: `0x31` (and `0x32`), word at `0x01` that counts steps |
 | EVGA with IR35xx, `0x08` | `0x75` = `0x8B` or `0x91` | Core: VID in `0x79` bit 7 and `0x7A`; 6.25 mV, or 5 mV when `0x1C` bits 6:5 are 2 on the `0x8B` type. Output: `0x9A`, `0x9B` / 2048 V |
 | EVGA with IR35xx, type `0x91` | the same | Memory: `0x0A` registers `0x8D` and `0x6A`; PCIe: `0x31` register `0x01`, eleven levels |
-| Galax with IR35xx, `0x08` | plausible output | Core: `0x7A`, 12.5 mV; GTX 750 Ti and 980 `0x6E`, 5 mV around 10. Memory: `0x6F`, 5 mV around 8 |
+| Galax with IR35xx, `0x08` | plausible output | Core: `0x7A`, 12.5 mV; GTX 750 Ti, 970 and 980 `0x6E`, 5 mV per step from the code the board starts with (a GTX 970 HOF: 0). Memory: `0x30` register `0x01`, 20 mV per step, where that chip answers; else `0x6F`, 5 mV per step from its start code (a GTX 970 HOF: 7), but not on the 980 Ti. Up to the RTX 20: measured core `0x9A`/`0x9B` in 1/2048 V and memory `0x9C` in 1/64 V; load line trim `0x73` bits 7:4, signed, 5 % per step; switching period `0x2B` bits 4:0, (8 + bits 2:0) << bits 4:3 at 24 MHz; `0x7D` bit 2 OVP on, bit 5 OCP on (not in the GTX 750 Ti tool). The other bits of these registers are kept |
 | Galax with CHL8318 | as above | Memory: `0x30` register `0x01`, 20 mV per step |
 | Galax RTX 30, `0x21` core, `0x27` MSVDD | plausible output at `0x8B` | `0x21` command, `0x24` limit, 6.25 mV; `0x2A` bit 12 and `0xE1` bit 4 switch the override on |
 | MSI Lightning | `0x08`: `0x92` = `0x43`, `0x8C` = `0x16` | Memory `0x62`, VDDCI `0x64`: 306.25 mV + 6.25 mV per code, 0 is stock |
 | MSI Lightning with uP6262 | `0x30` answers | Memory `0x01`, PCIe `0x02`: 10 mV up to 63, from 64 down in 50 mV steps |
 | EVGA K\|NGP\|N 2080 Ti, `0x20` core, `0x22` memory | `0xE1` = `0xC288` without the override bits `0x2010` | `0x21` command, 6.25 mV (memory + 4 codes); `0x24` limit on the core |
 | ASUS ROG, `0x2C` | `0x1A` = `0x43`, `0x1B` = `0x10` | Offsets: core `0x3B`, memory `0x3C`, PCIe and PLL `0x3D`, 3.3 V `0x3E`; readings `0x24` to `0x27` |
+| ASUS uP6208, `0x46`, ports 0 to 3 | Tesla, and `0xB2` = `0x01` with `0x0F` = `0x11` or board `82F9`/`82E8` | Core offset: `0x04` to `0x07`, the same value in each: sign in bit 7, 6.25 mV. On those two boards memory: `0x30` register `0x02`, coded like the uP6262 |
 | ASUS uP9505, `0x44`, port 2 | `0x4A` = `0x29` | Core offset `0x0C`: sign in bit 7, 6.25 mV; works only while `0x27` = `0x9F` |
 | ASUS IR35217, `0x30`, port 2 | `0xFB` = `0x5F` | Core offset `0xE1`: signed, 5 mV |
 
+Galax boards carry the maker `1B4C`, except that the retail BIOS files of the 780 Ti and 980 Ti HOF carry NVIDIA's
+`10DE:1051` and `10DE:1151`, as reference cards do. Up to Maxwell Druta accepts that ID too; on Kepler only with
+the memory controller at `0x30`, because other boards have a CHL8318 as well.
+
 Permitted writes are in `i2c_board_payload`. Two registers that form one value are written in the order
 whose mixture stays between the old and the new voltage.
+
+### Observed on cards
+
+What was seen on a real card, observed externally when the user appleid offsets and recorded the offset and path then implemented into druta.
+
+| Card, BIOS | Driver | Date | Seen with | Register and bytes | Before → after | Meter |
+| --- | --- | --- | --- | --- | --- | --- |
+| Galax GTX 970 HOF, 84.04.84.00.C2 | 391.35 | 2026-12-28 | Druta | Core offset `0x08`, `0x6E`: code 0 → 10 | set voltage 1.20 → 1.25 V | |
+| Galax GTX 1080 HOF, 86.04.17.00.47 | | 2026-12-28 | Druta | Core `0x08`, `0x7A` | core reading rose to 1219 mV; Auto released it | |
+| ASUS GTX 780 Ti ROG, 80.80.34.00.33 | 391.35 | 2026-12-28 | Druta | PCIe `0x2C`, `0x3D`: `0xFF` (-10 mV) | 1.04 → 1.3 V, so not offered | |
+| MSI GTX 680 Lightning | | 2026-12-29 | Druta | Reads only, writes not tried | core reads 992 mV | |
 
 ## Adding a controller
 

@@ -30,12 +30,6 @@ ImGuiWindow* advanced_window(Presentation presentation){
         if(w->ParentWindow==workspace && w->ChildId==workspace->GetID("classic-advanced-columns"))return w;
     return nullptr;
 }
-// Focused has the clocks in a panel on Daily tuning.
-ImGuiWindow* clock_window(Presentation presentation){
-    auto* body=advanced_window(presentation);if(presentation==Presentation::classic||!body)return body;
-    for(auto* w:ImGui::GetCurrentContext()->Windows)if(w->ParentWindow==body && w->ChildId==body->GetID("focused-clocks"))return w;
-    return nullptr;
-}
 ImGuiID child_id(ImGuiWindow* w,const char* scope,const char* label){return ImHashStr(label,0,ImHashStr(scope,0,w->IDStack[0]));}
 void open_header(ImGuiWindow* w,const char* scope,const char* label){
     const auto id=scope?child_id(w,scope,label):w->GetID(label);w->StateStorage.SetInt(id,1);
@@ -52,15 +46,11 @@ void pages(Presentation presentation){
     auto* root=ImGui::FindWindowByName("Druta workspace");
     check(root!=nullptr,"profile host exists");
     if(root){
-        if(presentation==Presentation::classic){
-            ImGui::ActivateItemByID(root->GetID("Profile actions"));frame(state);
-            const auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
-            auto* menu=stack.empty()?nullptr:stack.back().Window;
-            check(menu!=nullptr,"Classic Profile actions opens from the selector bar");
-            if(menu){ImGui::ActivateItemByID(menu->GetID("Profile catalog..."));text=frame(state);}
-        }else{
-            ImGui::ActivateItemByID(root->GetID("Profile catalog..."));text=frame(state);
-        }
+        ImGui::ActivateItemByID(root->GetID("Profile actions"));frame(state);
+        const auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
+        auto* menu=stack.empty()?nullptr:stack.back().Window;
+        check(menu!=nullptr,"Profile actions opens from the profile bar");
+        if(menu){ImGui::ActivateItemByID(menu->GetID("Profile catalog..."));text=frame(state);}
         check(state.profile_catalog_view.open && text.find("Choose profile files...")!=std::string::npos,"header opens actual catalog in both skins");
         check(state.commands.empty() && state.profile_catalog_intents.size()==1 &&
             state.profile_catalog_intents.front().operation==ProfileCatalogIntent::Operation::refresh_library,
@@ -211,7 +201,7 @@ void board_power_editor_navigation(Presentation presentation) {
     const bool classic = presentation == Presentation::classic;
     ViewState state;
     state.preview = false;
-    state.page = Page::advanced;
+    state.page = classic ? Page::advanced : Page::bios;
     state.presentation = presentation;
     auto live = std::make_shared<SessionSnapshot>();
     live->data.connected = true;
@@ -228,7 +218,7 @@ void board_power_editor_navigation(Presentation presentation) {
         const bool ceiling = architecture == maxwell;
         const char* panel = ceiling ? "Experimental Maxwell power table" : "Power relationship weights";
         const char* button = ceiling ? "Read Maxwell power table" : "Read relationships";
-        const auto scope = classic ? window->IDStack[0] : ImHashStr("advanced-semantic-controls", 0, window->IDStack[0]);
+        const auto scope = classic ? window->IDStack[0] : ImHashStr("bios-overrides", 0, window->IDStack[0]);
         if (classic) {
             ImGui::ActivateItemByID(window->GetID("Registry / BIOS overrides"));
             frame(state);
@@ -286,7 +276,7 @@ void returned_ceiling_navigation(Presentation presentation) {
         check(text.find("Activate saved experiment")==std::string::npos&&state.power_weights_intents.empty(),
               "Disconnected prepared receipt permits no activation or automatic dispatch");
         const auto scope=presentation==Presentation::classic?window->IDStack[0]:
-            ImHashStr("advanced-semantic-controls",0,window->IDStack[0]);
+            ImHashStr("bios-overrides",0,window->IDStack[0]);
         const auto panel=ImHashStr("maxwell-power-table",0,scope);
         ImGui::ActivateItemByID(ImHashStr("Verify saved experiment",0,panel));
         frame(state);
@@ -320,6 +310,7 @@ void returned_ceiling_navigation(Presentation presentation) {
 }
 
 void reopened_pascal_clocks(Presentation presentation) {
+    const bool classic = presentation == Presentation::classic;
     ViewState state;
     state.preview = false;
     state.page = Page::advanced;
@@ -350,8 +341,8 @@ void reopened_pascal_clocks(Presentation presentation) {
     state.live = live;
 
     auto text = frame(state);
-    auto* w = clock_window(presentation);
-    check(w != nullptr && !state.open_pascal_clocks_requested && text.find("Read clock table") != std::string::npos,
+    auto* w = advanced_window(presentation);
+    check(w != nullptr && !state.open_pascal_clocks_requested && text.find(classic ? "Read clock table" : "Read BIOS values") != std::string::npos && state.page == (classic ? Page::advanced : Page::bios),
           "The reopened window opens the Pascal clock editor");
     if (!w) return;
     const auto scope = w->IDStack[0];
@@ -383,7 +374,7 @@ void reopened_pascal_clocks(Presentation presentation) {
     live->data.pascal_clock_fresh = true;
     state.controls_unlocked = false;
     text = click("Review clock changes", sliders);
-    check(!state.pascal_clock_view.reviewing && text.find("Unlock tuning controls to apply clock changes.") != std::string::npos,
+    check(!state.pascal_clock_view.reviewing && text.find(classic ? "Unlock tuning controls to apply clock changes." : "Unlock tuning controls to apply BIOS changes.") != std::string::npos,
           "A second apply still needs unlocked tuning controls");
     state.controls_unlocked = true;
     state.pascal_clock_view.discard();
@@ -420,7 +411,7 @@ void reopened_pascal_clocks(Presentation presentation) {
           intents.front().clock_edits.front().value == reviewed_value,
           "The second Apply sends the reviewed change against the running table");
     state.power_weights_intents.clear();
-    click("Restore original clocks and refresh GPU", panel);
+    click(classic ? "Restore original clocks and refresh GPU" : "Restore original BIOS values and refresh GPU", panel);
     check(intents.size() == 1 && intents.front().operation == PowerWeightsIntent::Operation::remove,
           "Restore remains available for the active clock override");
     text = frame(state);
@@ -442,6 +433,7 @@ void reopened_pascal_clocks(Presentation presentation) {
 void firmware_timing_page(Presentation presentation) {
     ViewState state;
     state.presentation=presentation; state.page=Page::timings; state.preview=false;
+    if(presentation==Presentation::focused)state.open_bios_timings_requested=true;
     state.controls_unlocked=true;state.app_actions.administrator=true;
     auto live=std::make_shared<SessionSnapshot>();
     live->generation=6;live->selected_slot="0000:15:00.0";live->data.connected=true;
@@ -460,6 +452,12 @@ void firmware_timing_page(Presentation presentation) {
                           {PascalClockDomain::trfc,0,310,1,511}};
     table->timing_message="A controller word was unavailable.";
     live->data.pascal_clocks=table;live->data.pascal_clock_fresh=true;
+    if(presentation==Presentation::focused){
+        check(state.page==Page::bios,"A finished timing change opens the BIOS page");
+        state.page=Page::timings;text=frame(state);
+        check(text.find("BIOS memory timing: see the BIOS page.")!=std::string::npos&&text.find("Read P0 BIOS timings")==std::string::npos,"Timings points to the BIOS page");
+        state.open_bios_timings_requested=true;
+    }
     text=frame(state);
     check(text.find("Read P0 BIOS timings")!=std::string::npos && text.find("28 cycles")!=std::string::npos &&
           text.find("CONFIG3[16:9]")!=std::string::npos && text.find("Read only")!=std::string::npos &&
@@ -493,7 +491,10 @@ void firmware_timing_page(Presentation presentation) {
     draft.changes[PascalClockDomain::tcl]=23;
     text=click("Review BIOS timing changes");
     check(draft.reviewing&&text.find("tFAW: 28 to 29")!=std::string::npos&&text.find("tRFC: 310 to 311")!=std::string::npos&&
-          text.find("tCL: 22 to 23")==std::string::npos,"Review shows only writable P0 memory-band changes");
+          text.find("tCL: 22 to 23")==std::string::npos&&text.find("They are lost when Druta restarts")==std::string::npos,"Review shows only writable P0 memory-band changes");
+    state.pascal_clock_view.drafts.push_back({PascalClockDomain::xbar,-1,95,100});
+    check(frame(state).find("They are lost when Druta restarts")!=std::string::npos&&state.has_draft(),"Review names the changes it leaves out");
+    state.pascal_clock_view.drafts.clear();frame(state);
     click("Apply timings and refresh selected GPU");
     const auto& intents=state.power_weights_intents;
     check(intents.size()==1 && intents[0].operation==PowerWeightsIntent::Operation::prepare_clocks &&
@@ -531,8 +532,9 @@ void front_page_clocks(Presentation presentation) {
     live->selected_slot = "0000:13:00.0";
     std::strcpy(live->data.identity.uuid, "GPU-alternate-clock-layout");
     live->data.connected = true;
+    for (const auto id : {ControlId::core, ControlId::memory}) live->data.controls[static_cast<size_t>(id)].current = 0;
     state.live = live;
-    if (auto* earlier = clock_window(presentation)) earlier->StateStorage.Clear();
+    if (auto* earlier = advanced_window(presentation)) earlier->StateStorage.Clear();
     const bool classic = presentation == Presentation::classic;
     const auto has_live_offsets = [&](const std::string& text) {
         return text.find(classic ? "Core clock offset" : "Core offset") != std::string::npos &&
@@ -556,10 +558,12 @@ void front_page_clocks(Presentation presentation) {
           "A transient clock read gets bounded automatic recovery before screenshots");
     state.pascal_clock_view.automatic_reads = 2;
     live->data.pascal_clock_status = "Clock capture temporarily unavailable";
+    if (!classic) state.page = Page::bios;
     text = frame(state);
-    check(!state.automatic_clock_read && front_clock_capture_ready(state) && text.find("Read clock table") != std::string::npos,
+    check(!state.automatic_clock_read && front_clock_capture_ready(state) && text.find(classic ? "Read clock table" : "Read BIOS values") != std::string::npos,
           "After automatic recovery the transient read has a manual retry");
     live->data.pascal_clock_availability = Availability::unsupported;
+    state.page = Page::daily;
     text = frame(state);
     check(!state.automatic_clock_read && text.find("Read clock table") == std::string::npos && has_live_offsets(text),
           "An unqualified layout keeps its normal controls without a clock-override retry");
@@ -574,29 +578,47 @@ void front_page_clocks(Presentation presentation) {
     live->data.advanced_controls = {{{AdvancedKind::clock_domain, 3}, "SYS"},
                                     {{AdvancedKind::clock_domain, 5}, "VIDEO"}};
     text = frame(state);
-    check(text.find(classic ? "Clock targets" : "Firmware clock targets") != std::string::npos && text.find("Nominal target") == std::string::npos &&
-          has_live_offsets(text), "The BIOS clock targets are a closed section");
-    state.open_pascal_clocks_requested = true;
-    text = frame(state);
-    check(text.find("Nominal target") != std::string::npos && text.find("SYS / Video") == std::string::npos &&
-          has_live_offsets(text), "Qualified legacy SYS exposes a nominal target and keeps both live offsets");
-    check(classic ? text.find("control domain 3 offset") == std::string::npos : text.find("SYS") == text.rfind("SYS"),
+    check(text.find(classic ? "Clock targets" : "Firmware clock targets: see the BIOS page.") != std::string::npos && text.find("Nominal target") == std::string::npos &&
+          has_live_offsets(text), "The front page has the BIOS clock targets closed, or says where they are");
+    check(classic ? text.find("control domain 3 offset") == std::string::npos : text.find("SYS") == std::string::npos,
           "The qualified SYS target replaces its normal domain row on the front page");
     check(text.find(classic ? "control domain 5 offset" : "VIDEO") != std::string::npos,
           "Independent legacy Video remains on its original offset path");
+    state.open_pascal_clocks_requested = true;
+    if (!classic) state.page = Page::bios;
+    text = frame(state);
+    check(text.find("Nominal target") != std::string::npos && text.find("SYS / Video") == std::string::npos &&
+          has_live_offsets(text) == classic, "Qualified legacy SYS exposes a nominal target; the live offsets stay on the front page");
 
     using Kind = PascalClockKind;
     table->fields.insert(table->fields.end(), {{PascalClockDomain::power_limit, 5, 250000, 0, 1999000, Kind::state, 1000, true},
         {PascalClockDomain::volt_rel, 0, 1137500, 825000, 1250000, Kind::minimum, 6250},
         {PascalClockDomain::volt_rel, 0, 1200000, 825000, 1250000, Kind::maximum, 6250}});
     if (!classic) {
+        state.page = Page::daily;
         text = frame(state);
-        check(text.find("BIOS power and current limits") != std::string::npos && text.find("Board power (250.0 W)") != std::string::npos &&
-              text.find("BIOS voltage limits") == std::string::npos, "The daily page has the BIOS power limits and no voltage");
+        check(text.find("BIOS power and current limits: see the BIOS page.") != std::string::npos && text.find("Board power (250.0 W)") == std::string::npos &&
+              text.find("BIOS voltage limits") == std::string::npos, "The daily page only says where the BIOS power limits are");
         state.page = Page::rails;
         text = frame(state);
-        check(text.find("BIOS voltage limits") != std::string::npos && text.find("REL max") != std::string::npos &&
-              text.find("Board power (250.0 W)") == std::string::npos, "The voltage page has the BIOS voltage limits and no power");
+        check(text.find("BIOS voltage limits: see the BIOS page.") != std::string::npos && text.find("REL max") == std::string::npos &&
+              text.find("Advanced routing (I2C)") > text.find("Voltage request and offset tables") &&
+              text.find("Advanced routing (I2C)") != std::string::npos, "The voltage page has the I2C route and no BIOS limits");
+        state.page = Page::bios;
+        text = frame(state);
+        const auto power = text.find("Board power (250.0 W)"), volts = text.find("REL max"), clocks = text.find("BIOS clocks");
+        check(power != std::string::npos && clocks > power && volts > clocks && volts != std::string::npos && text.find("Nominal target") > clocks &&
+              text.find("Power relationship weights") == std::string::npos && text.find("Experimental Maxwell power table") != std::string::npos,
+              "The wide BIOS page has power and clocks, then the voltages beside them, and the overrides");
+        state.pascal_clock_view.stage(table->fields[1], 260000);
+        state.pascal_clock_view.stage(table->fields[3], 1212500);
+        text = frame(state);
+        check(text.find("Review BIOS changes") != std::string::npos && text.find("Review BIOS changes") == text.rfind("Review BIOS changes") &&
+              state.power_weights_intents.empty(), "Drafts of every kind share one Review");
+        state.pascal_clock_view.discard();
+        state.page = Page::advanced;
+        text = frame(state);
+        check(text.find("BIOS fields") == std::string::npos && text.find("Maxwell power table") == std::string::npos, "Advanced has no BIOS section left");
         state.page = Page::daily;
     } else {
         state.page = Page::advanced;
@@ -740,6 +762,19 @@ void classic_power_policies(){
     check(state.power_policies_open&&state.commands.empty(),"an open Power policies section asks for the read-only refresh and queues nothing");
     state.page=Page::daily;frame(state);
     check(!state.power_policies_open,"another page asks for no policy refresh");
+    const auto open_everywhere=[&](const char* scope,const char* label){  // a floating page has windows of its own
+        for(auto* window:ImGui::GetCurrentContext()->Windows)if(window->Active)open_header(window,scope,label);frame(state);};
+    state.classic_floating[1]=true;frame(state);open_everywhere(nullptr,"Power policies");
+    check(state.page==Page::daily&&state.wants_policy_readouts(),"a floating Advanced page keeps its open Power policies live");
+    state.classic_floating[1]=false;frame(state);
+    {   // The live current on the Control page comes from the same read.
+        check(!state.wants_policy_readouts(),"closed Limits on Control ask for no refresh");
+        open_everywhere("classic-control-columns","Limits");
+        check(state.core_current_shown&&state.wants_policy_readouts()&&state.commands.empty(),"a core current limit row on Control asks for the read-only refresh");
+        live->data.power_policies.back().core_current=false;frame(state);
+        check(!state.wants_policy_readouts(),"without that row Control asks for no refresh");
+        live->data.power_policies.back().core_current=true;
+    }
     state.page=Page::advanced;text=frame(state);
     check(text.find("Beware of your PSU's rating as you change power limit.")!=std::string::npos&&text.find("Max all")!=std::string::npos,"PSU warning and Max all head the section");
     check(text.find("connector shows its current per 12 V wire")!=std::string::npos,"the released explanation follows the warning");

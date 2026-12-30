@@ -26,7 +26,7 @@ struct Fake : IBackend {
     std::atomic<bool> throw_reads{false}, throw_after_action{false}, fail_gate{false};
     std::atomic<bool> i2c_owned{false}, fail_cleanup{false}, missing_i2c_state{false};
     std::atomic<bool> frequency_owned{false}, missing_frequency{false}, throw_frequency_getter{false};
-    std::atomic<bool> tuning_owned{false}, missing_tuning{false}, maintenance_fail{false}, hold_maintenance{false}, timing_pending{false}, hold_lost{false};
+    std::atomic<bool> tuning_owned{false}, missing_tuning{false}, maintenance_fail{false}, hold_maintenance{false}, hold_lost{false};
     std::atomic<bool> missing_identity{false}, mismatched_identity{false}, identity_no_api{false};
     std::atomic<bool> empty_enumeration{false}, replacement_uuid{false};
     std::string opened_slot;
@@ -52,9 +52,7 @@ struct Fake : IBackend {
         r.message=r.ok ? "released" : "recovery required";
         if (r.ok) { i2c_owned=false; frequency_owned=false; } return r;
     }
-    // Like the core client, a pending timing helper or CUDA worker exit needs maintenance.
-    bool maintenance_needed() const override { return tuning_owned.load() || timing_pending.load(); }
-    bool timing_exit_pending() const override { return timing_pending.load(); }
+    bool maintenance_needed() const override { return tuning_owned.load(); }
     std::optional<TuningState> tuning_state() const override {
         if (missing_tuning.load()) return {}; TuningState state; state.owned=tuning_owned.load(); return state;
     }
@@ -239,10 +237,15 @@ static void action_entries_name_their_result() {
     CHECK(entry!=s->log.end()&&entry->operation==Command::Operation::apply&&!entry->automatic);
     CHECK(s->last_action_requested==950.0&&s->last_action_readback==850.0&&s->last_action_may_have_changed);
     fake->result_requested.reset();fake->result_readback.reset();fake->result_changed=false;
-    Command select;select.operation=Command::Operation::timings_select_helper;
+    Command select;select.operation=Command::Operation::timings_read;
     s=run(select,true);
-    CHECK(s->log.back().id==s->last_action_log_id&&s->log.back().operation==Command::Operation::timings_select_helper&&s->log.back().automatic);
+    CHECK(s->log.back().id==s->last_action_log_id&&s->log.back().operation==Command::Operation::timings_read&&s->log.back().automatic);
     CHECK(!s->last_action_requested&&!s->last_action_readback&&!s->last_action_may_have_changed);
+    // A read that Druta starts on its own is not news, unless it fails. One the user asked for is.
+    Command read;read.operation=Command::Operation::gpu_task;
+    const auto before=s->last_action_log_id,newest=s->log.back().id;
+    s=run(read,true);CHECK(s->last_action_log_id==before&&s->log.back().id==newest);
+    s=run(read,false);CHECK(s->last_action_log_id>before&&s->log.back().operation==Command::Operation::gpu_task);
     // A panel's queued line ends with its own command, gives that command's result when asked
     // to, and never replaces a text the panel has shown since.
     std::string cleared="queued",shown="queued",changed="queued";std::vector<QueuedNote> notes;
@@ -288,40 +291,8 @@ static void profile_capture_completion() {
     session.begin_shutdown();
     CHECK(until([&]{return session.finished();}));
 }
-// A pending timing helper or CUDA worker exit keeps maintenance running and
-// blocks a GPU switch, but it is not V/F hold ownership uncertainty. Each of
-// the read, action and maintenance paths would have reported it as uncertain.
-static void timing_exit_is_not_hold_uncertainty() {
-    auto owner=std::make_unique<Fake>();auto* fake=owner.get();Session session(std::move(owner),[]{});
-    session.start("a");CHECK(until([&]{auto s=session.snapshot();return !s->opening&&s->data.connected;}));
-    fake->timing_pending=true;const auto reads=session.snapshot()->completed_reads;session.request_poll();
-    CHECK(until([&]{return session.snapshot()->completed_reads>reads;}));
-    auto s=session.snapshot();
-    CHECK(s->timing_exit_pending&&!s->tuning_ownership_uncertain&&!s->data.tuning.maintenance_needed());
-    CHECK(!session.select_device("b")&&session.snapshot()->selected_slot=="a");
-    const auto actions=s->completed_actions;fake->stall_read();
-    Command timing_read;timing_read.operation=Command::Operation::timings_read;
-    CHECK(session.submit(timing_read,s->generation));
-    // The action's own result is published and its follow-up read is held, so
-    // no maintenance pass is in flight: only the timing exit refuses the switch.
-    CHECK(WaitForSingleObject(fake->entered,2000)==WAIT_OBJECT_0);
-    s=session.snapshot();CHECK(s->completed_actions>actions&&s->timing_exit_pending&&!s->tuning_ownership_uncertain);
-    CHECK(!session.select_device("b"));
-    SetEvent(fake->release);CHECK(until([&]{return !session.snapshot()->busy;}));
-    // The worker is serial: entry into the second pass proves the first one finished.
-    const int passes=fake->maintenance_count.load();
-    CHECK(until([&]{return fake->maintenance_count.load()>=passes+2;}));
-    s=session.snapshot();CHECK(s->timing_exit_pending&&!s->tuning_ownership_uncertain&&!session.select_device("b"));
-    // Maintenance observes the exit; nothing remains, so the timer stops and the switch is accepted.
-    fake->timing_pending=false;
-    CHECK(until([&]{return !session.snapshot()->timing_exit_pending;}));
-    CHECK(!session.snapshot()->tuning_ownership_uncertain&&session.select_device("b"));
-    CHECK(until([&]{auto now=session.snapshot();return now->selected_slot=="b"&&!now->opening&&now->data.connected;}));
-    session.begin_shutdown();CHECK(until([&]{return session.finished();}));
-}
 int main() {
     profile_capture_completion();
-    timing_exit_is_not_hold_uncertainty();
     disconnected_integral_policy_recovery();
     notes_and_readout_hint();
     action_entries_name_their_result();
@@ -417,18 +388,25 @@ int main() {
     CHECK(initial->history.size() == 1); // immutable prior publication
     s.set_paused(true); auto revision = s.snapshot()->revision; s.request_poll(true); Sleep(40);
     CHECK(s.snapshot()->revision == revision);
+    { // A refresh button reads once while paused, and polls stay stopped afterwards.
+        const auto reads = s.snapshot()->completed_reads;
+        s.refresh(PollKind::details);
+        CHECK(until([&] { return s.snapshot()->completed_reads == reads + 1; }));
+        s.request_poll(); Sleep(40);
+        CHECK(s.snapshot()->completed_reads == reads + 1 && s.snapshot()->paused);
+    }
     s.set_paused(false);
     CHECK((s.snapshot()->telemetry_stale_mask & DC_T_CORE) != 0);
     CHECK(s.snapshot()->fan_readings_stale);
     f->stall_read(); s.request_poll(); CHECK(WaitForSingleObject(f->entered, 2000) == WAIT_OBJECT_0);
     s.request_poll(); s.request_poll(true); s.request_poll();
     SetEvent(f->release);
-    CHECK(until([&] { return s.snapshot()->history.size() == 5; }));
-    Sleep(40); CHECK(s.snapshot()->history.size() == 5); // coalesced into one detail poll
+    CHECK(until([&] { return s.snapshot()->history.size() == 6; }));
+    Sleep(40); CHECK(s.snapshot()->history.size() == 6); // coalesced into one detail poll
     f->stall_read(); s.request_poll(); CHECK(WaitForSingleObject(f->entered, 2000) == WAIT_OBJECT_0);
     s.request_poll(true); s.set_paused(true); SetEvent(f->release);
-    CHECK(until([&] { return s.snapshot()->history.size() == 6; }));
-    Sleep(40); CHECK(s.snapshot()->history.size() == 6);
+    CHECK(until([&] { return s.snapshot()->history.size() == 7; }));
+    Sleep(40); CHECK(s.snapshot()->history.size() == 7);
     s.set_paused(false);
     f->throw_action = true; f->stall_read();
     CHECK(s.submit({}, s.snapshot()->generation));
@@ -522,6 +500,20 @@ int main() {
     CHECK(until([&] { auto p=protected_session.snapshot(); return !p->busy && p->data.i2c.clock_owned; }));
     CHECK(!protected_session.select_device("b")); // owned rail/clock cannot be abandoned
     second_backend->fail_cleanup=true;
+    // A command still waiting when a close is refused is answered, and never runs.
+    second_backend->stall_read(); protected_session.request_poll();
+    CHECK(WaitForSingleObject(second_backend->entered,2000)==WAIT_OBJECT_0);
+    const auto waiting=protected_session.snapshot()->completed_actions;
+    Command profile{}; profile.operation=Command::Operation::load_profile;
+    CHECK(protected_session.submit(profile,protected_session.snapshot()->generation));
+    protected_session.begin_shutdown(); SetEvent(second_backend->release);
+    CHECK(until([&] { return protected_session.snapshot()->close_refused; }));
+    { const auto refused=protected_session.snapshot();
+      CHECK(refused->completed_actions==waiting+1 && !refused->last_action_ok && !refused->busy
+          && refused->last_action_operation==Command::Operation::load_profile
+          && refused->log.back().message==refused->status && refused->log.size()>1
+          && refused->log[refused->log.size()-2].id==refused->last_action_log_id
+          && refused->log[refused->log.size()-2].message.find("Not run")==0); }
     EnterCriticalSection(&second_backend->lock); auto prior=second_backend->calls; LeaveCriticalSection(&second_backend->lock);
     const auto close_count=std::count(prior.begin(),prior.end(),"close");
     protected_session.begin_shutdown();

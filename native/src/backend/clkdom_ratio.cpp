@@ -32,9 +32,9 @@ bool selected(const Words& words, std::uint32_t mask, std::uint32_t relation) {
     return (words[mask / 4 + relation / 32] >> (relation % 32)) & 1;
 }
 std::uint32_t ratio_word(std::uint32_t relation) { return (kControlRecords + relation * kControlStride + 4) / 4; }
-std::string percent(std::uint32_t ratio) {
+std::string shown(std::uint32_t ratio) {
     char text[32];
-    std::snprintf(text, sizeof text, "%.2f %%", ratio / 655.36);
+    std::snprintf(text, sizeof text, "%.4f", ratio / 65536.0);
     return text;
 }
 
@@ -60,7 +60,7 @@ bool plausible_clock_ratio(std::uint32_t ratio) { return ratio >= 0x4000 && rati
 
 std::string ClkDom::find_xbar_ratio() {
     if (ratio_relation_) return {};
-    if (telemetry_.arch() != kArchBlackwell) return "the XBAR ratio is known only on Blackwell";
+    if (telemetry_.arch() != kArchBlackwell) return "the XBAR/SYS ratio is known only on Blackwell";
     Nvapi& a = gpu_.nvapi;
     const auto get = a.ok ? a.get<HandlePtrFn>(kPropInfoGet) : nullptr;
     if (!get) return "the driver does not expose the clock ratio";
@@ -99,25 +99,25 @@ std::pair<std::optional<XbarRatio>, std::string> ClkDom::read_xbar_ratio() {
 
 Outcome ClkDom::set_xbar_ratio(std::uint32_t relation, std::uint32_t ratio) {
     if (std::string error = find_xbar_ratio(); !error.empty()) return {false, error};
-    if (relation != *ratio_relation_) return {false, "the selected clock relation is not the XBAR ratio"};
-    if (!plausible_clock_ratio(ratio)) return {false, "the XBAR ratio must be between 25 % and 400 %"};
+    if (relation != *ratio_relation_) return {false, "the selected clock relation is not the XBAR/SYS ratio"};
+    if (!plausible_clock_ratio(ratio)) return {false, "the XBAR/SYS ratio must be between 0.25 and 4"};
     Nvapi& a = gpu_.nvapi;
     const auto set = a.get<HandlePtrFn>(kPropControlSet);
     if (!set) return {false, "the driver does not expose the clock ratio setter"};
     Words request, check, back;
     if (std::string error = read_control(a, relation, request); !error.empty()) return {false, error};
     const std::uint32_t word = ratio_word(relation), was = request[word];
-    if (was == ratio) return {true, "XBAR ratio already " + percent(ratio) + "; no write needed"};
+    if (was == ratio) return {true, "XBAR/SYS ratio already " + shown(ratio) + "; no write needed"};
     if (std::string error = read_control(a, relation, check); !error.empty()) return {false, error};
     if (check != request) return {false, "the clock ratio block changed between reads; no write issued"};
     request[word] = ratio;
     if (const int status = set(a.gpu, request.data()))
-        return {false, "XBAR ratio write failed (status " + std::to_string(status) + ")"};
+        return {false, "XBAR/SYS ratio write failed (status " + std::to_string(status) + ")"};
     if (std::string error = read_control(a, relation, back); !error.empty())
-        return {false, "XBAR ratio sent, but its readback failed: " + error};
+        return {false, "XBAR/SYS ratio sent, but its readback failed: " + error};
     if (back[word] != ratio)
-        return {false, "XBAR ratio readback differs: requested " + percent(ratio) + ", stored " + percent(back[word])};
-    return {true, "XBAR ratio " + percent(was) + " -> " + percent(ratio) + " of the core clock"};
+        return {false, "XBAR/SYS ratio readback differs: requested " + shown(ratio) + ", stored " + shown(back[word])};
+    return {true, "XBAR/SYS ratio " + shown(was) + " -> " + shown(ratio)};
 }
 
 }  // namespace druta::backend

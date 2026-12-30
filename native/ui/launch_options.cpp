@@ -38,6 +38,7 @@ bool parse_launch_options(const std::vector<std::wstring>& args, LaunchOptions& 
             if (key == L"--smoke-test") { o.smoke_dir = value; o.preview = true; }
             else if (key == L"--live-smoke-test") { o.smoke_dir = value; o.preview = false; }
             else if (key == L"--capture") o.capture = value;
+            else if (key == L"--theme") { o.neon = wcscmp(value, L"neon") == 0; valid = o.neon || wcscmp(value, L"default") == 0; o.theme_given = true; }
             else if(key==L"--weight-result"){
                 const std::wstring id(value);valid=!id.empty()&&id.size()<=128&&std::all_of(id.begin(),id.end(),[](wchar_t c){return (c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'z')||(c>=L'A'&&c<=L'Z')||c==L'-';});
                 if(valid)for(wchar_t c:id)o.weight_result.push_back(static_cast<char>(c));
@@ -70,6 +71,7 @@ bool parse_launch_options(const std::vector<std::wstring>& args, LaunchOptions& 
                 else if (wcscmp(value, L"timings") == 0) o.page = Page::timings;
                 else if (wcscmp(value, L"rails") == 0) o.page = Page::rails;
                 else if (wcscmp(value, L"i2c") == 0) o.page = Page::i2c;
+                else if (wcscmp(value, L"bios") == 0) o.page = Page::bios;
                 else if (wcscmp(value, L"daily") != 0) valid = false;
             } else valid = false;
         }
@@ -77,7 +79,8 @@ bool parse_launch_options(const std::vector<std::wstring>& args, LaunchOptions& 
     // The scheduled task decides everything else from its registered profile.
     if (o.startup_profile)
         valid = valid && std::all_of(args.begin() + 1, args.end(), [](const auto& arg) { return arg == L"--startup-profile"; });
-    return valid && (o.expected_uuid.empty() || (!o.slot.empty() && !o.preview)) &&
+    return valid && (!o.theme_given || o.preview || !o.capture.empty()) &&
+        (o.expected_uuid.empty() || (!o.slot.empty() && !o.preview)) &&
         (o.weight_result.empty() || (!o.slot.empty() && !o.expected_uuid.empty() && !o.preview)) &&
         (!o.restore_modes.any() || !o.weight_result.empty() ||
             (!o.recovery_receipt.empty() && !o.slot.empty() && !o.expected_uuid.empty() && !o.preview));

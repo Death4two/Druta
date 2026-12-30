@@ -46,24 +46,43 @@ void saving_and_history(){Temp temp;ProfileLibraryDirectory native{(temp.path/L"
  const auto blocked=temp.path/L"blocked";raw(blocked,"keep");ProfileLibraryDirectory bad{blocked.wstring(),"Native",true};reject([&]{save_library_profile(bad,"name",document);});reject([&]{save_library_autosave(bad,"action",document);});std::ifstream check(blocked);std::string value;check>>value;CHECK(value=="keep");
  auto missing=list_profile_library({{(temp.path/L"missing").wstring(),"Missing",false}});CHECK(missing.empty()&&!fs::exists(temp.path/L"missing"));auto unavailable=list_profile_library({{blocked.wstring(),"Blocked",false}});CHECK(unavailable.size()==1&&!unavailable[0].error.empty()&&!unavailable[0].document);
 }
+// A name typed again replaces its profile, unless the file may be another name's.
+void typed_names() {
+    Temp temp;
+    const ProfileLibraryDirectory native{(temp.path / L"profiles").wstring(), "Native", true};
+    const auto save = [&](const std::string& name, int value) {
+        const auto path = profile_library_typed_path(native, name);
+        write_profile(path, {{"format", "druta-native-daily"}, {"version", 1}, {"value", value}});
+        return fs::path(path).filename().wstring();
+    };
+    CHECK(save("Daily", 1) == L"Daily.json" && save("Daily", 2) == L"Daily.json");
+    CHECK(save(" My  tune ", 3) == L"My-tune.json" && save("My tune", 4) == L"My-tune.json");
+    CHECK(save("\xE6\x97\xA5\xE6\x9C\xAC", 5) == L"unnamed.json" && save("\xE4\xB8\xAD\xE5\x9B\xBD", 6) == L"unnamed-2.json");
+    CHECK(save("A B", 7) == L"A-B.json" && save("A/B", 8) == L"A-B-2.json" && save("A:B", 9) == L"A-B-3.json");
+    CHECK(read_profile((fs::path(native.path) / L"unnamed.json").wstring())["value"] == 5);
+    CHECK(read_profile((fs::path(native.path) / L"A-B.json").wstring())["value"] == 7);
+    const std::string longer(120, 'x');
+    CHECK(save(longer, 10) == std::wstring(100, L'x') + L".json" && save(longer + "y", 11) == std::wstring(88, L'x') + L"-2.json");
+}
 void toolbar_saving() {
     Temp temp;
     const ProfileLibraryDirectory native{(temp.path / L"profiles").wstring(), "Native", true};
     const auto settings = (temp.path / L"slots.json").wstring();
     const std::string gpu = "GPU-test", pci = "0000:01:00.0";
+    const QuickProfileCard card{gpu, pci};
     const ProfileJson daily = {{"format","druta-native-daily"},{"version",1},
         {"target",{{"uuid",gpu},{"slot",pci}}},
         {"controls",{{"core",{{"value",30},{"unit","MHz"}}},{"boost",{{"value",10},{"unit","%"}}}}}};
     ToolbarProfileSaveRequest request;
-    request.name = "Daily tune"; request.slot = 3; request.expected_slot_id = "";
-    const auto save = [&](const ProfileJson& doc) { return save_toolbar_profile(native, settings, request, doc, gpu, pci); };
+    request.name = "Daily tune"; request.slot = 3; request.scope = ProfileScope::daily;
+    const auto save = [&](const ProfileJson& doc) { return save_toolbar_profile(native, settings, request, doc, card); };
+    const auto slots = [&] { return load_quick_profiles(settings, list_profile_library({native}), card); };
     const auto first = save(daily);
     CHECK(first.entry.name == "Daily-tune" && first.entry.description.valid && first.entry.document == daily);
     CHECK(first.settings_error.empty() && first.slots && first.slots->ids[3] == first.entry.id);
-    const auto saved_slot = load_quick_profiles(settings, {});
-    CHECK(saved_slot.save_scope == ProfileScope::daily && saved_slot.save_slot == 3);
+    CHECK(slots().ids[3] == first.entry.id);
     CHECK(list_profile_library({native}).front().id == first.entry.id && read_profile(first.entry.path) == daily);
-    request.slot.reset(); request.expected_slot_id.reset();
+    request.expected_slot_id = first.entry.id;
     request.name = "DAILY / tune";  // Same Windows filename after normalization.
     reject([&]{save(daily);});
     request.name = "Daily tune";
@@ -76,41 +95,49 @@ void toolbar_saving() {
     fresh["controls"]["core"]["value"] = 45;
     auto fewer = fresh;
     fewer["controls"].erase("boost");
-    reject([&]{save(fewer);});
     auto other_gpu = fresh;
     other_gpu["target"]["uuid"] = "GPU-other";
     reject([&]{save(other_gpu);});
     CHECK(read_profile(first.entry.path) == daily);
     CHECK(save(fresh).entry.document == fresh);
-    CHECK(!load_quick_profiles(settings, {}).save_slot);
+    CHECK(slots().ids[3] == first.entry.id);
+    // A control that is no longer in use leaves the profile and is named; nothing failed to read.
+    request.replace_document = fresh;
+    const auto smaller = save(fewer);
+    CHECK(smaller.entry.document == fewer && smaller.notice.find("No longer in this profile: ") == 0);
+    request.replace_document = fewer;
+    CHECK(save(fresh).notice.empty());
+    request.replace_document = daily;
     reject([&]{save(daily);});  // Another window already updated the reviewed document.
     const auto renamed = fs::path(native.path) / L"moved.json";
     fs::rename(first.entry.path, renamed);
     reject([&]{save(daily);});
     CHECK(!fs::exists(first.entry.path) && read_profile(renamed.wstring()) == fresh);
     request = {};
-    request.name = "Smaller"; request.slot = 3; request.expected_slot_id = "";
+    request.name = "Smaller"; request.slot = 3; request.scope = ProfileScope::daily;
     reject([&]{save(fewer);});  // Slot now belongs to the first capture.
-    CHECK(!fs::exists(fs::path(native.path) / L"Smaller.json") && read_profile(settings)["slots"][3] == first.entry.id);
-    request.slot.reset(); request.expected_slot_id.reset();
-    CHECK(save(fewer).entry.document == fewer); // Save As accepts the smaller selection.
+    CHECK(!fs::exists(fs::path(native.path) / L"Smaller.json") && read_profile(settings)["cards"][gpu][3] == first.entry.id);
+    request.slot = 2;
+    CHECK(save(fewer).entry.document == fewer);
+    request.slot = 4;
     for (const auto name : {"AutoSave-foreign", "CON", "lpt9", "  "}) {
         request.name = name;
         reject([&]{save(fresh);});
     }
 
-    request = {}; request.name = "Full"; request.scope = ProfileScope::full_tune;
+    CHECK(slots().ids[4].empty());
+    request = {}; request.name = "Full"; request.slot = 4;
     const ProfileJson full = {{"schema",2},{"device",{{"uuid",gpu},{"slot",pci}}},
         {"power_limit_mw",200000},{"current_limits_ma",{{"1",60000},{"2",55000}}},
         {"vf_deltas",{{"1",15000},{"2",30000}}}};
     const auto first_full = save(full);
     CHECK(first_full.entry.description.scope == ProfileScope::python_full_tune);
-    CHECK(load_quick_profiles(settings, {}).save_scope == ProfileScope::full_tune);
+    request.expected_slot_id = first_full.entry.id;
     request.replace_id = first_full.entry.id; request.replace_document = full;
-    auto partial = full;
+    auto partial = full; partial["incomplete"] = {"Current limits"};
     partial["current_limits_ma"].erase("2");
     reject([&]{save(partial);});  // Both captures still have power:*.
-    partial = full; partial["vf_deltas"].erase("2");
+    partial = full; partial["incomplete"] = {"V/F curve"}; partial["vf_deltas"].erase("2");
     reject([&]{save(partial);});  // Both captures still have clock:core.
     request.scope = ProfileScope::daily;
     reject([&]{save(fresh);});
@@ -121,88 +148,95 @@ void toolbar_saving() {
     // At an extended request the capture leaves out a named current the driver derived above its
     // maximum. The update accepts that omission for exactly the keys the capture names.
     request.replace_document = partial;
-    auto extended = partial; extended["power_limit_mw"] = 1999000; extended["current_limits_ma"].erase("2");
+    auto extended = partial; extended["power_limit_mw"] = 1999000; extended["incomplete"] = {"Fans"}; extended["current_limits_ma"].erase("2");
     const std::vector<std::pair<uint32_t, std::string>> derived{{2, "Core current"}};
-    reject([&]{save_toolbar_profile(native, settings, request, extended, gpu, pci, {{1, "Other current"}});});
+    reject([&]{save_toolbar_profile(native, settings, request, extended, card, {{1, "Other current"}});});
     auto both = extended; both["current_limits_ma"].erase("1");
-    reject([&]{save_toolbar_profile(native, settings, request, both, gpu, pci, derived);});
+    reject([&]{save_toolbar_profile(native, settings, request, both, card, derived);});
     CHECK(read_profile(first_full.entry.path) == partial);
-    const auto relaxed = save_toolbar_profile(native, settings, request, extended, gpu, pci, derived);
+    const auto relaxed = save_toolbar_profile(native, settings, request, extended, card, derived);
     CHECK(relaxed.entry.document == extended && read_profile(first_full.entry.path) == extended);
-    CHECK(relaxed.notice == "Core current not saved: derived by the driver from the board request");
+    CHECK(relaxed.notice.find("Core current not saved: derived by the driver from the board request") == 0
+          && relaxed.notice.find("No longer in this profile") == std::string::npos);
     request.replace_document = extended;
-    CHECK(save(extended).notice.empty());  // Nothing omitted.
+    CHECK(save(extended).notice.find("derived") == std::string::npos);
 
-    request = {}; request.name = "Durable"; request.slot = 0; request.expected_slot_id = "";
+    request = {}; request.name = "Durable"; request.scope = ProfileScope::daily;
     // A readable settings file can still be held against replacement by another program.
     HANDLE held = CreateFileW(settings.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     CHECK(held != INVALID_HANDLE_VALUE);
     const auto durable = save(fresh);
     CHECK(!durable.settings_error.empty() && !durable.slots && read_profile(durable.entry.path) == fresh);
     CloseHandle(held);
-    CHECK(read_profile(settings)["slots"][0] == "");
-    const auto after_failure = load_quick_profiles(settings, {});
-    CHECK(after_failure.save_scope == ProfileScope::full_tune && !after_failure.save_slot);
+    CHECK(slots().ids[0].empty());
+}
+using Ids = std::array<std::string, 5>;
+ProfileLibraryEntry card_profile(const char* id, const QuickProfileCard& card) {
+    ProfileLibraryEntry entry;
+    entry.id = id;
+    entry.document = ProfileJson{{"format","druta-native-daily"},{"version",1},
+        {"target",{{"uuid",card.uuid},{"slot",card.pci_slot}}},
+        {"controls",{{"core",{{"value",30},{"unit","MHz"}}}}}};
+    entry.description = inspect_profile(*entry.document);
+    return entry;
 }
 void quick_profile_assignments() {
     Temp temp;
-    const auto settings=(temp.path/L"Druta"/L"quick-profiles.json").wstring();
-    const ProfileJson doc={{"format","druta-native-daily"},{"version",1},
-        {"target",{{"uuid","GPU-test"},{"slot","0000:01:00.0"}}},
-        {"controls",{{"core",{{"value",30},{"unit","MHz"}}}}}};
+    const auto settings = (temp.path / L"Druta" / L"quick-profiles.json").wstring();
+    const QuickProfileCard card{"GPU-one", "0000:01:00.0"}, other{"GPU-two", "0000:01:00.0"};
     std::vector<ProfileLibraryEntry> entries;
-    for (const auto* id : {"undo","invalid","A","B","C","D","E","F","G"}) {
-        ProfileLibraryEntry entry;
-        entry.id=id; entry.document=doc; entry.description=inspect_profile(doc);
-        entries.push_back(std::move(entry));
-    }
-    entries[0].autosave=true;
-    entries[1].description=inspect_profile(ProfileJson::object());
-    const auto defaults=load_quick_profiles(settings,entries);
-    CHECK((defaults.ids==std::array<std::string,5>{"A","B","C","D","E"}));
-    CHECK(!defaults.save_scope && !defaults.save_slot);
-    // Two windows select individual fields. Each action merges with the current on-disk choices.
-    auto legacy = read_profile(settings);
-    legacy["future_option"] = {{"enabled", true}};
-    write_profile(settings, legacy);
-    const auto scoped = remember_toolbar_save_preferences(settings, {ProfileScope::curve});
-    CHECK(scoped.save_scope == ProfileScope::curve && !scoped.save_slot);
-    const auto numbered = remember_toolbar_save_preferences(settings, {std::nullopt, true, 4});
-    CHECK(numbered.save_scope == ProfileScope::curve && numbered.save_slot == 4 && numbered.ids == defaults.ids);
-    const std::vector<ProfileLibraryEntry> reordered(entries.rbegin(),entries.rend());
-    CHECK(load_quick_profiles(settings,reordered).ids==defaults.ids);
-    const auto swapped=assign_quick_profile(settings,entries,1,"E");
-    CHECK((swapped.ids==std::array<std::string,5>{"A","E","C","D","B"}));
-    const auto next_window = load_quick_profiles(settings, {});
-    CHECK(next_window.save_scope == ProfileScope::curve && next_window.save_slot == 4);
-    const auto library = remember_toolbar_save_preferences(settings, {std::nullopt, true, std::nullopt});
-    CHECK(library.save_scope == ProfileScope::curve && !library.save_slot && library.ids == swapped.ids);
+    for (const auto* id : {"undo","invalid","A","B","C","D","E","F","G"}) entries.push_back(card_profile(id, card));
+    for (const auto* id : {"X","Y"}) entries.push_back(card_profile(id, other));
+    entries[0].autosave = true;
+    entries[1].description = inspect_profile(ProfileJson::object());
+
+    // Nothing is filled in by itself, and reading alone writes nothing.
+    CHECK(load_quick_profiles(settings, entries, card).ids == Ids{} && !fs::exists(settings));
+    CHECK((assign_quick_profile(settings, entries, card, 0, "A").ids == Ids{"A","","","",""}));
+    CHECK((assign_quick_profile(settings, entries, card, 1, "B").ids == Ids{"A","B","","",""}));
+    CHECK((assign_quick_profile(settings, entries, card, 0, "B").ids == Ids{"B","A","","",""}));
+
+    // Two cards in the same slot of the PC each keep their own five.
+    CHECK(load_quick_profiles(settings, entries, other).ids == Ids{});
+    CHECK((assign_quick_profile(settings, entries, other, 0, "X").ids == Ids{"X","","","",""}));
+    CHECK((load_quick_profiles(settings, entries, card).ids == Ids{"B","A","","",""}));
+    CHECK(load_quick_profiles(settings, entries, {}).ids == Ids{});
+
+    const auto assigned = load_quick_profiles(settings, entries, card).ids;
+    reject([&]{assign_quick_profile(settings, entries, card, 5, "A");});
+    for (const auto* id : {"invalid","undo","missing","X"})
+        reject([&]{assign_quick_profile(settings, entries, card, 2, id);});
+    // A profile whose drive is offline keeps its place.
+    CHECK(load_quick_profiles(settings, {}, card).ids == assigned);
+
+    auto future = read_profile(settings);
+    future["future_option"] = {{"enabled", true}};
+    write_profile(settings, future);
+    assign_quick_profile(settings, entries, card, 4, "G");
+    CHECK(read_profile(settings).at("future_option") == future.at("future_option"));
+    CHECK((load_quick_profiles(settings, entries, other).ids == Ids{"X","","","",""}));
+}
+// Before each card had its own slots, one list served every card.
+void shared_slots_split_by_card() {
+    Temp temp;
+    const auto settings = (temp.path / L"quick-profiles.json").wstring();
+    const QuickProfileCard card{"GPU-one", "0000:01:00.0"}, other{"GPU-two", "0000:02:00.0"}, third{"GPU-three", "0000:01:00.0"};
+    const std::vector<ProfileLibraryEntry> entries{card_profile("A", card), card_profile("B", card), card_profile("X", other)};
+    const ProfileJson shared = {"A","X","missing","","B"};
+    write_profile(settings, {{"version",1},{"slots",shared},{"save_scope","daily"},{"save_slot",4}});
+    CHECK((load_quick_profiles(settings, entries, card).ids == Ids{"A","","","","B"}));
+    CHECK((load_quick_profiles(settings, entries, other).ids == Ids{"","X","","",""}));
+    CHECK(load_quick_profiles(settings, entries, third).ids == Ids{});
     const auto saved = read_profile(settings);
-    CHECK(saved.at("future_option") == legacy.at("future_option") && saved.at("save_slot").is_null());
-    reject([&]{remember_toolbar_save_preferences(settings, {ProfileScope::fan});});
-    reject([&]{remember_toolbar_save_preferences(settings, {std::nullopt, true, 5});});
-    CHECK(saved == read_profile(settings));
-    auto newer = saved;
-    newer["save_scope"] = "unknown";
-    newer["save_slot"] = 999;
-    write_profile(settings, newer);
-    const auto fallback = load_quick_profiles(settings, {});
-    CHECK(!fallback.save_scope && !fallback.save_slot && fallback.ids == swapped.ids);
-    const auto replaced=assign_quick_profile(settings,entries,2,"F");
-    CHECK((replaced.ids==std::array<std::string,5>{"A","E","F","D","B"}));
-    entries.erase(entries.begin()+6); // E's portable file is offline
-    std::reverse(entries.begin(),entries.end());
-    CHECK(load_quick_profiles(settings,entries).ids==replaced.ids);
-    reject([&]{assign_quick_profile(settings,entries,5,"A");});
-    for (const auto* id : {"invalid","undo","missing","E"})
-        reject([&]{assign_quick_profile(settings,entries,1,id);});
-    CHECK(load_quick_profiles(settings,entries).ids==replaced.ids);
-    const auto reassigned=assign_quick_profile(settings,entries,1,"G");
-    CHECK(reassigned.ids[1]=="G"&&reassigned.ids[2]=="F");
-    write_profile(settings,{{"version",1},{"slots",{"A","A","B","C","D"}}});
-    reject([&]{load_quick_profiles(settings,entries);});
-    reject([&]{assign_quick_profile(settings,entries,0,"F");});
-    CHECK(read_profile(settings)["slots"][1]=="A");
+    CHECK(saved.at("slots") == shared && saved.at("save_slot") == 4 && !saved.at("cards").contains(third.uuid));
+    // Once a card has its own slots, the old list no longer changes them.
+    assign_quick_profile(settings, entries, card, 0, "B");
+    CHECK((load_quick_profiles(settings, entries, card).ids == Ids{"B","","","","A"}));
+
+    write_profile(settings, {{"version",1},{"slots",{"A","A","B","",""}}});
+    reject([&]{load_quick_profiles(settings, entries, card);});
+    reject([&]{assign_quick_profile(settings, entries, card, 0, "B");});
+    CHECK(read_profile(settings)["slots"][1] == "A");
 }
 }
-int main(){discovery_and_listing();saving_and_history();quick_profile_assignments();toolbar_saving();std::printf("Profile library: %u checks, %u failures\n",checks,failures);return failures?1:0;}
+int main(){discovery_and_listing();saving_and_history();quick_profile_assignments();shared_slots_split_by_card();typed_names();toolbar_saving();std::printf("Profile library: %u checks, %u failures\n",checks,failures);return failures?1:0;}

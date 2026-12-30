@@ -5,7 +5,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <map>
 #include <string>
 #include <vector>
@@ -17,6 +19,7 @@ dc_gpu_identity identity{};
 std::map<int,uint32_t> regs;
 std::vector<std::string> events;
 int reads=0, writes=0, lock_depth=0, identity_reads=0, fail_reads=0; uint32_t held=0; bool foreign_vf=false, fail_clamp=false, fail_restore=false;
+bool no_clamp=false;
 uint8_t wanted_port=3, wanted_addr=0x34; bool lose_clock_after_command=false, clock_unreadable=false;
 bool duplicate_route=false, nct_mode=false; int typed_writes=0, typed_fail_reg=0; bool typed_uncertain=false;
 void setup() {
@@ -40,7 +43,7 @@ dc_status DC_CALL bus_read(dc_gpu*,uint32_t port,uint32_t addr,uint32_t reg,uint
 }
 dc_status DC_CALL bus_write(dc_gpu*,uint32_t port,uint32_t addr,uint32_t reg,uint32_t width,uint32_t value,dc_error*) {
     CHECK(port==wanted_port && addr==wanted_addr && width==2 && (reg==0x21 || reg==0xe1));
-    CHECK(held!=0); if (reg==0xe1) CHECK(((regs[0xe1]^value)&~0x10u)==0);
+    CHECK(held!=0 || no_clamp); if (reg==0xe1) CHECK(((regs[0xe1]^value)&~0x10u)==0);
     events.push_back(reg==0xe1 ? "mode" : "command"); ++writes;
     if(fail_restore && reg==0xe1 && !(value&0x10)) return DC_E_FAILED;
     regs[static_cast<int>(reg)]=value;
@@ -78,6 +81,7 @@ dc_status DC_CALL clock_table(dc_gpu*,dc_clock_row* rows,size_t capacity,size_t*
     rows[1].mem_mhz=7000; rows[1].count=2; rows[1].graphics[0]=999; rows[1].graphics[1]=333; return DC_OK;
 }
 dc_status DC_CALL clamp(dc_gpu*,int64_t low,int64_t high,dc_outcome* out) {
+    if(no_clamp){out->ok=0;return DC_E_FAILED;}
     CHECK(low==333 && high==333); events.push_back("clamp"); held=static_cast<uint32_t>(low); out->ok=fail_clamp?0:1; return DC_OK;
 }
 dc_status DC_CALL release(dc_gpu*,int32_t,dc_outcome* out) {
@@ -152,6 +156,12 @@ int main() {
     CHECK(!invalid.ok && writes==before_refusal_writes && !s.owned() && held==0);
     apply.value=900;
     CHECK(s.execute(apply).ok && s.owned() && held==333 && regs[0x21]==144 && (regs[0xe1]&0x10));
+    // The manual request is shown until the chip has lost it, as after sleep; polling only reads.
+    CHECK(s.data().status.requested_mv==900.0);
+    { const auto kept=regs; const int kept_writes=writes; regs[0xe1]&=~0x10u;
+      for(int i=0;i<10;++i){std::this_thread::sleep_for(std::chrono::milliseconds(910));s.poll_live();}
+      CHECK(!s.data().status.requested_mv && !s.data().status.enabled && s.owned() && writes==kept_writes);
+      regs=kept; CHECK(s.execute(command(Command::Operation::i2c_read)).ok && s.data().status.requested_mv==900.0); }
     const int owned_handovers=handovers;
     apply.value=925; CHECK(s.execute(apply).ok && regs[0x21]==148 && handovers==owned_handovers);
     const auto before_release=events.size(); CHECK(s.execute(command(Command::Operation::i2c_release)).ok);
@@ -166,6 +176,18 @@ int main() {
         const auto issued=writes; CHECK(s.execute(command(Command::Operation::i2c_release)).ok && !s.owned() && held==0 && writes==issued);
         CHECK((events.back()=="release")==!clamp_lost);
     }
+    // Another program ended the clock lock: the voltage still goes back, with the lock set again where possible.
+    CHECK(s.execute(apply).ok && held==333); held=0;
+    CHECK(s.execute(command(Command::Operation::i2c_release)).ok && !s.owned() && held==0 && regs[0x21]==120 && regs[0xe1]==0x4200);
+    CHECK(s.execute(apply).ok); held=0; no_clamp=true;
+    CHECK(s.execute(command(Command::Operation::i2c_release)).ok && !s.owned() && regs[0x21]==120 && regs[0xe1]==0x4200); no_clamp=false;
+    CHECK(s.execute(apply).ok); held=500;
+    const auto other_lock=s.execute(command(Command::Operation::i2c_release)); // another program's own lock is left alone and named
+    CHECK(!other_lock.ok && held==500 && regs[0x21]==148 && s.owned() && other_lock.message.find("Another program locked")!=std::string::npos); held=0;
+    CHECK(s.execute(command(Command::Operation::i2c_release)).ok && !s.owned());
+    CHECK(s.execute(apply).ok); clock_unreadable=true; const auto unreadable_writes=writes;
+    CHECK(!s.execute(command(Command::Operation::i2c_release)).ok && s.owned() && writes==unreadable_writes); clock_unreadable=false;
+    CHECK(s.execute(command(Command::Operation::i2c_release)).ok && !s.owned());
     fail_clamp=true; auto failed_clamp=s.execute(apply); CHECK(!failed_clamp.ok && s.owned() && held==333);
     fail_clamp=false; CHECK(s.execute(command(Command::Operation::i2c_release)).ok && !s.owned());
     CHECK(s.execute(apply).ok && s.owned()); identity.nvapi_handle++;
@@ -192,6 +214,15 @@ int main() {
     CHECK(discovered.execute(explicit_gate).ok);
     CHECK(discovered.execute(one_click).ok && discovered.data().gate && discovered.data().verified && !discovered.owned() && held==0);
     CHECK(regs[0x21]==120 && regs[0xe1]==0x4200);
+    // Manual mode left by a crash: a scan still finds the controller, and Auto ends that mode.
+    setup(); regs[0xe1]|=0x10; regs[0x21]=160; I2cSession leftover(api(),reinterpret_cast<dc_gpu*>(1),identity);
+    CHECK(leftover.execute(mp_scan).ok && leftover.data().selected && leftover.data().control_profile=="mp2888a-pmbus" && leftover.data().status.enabled && writes==0);
+    auto automatic=command(Command::Operation::i2c_reset); CHECK(!leftover.execute(automatic).ok && writes==0); // the gate comes first
+    CHECK(leftover.execute(explicit_gate).ok); fail_restore=true;
+    CHECK(!leftover.execute(automatic).ok && leftover.owned() && held==333); fail_restore=false;
+    CHECK(leftover.execute(command(Command::Operation::i2c_release)).ok && !leftover.owned() && regs[0xe1]==0x4200 && held==0);
+    regs[0xe1]|=0x10; const auto ended=leftover.execute(automatic);
+    CHECK(ended.ok && ended.may_have_changed && regs[0xe1]==0x4200 && regs[0x21]==160 && !leftover.owned() && held==0 && !leftover.data().status.enabled);
     setup(); duplicate_route=true; I2cSession ambiguous(api(),reinterpret_cast<dc_gpu*>(1),identity);
     CHECK(ambiguous.execute(mp_scan).ok);
     CHECK(ambiguous.data().candidates.size()==2 && !ambiguous.data().selected && writes==0 && held==0);
@@ -210,6 +241,17 @@ int main() {
     nct_apply.i2c_selection_revision=typed.data().selection_revision;
     CHECK(typed.execute(nct_apply).ok && typed_writes==1 && regs[1]==0x82 && typed.owned());
     CHECK(typed.execute(command(Command::Operation::i2c_release)).ok && typed_writes==2 && regs[1]==0 && !typed.owned());
+    // Sleep or a power loss puts the chip back to its own values. While Druta holds one, the settings are read again
+    // now and then, one failed read is made up for at the next poll, and without a hold nothing is asked.
+    { const int idle_reads=reads; std::this_thread::sleep_for(std::chrono::milliseconds(910)); typed.poll_live(); CHECK(reads==idle_reads);
+      CHECK(typed.execute(nct_apply).ok && typed.owned() && regs[1]==0x82);
+      const auto shown=[&]{const auto& fields=typed.data().controller.fields;const auto f=std::find_if(fields.begin(),fields.end(),[](const I2cField& x){return x.key=="out1";});return f==fields.end()?std::optional<double>{}:std::optional<double>(f->value);};
+      CHECK(shown()==20.0); regs[1]=0;
+      for(int i=0;i<9;++i){std::this_thread::sleep_for(std::chrono::milliseconds(910));typed.poll_live();}
+      CHECK(shown()==20.0); fail_reads=1000000;
+      std::this_thread::sleep_for(std::chrono::milliseconds(910)); typed.poll_live(); CHECK(!typed.data().status.writable); fail_reads=0;
+      std::this_thread::sleep_for(std::chrono::milliseconds(910)); typed.poll_live(); CHECK(shown()==0.0 && typed.data().status.writable);
+      CHECK(typed.execute(command(Command::Operation::i2c_release)).ok && !typed.owned() && regs[1]==0); typed_writes=2; }
     auto stale=nct_apply; CHECK(typed.execute(nct_select).ok && typed.data().selection_revision!=stale.i2c_selection_revision);
     const int stale_reads=reads, stale_writes=typed_writes;
     CHECK(!typed.execute(stale).ok && reads==stale_reads && typed_writes==stale_writes && !typed.owned() && readonly_handovers==0);
@@ -255,6 +297,27 @@ int main() {
     CHECK(icx.execute(command(Command::Operation::i2c_verify)).ok && icx_handovers==0 && writes==0);
     auto icx_apply=command(Command::Operation::i2c_apply);icx_apply.i2c_field="nvvdd";icx_apply.value=950;
     CHECK(!icx.execute(icx_apply).ok && icx_handovers==0); // gate-off refusal precedes handover
+    // A board that stops answering keeps its live voltages, marked as old, and comes back by itself.
+    setup(); wanted_port=1; wanted_addr=0x2c; identity.nvapi_subsys=0x84aa1043;
+    regs={{0x1a,0x43},{0x1b,0x10},{0x3b,0},{0x3c,0},{0x3d,0},{0x3e,0},{0x25,124}};
+    auto board_api=api(); board_api.read_bytes=block_read; board_api.controller_write=[](auto...){return dc_status(DC_E_FAILED);};
+    board_api.architecture=[](dc_gpu*,uint32_t* out){*out=2;return dc_status(DC_OK);};
+    I2cSession board(board_api,reinterpret_cast<dc_gpu*>(1),identity); CHECK(board.execute(early_gate).ok);
+    auto board_select=command(Command::Operation::i2c_select); board_select.i2c_family=I2cFamily::asus_rog; board_select.i2c_route=I2cRoute{1,0x2c};
+    CHECK(board.execute(board_select).ok && board.data().controller.fields.size()==4 && !board.data().controller.live.empty());
+    { I2cSession fresh(board_api,reinterpret_cast<dc_gpu*>(1),identity); auto look=command(Command::Operation::i2c_scan); look.i2c_family=I2cFamily::asus_rog;
+      const auto found=fresh.execute(look); CHECK(found.ok && fresh.data().selected && found.message.find("erify")==std::string::npos && found.message.find("I2C rail")!=std::string::npos); // it has no Verify step
+      CHECK(fresh.execute(early_gate).ok && fresh.data().message.find("choose")==std::string::npos); }
+    fail_reads=1000000; CHECK(board.execute(command(Command::Operation::i2c_read)).ok);
+    CHECK(board.data().controller.stale && !board.data().controller.live.empty() && board.data().controller.live[1].stale && board.data().controller.live[1].mv);
+    fail_reads=0; std::this_thread::sleep_for(std::chrono::milliseconds(950)); board.poll_live();
+    CHECK(!board.data().controller.stale && board.data().controller.fields.size()==4 && !board.data().controller.live[1].stale);
+    // One rail or one sensor that misses: the other values stay, and the row comes back too.
+    const auto kept_mv=board.data().controller.live[1].mv; regs.erase(0x25); regs.erase(0x3c); CHECK(board.execute(command(Command::Operation::i2c_read)).ok);
+    CHECK(board.data().controller.live[1].stale && board.data().controller.live[1].mv==kept_mv && board.data().controller.fields[1].stale);
+    regs[0x25]=124; regs[0x3c]=0;
+    for(int i=0;i<3;++i){std::this_thread::sleep_for(std::chrono::milliseconds(910));board.poll_live();}
+    CHECK(!board.data().controller.fields[1].stale && !board.data().controller.live[1].stale && writes==0);
     CHECK(I2cControls::nominal_presets(900.1,906.24).empty());
     CHECK(I2cControls::nominal_presets(-1,1000).empty());
     CHECK(I2cControls::nominal_presets(0,4000).empty());

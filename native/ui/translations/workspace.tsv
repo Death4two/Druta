@@ -1,6 +1,7 @@
 Layout	Layout	布局	版面配置
 Verbose (Classic)	Completo (Clássico)	详细（经典）	詳細（經典）
 Focused	Compacto	精简	精簡
+Neon	Neon	霓虹	霓虹
 Load custom skin...	Carregar tema...	加载自定义皮肤...	載入自訂外觀...
 Default colors	Cores padrão	默认颜色	預設顏色
 Skin guide	Guia de temas	皮肤指南	外觀指南
@@ -14,11 +15,7 @@ Could not save appearance settings.	Não foi possível salvar a aparência.	无�
 Could not read appearance settings.	Não foi possível ler a aparência salva.	无法读取外观设置。	無法讀取外觀設定。
 Cannot open the skin file.	Não foi possível abrir o tema.	无法打开皮肤文件。	無法開啟外觀檔案。
 Save the skin file as UTF-8.	Salve o tema em UTF-8.	请将皮肤文件保存为 UTF-8。	請將外觀檔案儲存為 UTF-8。
-PASCAL AND BELOW ONLY	APENAS PASCAL E ANTERIORES	仅支持 Pascal 及更早架构	僅支援 Pascal 及更早架構
-NO SUPPORT FOR TURING AND NEWER	SEM SUPORTE A TURING OU POSTERIORES	不支持 Turing 及更新架构	不支援 Turing 及更新架構
-THIS IS NOT A BUG	ISTO NÃO É UM ERRO	这不是程序错误	這不是程式錯誤
 Daily tuning	Ajuste diário	日常调校	日常調校
-Live readings	Leituras em tempo real	实时读数	即時讀值
 Rails	Tensões	供电	供電
 Advanced	Avançado	高级	進階
 Monitor	Monitor	监控	監控
@@ -31,6 +28,7 @@ GPU controls are not connected yet.	Os controles da GPU ainda não estão conect
 Manage saved profiles in the Classic profile bar.	Gerencie perfis salvos na barra de perfis do modo Clássico.	在经典布局的配置栏中管理已保存的配置。	在經典版面的設定檔列中管理已儲存的設定檔。
 PREVIEW / SAMPLE DATA	PRÉVIA / EXEMPLO	预览 / 示例数据	預覽 / 範例資料
 LIVE SESSION	SESSÃO ATIVA	实时会话	即時工作階段
+PAUSED SESSION	SESSÃO PAUSADA	会话已暂停	工作階段已暫停
 Select GPU	Selecionar GPU	选择 GPU	選擇 GPU
 Target pairing: %s	Pareamento do destino: %s	目标配对：%s	目標配對：%s
 V/F lock entries: %u%s	Bloqueios V/F: %u%s	V/F 锁定项：%u%s	V/F 鎖定項目：%u%s
@@ -136,8 +134,8 @@ Correct displayed watts using your shunt resistances. The board-power slider sta
 Check shunt config	Verifique os shunts	检查分流电阻配置	檢查分流電阻設定
 uniform	uniforme	一致	一致
 estimate	estimativa	估计	估計
-Original BIOS range: %g..%g W. Amber marks the added range and requests outside it.\nXOC enables live extended requests on supported GPUs. Other power and current limits can still apply.	Faixa original do BIOS: %g..%g W. Âmbar indica a extensão e os pedidos fora da faixa original.\nXOC permite pedidos estendidos nas GPUs compatíveis. Outros limites de potência e corrente ainda podem valer.	原始 BIOS 范围：%g..%g W。琥珀色标示扩展范围及超出原范围的请求。\nXOC 在支持的 GPU 上启用扩展请求。其他功耗和电流上限仍可能生效。	原始 BIOS 範圍：%g..%g W。琥珀色標示擴充範圍及超出原範圍的請求。\nXOC 在支援的 GPU 上啟用擴充請求。其他功耗與電流上限仍可能生效。
-Original BIOS power range unavailable; extension coloring could not be determined.	Faixa de potência original do BIOS indisponível. Não foi possível identificar a extensão por cor.	无法获取原始 BIOS 功耗范围，无法确定扩展范围的颜色。	無法取得原始 BIOS 功耗範圍，無法判定擴充範圍的顏色。
+Original BIOS range: %g..%g W. A request outside it is amber.\nXOC enables live extended requests on supported GPUs. Other power and current limits can still apply.	Faixa original do BIOS: %g..%g W. Um pedido fora dela aparece em âmbar.\nXOC permite pedidos estendidos nas GPUs compatíveis. Outros limites de potência e corrente ainda podem valer.	原始 BIOS 范围：%g..%g W。超出该范围的请求以琥珀色显示。\nXOC 在支持的 GPU 上启用扩展请求。其他功耗和电流上限仍可能生效。	原始 BIOS 範圍：%g..%g W。超出該範圍的請求以琥珀色顯示。\nXOC 在支援的 GPU 上啟用擴充請求。其他功耗與電流上限仍可能生效。
+Original BIOS power range unavailable.	Faixa de potência original do BIOS indisponível.	无法获取原始 BIOS 功耗范围。	無法取得原始 BIOS 功耗範圍。
 Request: %.3f W. The editor displays whole watts. Apply writes the staged request.	Pedido: %.3f W. O editor mostra watts inteiros. Aplicar grava o pedido preparado.	请求：%.3f W。编辑器显示整数瓦，应用时写入暂存的请求。	請求：%.3f W。編輯器顯示整數瓦，套用時寫入暫存的請求。
 Editable request. Dragging changes only the draft; Apply writes it explicitly.	Arrastar só altera o rascunho. Clique em Aplicar para gravar.	拖动仅修改草稿。点击应用后才会写入。	拖曳僅修改草稿。按下套用後才會寫入。
 Configured request:\s	Pedido configurado:\s	已配置请求：	已設定請求：
@@ -180,7 +178,6 @@ Saved timing override (%s). %s	Substituição de timings salva (%s). %s	已保�
 Verify P0 timing override	Verificar timings P0 substituídos	验证 P0 时序覆盖	驗證 P0 時序覆寫
 Restore original firmware settings and refresh GPU	Restaurar firmware original e atualizar GPU	恢复原始固件设置并刷新 GPU	還原原始韌體設定並重新整理 GPU
 Verify or restore the existing override before editing BIOS timings.	Verifique ou restaure a substituição atual antes de editar os timings do BIOS.	编辑 BIOS 时序前，请验证或还原现有覆盖设置。	編輯 BIOS 時序前，請驗證或還原現有覆寫設定。
-nvtune timings	Timings do nvtune	nvtune 时序	nvtune 時序
 Read clock table	Ler tabela de clocks	读取频率表	讀取時脈表
 Inspect saved override	Inspecionar substituição salva	检查已保存的覆盖设置	檢查已儲存的覆寫設定
 Unlock tuning controls to apply clock changes.	Desbloqueie os controles para aplicar clocks.	解锁控制以应用频率更改。	解除控制鎖定以套用時脈變更。
@@ -305,7 +302,6 @@ NOT admin	sem permissão de admin	无管理员权限	無系統管理員權限
   Control\s\s	  Controle\s\s	  控制\s\s	  控制\s\s
   Advanced\s\s	  Avançado\s\s	  高级\s\s	  進階\s\s
   Monitor\s\s	  Monitor\s\s	  监控\s\s	  監控\s\s
-  Timings  (needs nvtune)\s\s	  Timings (requer nvtune)\s\s	  时序（需要 nvtune）\s\s	  時序（需要 nvtune）\s\s
 Float page	Destacar página	浮动页面	浮動頁面
 V/F HOLD RECOVERY REQUIRED	É PRECISO RECUPERAR A FIXAÇÃO V/F	需恢复 V/F 锁定	需復原 V/F 鎖定
 V/F HOLD readback unavailable	Leitura de fixação V/F indisponível	无法回读 V/F 锁定	無法讀回 V/F 鎖定
@@ -362,7 +358,7 @@ Reset controls	Redefinir controles	重置控制	重設控制
 this zeroes offsets + voltage boost, restores the default power limit, releases the clock lock, returns fans to auto and resets the V/F curve - press again to confirm	Zera offsets e boost de tensão, restaura a potência padrão, libera o clock, põe as ventoinhas em Auto e restaura a curva V/F. Pressione de novo para confirmar.	将清零偏移和电压提升、恢复默认功耗上限、解除频率锁定、恢复风扇自动模式并重置 V/F 曲线。再次按下确认。	將歸零偏移與電壓提升、還原預設功耗上限、解除時脈鎖定、還原風扇自動模式並重設 V/F 曲線。再按一次確認。
 Cancel reset	Cancelar redefinição	取消重置	取消重設
 reset disarmed - nothing was written	Redefinição cancelada. Nenhuma gravação.	已取消重置，未写入。	已取消重設，未寫入。
-First press arms; press again to reset offsets, voltage boost, power, fan and V/F curve, and release owned holds/I2C requests. Registry overrides are unchanged. Unticking Unlock controls, changing card, or Cancel reset in this button's right-click menu cancels the arm.	Pressione duas vezes para redefinir offsets, boost de tensão, potência, ventoinha e curva V/F e liberar fixações e pedidos I2C desta sessão. O Registro não muda. Para cancelar, bloqueie os controles, troque de placa ou use o menu do botão direito.	按一次准备，再按一次重置偏移、电压提升、功耗、风扇和 V/F 曲线，并解除本会话锁定和 I2C 请求。注册表覆盖设置不变。锁定控制、更换显卡或右键选择取消重置可取消操作。	按一次準備，再按一次重設偏移、電壓提升、功耗、風扇和 V/F 曲線，並解除本次工作階段鎖定和 I2C 請求。登錄覆寫設定不變。鎖定控制、更換顯示卡或按右鍵選擇取消重設可取消操作。
+First press arms; press again to reset offsets, voltage boost, power, fan and V/F curve, and release owned holds/I2C requests. BIOS and driver setting changes need a GPU restart, so Druta asks about them afterwards. Unticking Unlock controls, changing card, or Cancel reset in this button's right-click menu cancels the arm.	Pressione duas vezes para redefinir offsets, boost de tensão, potência, ventoinha e curva V/F e liberar fixações e pedidos I2C desta sessão. Alterações do BIOS e das configurações do driver exigem reiniciar a GPU, então o Druta pergunta sobre elas depois. Para cancelar, bloqueie os controles, troque de placa ou use o menu do botão direito.	按一次准备，再按一次重置偏移、电压提升、功耗、风扇和 V/F 曲线，并解除本会话锁定和 I2C 请求。BIOS 和驱动程序设置更改需要重启 GPU，因此 Druta 会在之后询问。锁定控制、更换显卡或右键选择取消重置可取消操作。	按一次準備，再按一次重設偏移、電壓提升、功耗、風扇和 V/F 曲線，並解除本次工作階段鎖定和 I2C 請求。BIOS 和驅動程式設定變更需要重新啟動 GPU，因此 Druta 會在之後詢問。鎖定控制、更換顯示卡或按右鍵選擇取消重設可取消操作。
 The selected ramp floor and cap set the V/F hold. Apply or revert curve drafts first.	O limite inferior e o teto da rampa definem a fixação V/F. Aplique ou reverta as edições da curva primeiro.	所选斜坡起点和上限决定 V/F 锁定。请先应用或撤销曲线草稿。	所選斜坡起點與上限決定 V/F 鎖定。請先套用或復原曲線草稿。
 Retry	Tentar de novo	重试	重試
 Read this adapter's capabilities again, rail limits included. Nothing is written.	Relê os recursos desta placa, inclusive limites de tensão. Nenhuma gravação.	重新读取显卡能力，包括供电轨上限。不会写入。	重新讀取顯示卡能力，包括供電軌上限。不會寫入。
@@ -422,8 +418,6 @@ Stage iCX preset	Preparar predefinição iCX	暂存 iCX 预设	暫存 iCX 預設
 Save selected-device report	Salvar relatório do dispositivo selecionado	保存所选设备的报告	儲存所選裝置的報告
 Save Druta bug report for GitHub	Salvar relatório de erro do Druta para o GitHub	保存用于 GitHub 的 Druta 错误报告	儲存供 GitHub 使用的 Druta 錯誤報告
 Import Python display labels	Importar rótulos do Python	导入 Python 显示标签	匯入 Python 顯示標籤
-Save captured timings with staged fields	Salvar timings capturados com edições pendentes	保存包含暂存字段的时序	儲存包含暫存欄位的時序
-Load timing fields into draft	Carregar campos de timings no rascunho	将时序字段加载到草稿	將時序欄位載入草稿
 Save current daily settings	Salvar ajustes diários atuais	保存当前日常设置	儲存目前日常設定
 Apply saved daily settings	Aplicar ajustes diários salvos	应用已保存的日常设置	套用已儲存的日常設定
 Save selected configured requests	Salvar pedidos configurados selecionados	保存所选已配置请求	儲存選取的已設定請求
@@ -432,5 +426,10 @@ Save configured V/F curve	Salvar curva V/F configurada	保存已配置的 V/F �
 Load V/F curve into draft	Carregar curva V/F no rascunho	将 V/F 曲线加载到草稿	將 V/F 曲線載入草稿
 Restart Druta with administrator rights? Staged edits in this window will be discarded. Session-owned requests will be released when this window closes.	Reiniciar o Druta como administrador? As edições pendentes nesta janela serão descartadas. Ao fechar a janela, os pedidos desta sessão serão liberados.	以管理员身份重启 Druta？将放弃此窗口内的暂存编辑。窗口关闭时将解除本会话发出的请求。	以系統管理員身分重新啟動 Druta？將捨棄此視窗內的暫存編輯。視窗關閉時將解除本工作階段發出的請求。
 Druta administrator access	Acesso de administrador ao Druta	Druta 管理员权限	Druta 系統管理員權限
-PASCAL AND BELOW ONLY\nNO SUPPORT FOR TURING AND NEWER\nTHIS IS NOT A BUG	APENAS PASCAL E ANTERIORES\nSEM SUPORTE A TURING OU POSTERIORES\nISTO NÃO É UM ERRO	仅支持 Pascal 及更早架构\n不支持 Turing 及更新架构\n这不是程序错误	僅支援 Pascal 及更早架構\n不支援 Turing 及更新架構\n這不是程式錯誤
 The four things done by hand at the start of every\nsession, in one click and in a safe order:\n\n  1. fan            -> highest common manual request\n  2. power limit    -> XOC limit with XOC on, else normal max\n  3. voltage boost  -> 100%\n  4. V/F curve      -> de-flatten, apply, then hold\n                       the selected voltage point\n\nWith Hold headroom enabled, a lower reported NVVDD\nceiling after boost also caps the curve and hold.\n\nHeadroom first, clocks last: cooling before the power\nbudget rises, budget before the extra voltage spends\nit, and the curve last because it is the only step\nthat asks for more clock. A step that this card refuses\nis reported and the others still run; the hold needs\nthe curve step.\n\nONE undo point covers the four WRITES - Profile actions >\nUndo last write puts them back.\n\nUNDO RELEASES THE HOLD FIRST. A lock is driver state,\nnot a profile value, so Undo lets go of it before it\nputs the writes back. Ctrl+H, the Release button and\n'Reset controls' drop the hold too.\n\nThe log shows each step, including whether optional\nvoltage headroom was applied to the held point.\n\nThe fans stay at the selected manual duty until Auto or\nReset controls - they do not ramp back down.\n\nDe-flatten works BELOW the voltage cap in the V/F\neditor's cap box, so that box bounds what 'max'\nmeans. Unavailable while V/F edits are staged - it\nwill not write a plan it did not make.\n\nDe-flatten usually LOWERS the curve's nominal top:\nthe cap point becomes the unique peak so the arbiter\nparks THERE instead of at the bottom of a flat run.\n\nThis raises voltage, power and clocks together. It is\nan overclock, and it can destabilise the driver.	Um clique executa quatro etapas nesta ordem:\n\n1. Ventoinha no maior valor manual comum.\n2. Potência no limite XOC se ativo, senão no máximo normal.\n3. Boost de tensão em 100%.\n4. Corrigir os patamares da curva V/F, aplicar a curva\n   e fixar o ponto de tensão selecionado.\n\nCom margem ativa, um teto NVVDD menor após o boost\nlimita também a curva e a fixação. A refrigeração sobe antes\nda potência, depois a tensão e por último os clocks.\nUma etapa recusada é informada e as outras continuam;\na fixação depende da etapa da curva.\n\nAs quatro gravações usam um só ponto de restauração.\nEm Ações do perfil, escolha Desfazer última gravação.\nDesfazer libera a fixação do driver antes de restaurar\nos valores. Ctrl+H, Liberar e Redefinir também a liberam.\nConsulte cada etapa e a margem aplicada no registro.\n\nAs ventoinhas ficam no valor manual até selecionar Auto\nou redefinir. O teto de tensão do editor V/F limita o ajuste.\nA opção fica indisponível com edições V/F pendentes.\nA correção costuma reduzir o pico nominal, pois só o ponto\nno teto fica no pico, em vez de um patamar inteiro.\n\nTensão, potência e clocks sobem juntos. Este overclock\npode desestabilizar o driver.	一次点击依次执行四步：\n\n1. 风扇设为各风扇均支持的最高手动值。\n2. 已启用 XOC 时使用 XOC 功耗上限，否则使用普通最大值。\n3. 电压提升至 100%。\n4. 消除 V/F 曲线平坦区，应用后锁定所选电压点。\n\n如已启用锁定余量，提升后若 NVVDD 上限降低，\n曲线和锁定也会受到该上限限制。先加强散热，再提高功耗预算，\n然后提高电压，最后才提高频率。\n某一步被拒绝时会报告，其余步骤照常执行；锁定需要曲线步骤完成。\n\n四次写入共用一个撤销点。请在配置操作中选择撤销上次写入。\n锁定属于驱动状态。撤销会先解除锁定，再恢复设置。\nCtrl+H、解除和重置也会解除锁定。\n可在日志中查看各步及是否应用了电压余量。\n\n风扇会保持手动值，直到选择自动或重置。\n调整范围受 V/F 编辑器的电压上限限制。\n存在暂存的 V/F 编辑时无法使用此功能。\n消除平坦区通常会降低曲线标称峰值，使上限点成为唯一峰值，\n让调度器停在该点而非平坦区起点。\n\n此操作同时提升电压、功耗和频率。超频可能导致驱动不稳定。	按一下依序執行四步：\n\n1. 風扇設定為各風扇均支援的最高手動值。\n2. 已啟用 XOC 時使用 XOC 功耗上限，否則使用一般最大值。\n3. 電壓提升至 100%。\n4. 消除 V/F 曲線平坦區，套用後鎖定所選電壓點。\n\n如已啟用鎖定餘裕，提升後若 NVVDD 上限降低，\n曲線和鎖定也會受到該上限限制。先加強散熱，再提高功耗預算，\n接著提高電壓，最後才提高時脈。\n某一步遭拒絕時會回報，其餘步驟照常執行；鎖定需要曲線步驟完成。\n\n四次寫入共用一個復原點。請在設定檔操作中選擇復原上次寫入。\n鎖定屬於驅動程式狀態。復原會先解除鎖定，再還原設定。\nCtrl+H、解除和重設也會解除鎖定。\n可在記錄中查看各步驟及是否套用了電壓餘裕。\n\n風扇會維持手動值，直到選擇自動或重設。\n調整範圍受 V/F 編輯器的電壓上限限制。\n存在暫存的 V/F 編輯時無法使用此功能。\n消除平坦區通常會降低曲線標稱峰值，讓上限點成為唯一峰值，\n使仲裁器停在該點而非平坦區起點。\n\n此操作同時提升電壓、功耗和時脈。超頻可能導致驅動程式不穩定。
+This card's driver takes the power limit in percent only, so there is no limit in watts to show.	O driver desta placa aceita o limite de energia apenas em porcentagem, por isso não há limite em watts para mostrar.	此显卡的驱动程序只接受百分比形式的功耗限制，因此没有可显示的瓦数限制。	此顯示卡的驅動程式只接受百分比形式的功耗限制，因此沒有可顯示的瓦數限制。
+Close anyway? What Druta still holds stays on the card until the graphics driver or the PC restarts.	Fechar mesmo assim? O que o Druta ainda mantém fica na placa até que o driver de vídeo ou o PC seja reiniciado.	仍要关闭吗？Druta 仍保持的设置会留在显卡上，直到显卡驱动程序或电脑重新启动。	仍要關閉嗎？Druta 仍保持的設定會留在顯示卡上，直到顯示卡驅動程式或電腦重新啟動。
+Druta could not hand its settings back to the driver:	O Druta não conseguiu devolver suas configurações ao driver:	Druta 无法将其设置交还给驱动程序：	Druta 無法將其設定交還給驅動程式：
+The controller is in manual mode, but not from this session. Auto gives the voltage back to the GPU.	O controlador está em modo manual, mas não por esta sessão. Auto devolve a tensão à GPU.	控制器处于手动模式，但不是由本次会话设置的。“自动”将电压交还给 GPU。	控制器處於手動模式，但不是由本次工作階段設定的。「自動」將電壓交還給 GPU。
+Clock ratios	Razões de clock	频率比例	時脈比例
+Enforced by NVML: 	Imposto pela NVML: 	NVML 执行的上限：	NVML 執行的上限：

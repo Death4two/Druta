@@ -159,8 +159,25 @@ TEST(power_limit_rated_maximum) {
     CHECK_EQ(entry["rom_after_bounds"]["maximum"].get<int>(), 500000);
     CHECK(refusal([&] { rig.plan(family, {{"power.3.maximum", 510000}}); })
               .find("edit power.3.default to change the active ceiling") != std::string::npos);
+    // A default above the stored maximum takes it along.
+    const Json raised = rig.plan(family, {{"power.3.default", 600000}, {"power.3.maximum", 600000}});
+    CHECK_EQ(raised["power.3.maximum"]["after_bounds"].dump(), R"({"default":600000,"maximum":600000,"minimum":7000})");
+    CHECK(!refusal([&] { rig.plan(family, {{"power.3.default", 600000}, {"power.3.maximum", 700000}}); }).empty());
     rig.driver.policies[3].standard = rig.driver.policies[3].maximum = 101000;
     CHECK_EQ(rig.verify(family, contract, false), 1u);
+}
+
+TEST(power_limit_keeps_a_maximum_the_driver_keeps) {
+    // The same class and chip, but this policy reports the maximum of the BIOS.
+    Rig rig;
+    rig.driver.policies[3].maximum = 500000;
+    const Json contract = rig.plan(power_policy_family, {{"power.3.default", 101000}, {"power.3.maximum", 510000}});
+    CHECK_EQ(contract["power.3.default"]["mode"], "native");
+    rig.driver.policies[3].standard = 101000;
+    rig.driver.policies[3].maximum = 510000;
+    CHECK_EQ(rig.verify(power_policy_family, contract, false), 2u);
+    rig.driver.policies[3].maximum = 101000;
+    CHECK(!refusal([&] { rig.verify(power_policy_family, contract, false); }).empty());
 }
 
 TEST(power_limit_other_chip_families) {
@@ -387,11 +404,35 @@ TEST(policy_table_reads_recover_once) {
 TEST(policy_table_other_layouts) {
     // The driver's shorter table has no understood linked-current or relationship records.
     fake::Card card;
-    fake::RmDriver driver{card, fake::policy_abi("turing"), {{9, {30, 19, 1, 5000, 50000, 90000}}}};
+    fake::RmDriver driver{card, fake::policy_abi("info200"), {{9, {30, 19, 1, 5000, 50000, 90000}}}};
     card.set_nvml_architecture(6);
     card.open();
     CHECK(refusal([&] { linked_current_family.read(card.gpu); }) != "accepted");
     CHECK_EQ(refusal([&] { power_weight_family.read(card.gpu); }),
              "The policy INFO geometry or command is not understood.");
     CHECK_EQ(power_policy_family.read(card.gpu).size(), 1u);
+}
+
+TEST(power_weight_edit_on_the_shorter_tables) {
+    for (const char* layout : {"turing", "ampere"}) {
+        fake::Card card;
+        fake::RmDriver driver{card, fake::policy_abi(layout), {{9, {30, 19, 1, 5000, 50000, 90000}}}};
+        card.set_nvml_architecture(10);
+        driver.info_fill[0x1CD8 / 4] = 1 << 2;                       // the relationship mask
+        driver.info_fill[(0x1CDC + 2 * 0x24) / 4] = 9 << 8;          // type 0, target 9
+        Word& weight = driver.info_fill[(0x1CDC + 2 * 0x24) / 4 + 1];
+        weight = 4096u << 16;
+        card.open();
+        const Family& family = power_weight_family;
+        const Json seen = family.read(card.gpu);
+        CHECK_EQ(seen["relationships"][0]["weight_raw"].get<int>(), 4096);
+        // How its policies name relationships is not known, and is not guessed.
+        CHECK_EQ(seen["source_uninterpreted_policies"].dump(), "[9]");
+        const Json changes{{"power_relationship.2.weight", 0.5}};
+        const Json saved = family.plan(card.gpu, image(), changes);
+        CHECK_EQ(family.verify(family.read(card.gpu), saved, true).size(), 1u);
+        weight = 2048u << 16;
+        CHECK_EQ(family.verify(family.read(card.gpu), saved, false).size(), 1u);
+        CHECK(refusal([&] { family.plan(card.gpu, image(), changes); }) != "accepted");  // not what the BIOS says
+    }
 }

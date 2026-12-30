@@ -34,6 +34,8 @@ int main() {
     auto u=make_up9512r(up,{3,0x25}); assert(u->probe()); up.failures[0x2c]=3;
     assert(u->read(false).fields.size()==1); assert(!u->apply({"offset",10,false},{true,false}).ok);
     up.response=true; assert(u->verify({true,false}).ok); assert(up.regs[0x0c][0]==0x0a && up.regs[0x2a][0]==0x10);
+    up.response=false; assert(!u->verify({true,false}).ok && !u->apply({"offset",20,false},{true,false}).ok); // a later failed Verify counts
+    up.response=true; assert(u->verify({true,false}).ok);
     up.failures[0x27]=1; assert(u->apply({"offset",20,false},{true,false}).ok);
     assert(up.regs[0x0a][0]==0x22 && up.regs[0x0c][0]==0x2a && up.regs[0x2a][0]==0x50);
     assert(u->restore().ok && up.regs[0x0c][0]==0x0a && up.regs[0x2a][0]==0x10);
@@ -47,6 +49,8 @@ int main() {
       up.regs[0x0a][0]=0x11; count=up.writes; // neither ours nor the original
       assert(!u->apply({"offset",10,false},open).ok && !u->apply({"offset",0,true},open).ok && !u->restore().ok && u->owned() && up.writes==count);
       up.regs=stock; assert(u->apply({"offset",0,true},open).ok && !u->owned()); assert(up.regs[0x0a][0]==0); }
+    { const auto stock=up.regs; up.regs[0x0a][0]=0x55; up.regs[0x0b][0]=0x55; up.regs[0x2a][0]|=0x40; auto left=make_up9512r(up,{3,0x25}); assert(left->probe()); // left by a crash
+      assert(left->apply({"offset",0,true},{true,false}).ok && !left->owned() && left->restore().ok && up.regs[0x0a][0]==0 && !(up.regs[0x2a][0]&0x40)); up.regs=stock; }
     up.regs[0x28][0]=0x2c; assert(!u->probe());
     Mock icx; icx.regs={{0xb1,{5,0xfc,0x2d,0x13,0x77,0x42}},{0xb2,{4,0xfe,0,0,0}},{0x19,{9,0,0,0,0xaa,0xbb,0xcc,0xdd,0x04,0x01}},{0x1a,{2,4,0xaa}},{0x1b,{2,1,0}},{0x1c,{2,5,6}}};
     auto c=make_icx(icx,{1,0x2d}); assert(c->probe()); icx.failures[0x1a]=3;

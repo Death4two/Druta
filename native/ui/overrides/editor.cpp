@@ -7,9 +7,13 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <set>
 
 #include "bios_fields.h"
+#include "core_curve.h"
+#include "drutacore/rails.h"
 #include "driver_flags.h"
 #include "idle_power.h"
 #include "model_inputs.h"
@@ -53,6 +57,7 @@ std::string digits(double value) {
 std::string digits(const Json& value, double factor = 1) {
     return value.is_number() ? digits(value.get<double>() / factor) : tr("unavailable");
 }
+std::string digits(double value, double factor) { return digits(value / factor); }
 const char* switched(const Json& on) {
     return !on.is_boolean() ? tr("unavailable") : on == true ? tr("enabled") : tr("disabled");
 }
@@ -124,6 +129,21 @@ constexpr Detail kDetails[] = {
      "Keep the memory at the higher of its two voltages at every memory clock, after a GPU restart. Off removes the "
      "setting and the driver decides by itself; with some memory it already uses the higher voltage. The driver does "
      "not report which voltage is set, so check it with a meter. Not tested on a card."},
+    {"voltage.0.pwm_base",
+     "Raises or lowers the voltage that NVVDD really gets, at every P-state. A base that is 10 mV lower gives 10 mV more. "
+     "The voltages Druta and other programs show do not change, so check the result with the measured voltage or a meter. "
+     "Too much voltage can damage the GPU: start with one or two steps. Not tested on a card."},
+    {"voltage.1.pwm_base",
+     "The same for MSVDD, the voltage of the memory system. A base that is 10 mV lower gives 10 mV more. Not tested on a "
+     "card."},
+    {"fan.channels",
+     "The number of fan outputs the driver controls. A fan on an output that is switched off may stop or run at full speed, "
+     "so watch the temperature after the restart. More than now is offered only when the BIOS has another output "
+     "prepared."},
+    {kBoostLock,
+     "Keeps the core, crossbar and SYS clocks from dropping when the GPU gets warm: their V/F curves are always given "
+     "-5 C, or the lowest temperature the BIOS allows. This messes with the temperature input and makes temperature readings inaccurate. The clocks are no longer "
+     "lowered for a hot chip, so high clocks can become unstable. Not tested under load."},
     {"startup.",
      "Set the affected rails' REL offset during GPU startup. Other captured rail requests and boost are checked after "
      "replay. Undo restores the previous registry setting and verifies the original requests. If the driver cannot "
@@ -304,6 +324,9 @@ std::string number_problem(const EditorField& field, double value) {
     if ((whole || !real) && value * steps != std::floor(value * steps))
         return text("This field is stored in steps of %s %s.", digits(1 / steps / field.factor).c_str(),
                     tr(field.unit.c_str()));
+    if (const Json& step = member(record, "step");
+        is_number(step) && std::fmod(value - limit(member(record, "current")), step.get<double>()) != 0)
+        return text("This value changes in steps of %s %s.", digits(step, field.factor).c_str(), tr(field.unit.c_str()));
     if (real && static_cast<double>(static_cast<float>(raw)) != raw)
         return tr("The stored float32 format cannot hold this value exactly.");
     return {};
@@ -381,6 +404,12 @@ std::string change_line(const EditorField& field) {
         return text("%s: bounds %s..%s -> %s..%s %s", label.c_str(),
                     digits(member(clamp, "lower_uv"), field.factor).c_str(), field.initial.c_str(), after.c_str(),
                     after.c_str(), field.unit.c_str());
+    if (member(field.record, "pwm_scale_uv").is_number()) {
+        const double more = current.get<double>() - field.value.get<double>();
+        return label + ": " + field.initial + " -> " + after + unit + " " +
+               text("(the regulator delivers %s%s %s at every voltage)", more > 0 ? "+" : "",
+                    digits(more, field.factor).c_str(), tr(field.unit.c_str()));
+    }
     return label + ": " + field.initial + " -> " + after + unit;
 }
 
@@ -616,6 +645,9 @@ void fan_notes(const Json& receipt, Lines& lines) {
 constexpr struct {
     const char *contracts, *note;
 } kNotes[] = {
+    {"core_curve_contracts",
+     "The temperature inputs of the clock curves must match in the loaded driver after the restart. That the clocks then "
+     "stay the same under load is not checked."},
     {"voltage_startup_contracts",
      "The selected REL adjustment must take effect during GPU startup before boost replay. Other captured rail words and "
      "voltage definitions must stay exact. Undo verifies the original requests; an un-restorable runtime offset leaves "
@@ -705,13 +737,57 @@ Target find_recovery(dc_gpu* gpu, Host& host, EditorData& data) {
         require(gpu, "No GPU is selected", Fault::identity);
         target = host.resolve(gpu);
         data.slot = target.slot;
+        end_unloaded(gpu, host);
     });
     if (!data.slot.empty()) part(data, Part::receipt, [&] {
         data.receipt = data.error(Part::target).empty() ? active_receipt(host, target) : recovery_receipt(host, data.slot);
     });
     return target;
 }
+// What the driver made of the BIOS limits: its absolute limits less the live offsets and the boost.
+Json read_rail_limits(dc_gpu* gpu) {
+    dc_rails_state_set state{};
+    dc_rails_delta_set offsets{};
+    state.size = sizeof(state);
+    offsets.size = sizeof(offsets);
+    if (dc_rails_state(gpu, &state) != DC_OK || dc_rails_deltas(gpu, &offsets) != DC_OK) return nullptr;
+    Json rails = Json::object();
+    for (unsigned rail = 0; rail < DC_RAILS_COUNT; ++rail) {
+        if (!(state.present & offsets.present & 1u << rail)) continue;
+        const dc_rails_state_row& limit = state.rails[rail];
+        const dc_rails_delta& offset = offsets.rails[rail];
+        const auto add = [&](const char* name, double value) {
+            if (std::isfinite(value) && value > 0) rails[std::to_string(rail)][name] = value;
+        };
+        add("reliability", limit.reliability - offset.reliability - limit.boost_mv);
+        add("alt_reliability", limit.alt_reliability - offset.alt_reliability);
+        add("overvoltage", limit.overvoltage - offset.overvoltage);
+        add("vmin", limit.vmin - offset.vmin);
+    }
+    return rails;
+}
 }  // namespace
+
+Json original_fields(Host& host, const Json& receipt, const Json& inspection) {
+    const auto by_key = [](const Json& image) {
+        Json fields = Json::object();
+        for (const Json& field : member(image, "fields")) fields[string_of(member(field, "key"))] = field;
+        return fields;
+    };
+    if (receipt.is_null()) return by_key(inspection);
+    std::vector<Json> chain{receipt};
+    while (member(chain.back(), "parent").is_string() && chain.size() < 256)
+        chain.push_back(load_receipt(host, std::filesystem::u8path(chain.back()["parent"].get<std::string>())));
+    for (auto one = chain.rbegin(); one != chain.rend(); ++one) {
+        if (member(*one, "before_image_sha256") == member(*one, "after_image_sha256")) continue;
+        const auto path = std::filesystem::u8path(string_of(member(*one, "path"))).replace_extension(".rom");
+        std::ifstream file(path, std::ios::binary);
+        const Bytes image{std::istreambuf_iterator<char>(file), {}};
+        if (sha256(image) != string_of(member(*one, "before_image_sha256"))) return nullptr;
+        return by_key(inspect_bios(image));
+    }
+    return by_key(inspection);
+}
 
 EditorData read_recovery(dc_gpu* gpu, Host& host) {
     EditorData data;
@@ -742,6 +818,11 @@ EditorData read_editor(dc_gpu* gpu, Host& host) {
         Json inspection = inspect_bios(read_image(gpu));
         part(data, Part::weights, [&] { data.error(Part::weights) = annotate_power_weights(gpu, inspection); });
         data.inspection = std::move(inspection);
+        data.rail_limits = read_rail_limits(gpu);
+        try {
+            data.original = original_fields(host, data.receipt, data.inspection);
+        } catch (const std::exception&) {  // only the column with the original values needs it
+        }
     });
     part(data, Part::model_inputs, [&] { data.model_inputs = read_model_inputs(gpu); });
     part(data, Part::driver_flags, [&] { data.driver_flags = perf_limit_flags.read(gpu); });
@@ -776,7 +857,7 @@ void Editor::set_data(EditorData data) {
         filter_ = filter;
         data_.slot = data.slot;
     }
-    data_.receipt = std::move(data.receipt);
+    if (data.error(Part::receipt).empty()) data_.receipt = std::move(data.receipt);
     data_.error(Part::receipt) = data.error(Part::receipt);
     const std::string transaction = string_of(member(data_.receipt, "state"));
     if (!data.fields_read) {
@@ -788,6 +869,8 @@ void Editor::set_data(EditorData data) {
     }
     preview_ = nullptr;
     summary_.clear();
+    bios_file_.clear();
+    different_bios_ = false;
     state_ = State::idle;
     if (!data.error(Part::target).empty()) {
         state_ = State::error;
@@ -805,6 +888,11 @@ void Editor::set_data(EditorData data) {
         {Part::difr, &EditorData::difr},             {Part::memory_voltage, &EditorData::memory_voltage}};
     for (const auto& [name, value] : parts)
         if (data.error(name).empty()) data_.*value = std::move(data.*value);
+    if (data.error(Part::bios).empty()) {
+        // Without the receipt the running values are no originals; keep what is already known.
+        if (data.error(Part::receipt).empty()) data_.original = std::move(data.original);
+        if (!data.rail_limits.is_null()) data_.rail_limits = std::move(data.rail_limits);
+    }
     build();
 
     Lines errors;
@@ -842,7 +930,9 @@ void Editor::build() {
         if (same_key == section->fields.end()) section->fields.push_back(std::move(field));
         else *same_key = std::move(field);
     };
-    for (const Json& record : member(data_.inspection, "fields")) add(string_of(member(record, "group")), record);
+    for (const Json& record : member(data_.inspection, "fields"))
+        if (!record.contains("power_set"))  // these follow the limits of the policies
+            add(string_of(member(record, "group")), record);
     for (const Json& input : member(data_.model_inputs, "inputs"))
         add(kModelGroup, model_record(input, data_.model_inputs));
     for (const FlagField& flag : kFlagFields) {
@@ -874,6 +964,8 @@ void Editor::set_prepared(Json receipt) {
     } catch (const Error&) {
         return refuse(tr("Values changed while the preview was prepared. Preview them again."));
     }
+    // Boost Lock+ or Temp Boost together with other changes is a receipt of its own.
+    if (receipt.contains(kLayer) && wanted.contains("changes")) wanted["changes"].erase(kBoostLock);
     for (const char* group : kChangeGroups) {
         const Json &asked = member(wanted, group), &got = member(receipt, group);
         if (asked.empty() ? !got.empty() : asked != got)
@@ -882,7 +974,7 @@ void Editor::set_prepared(Json receipt) {
     if (at(receipt, {"target", "slot"}) != data_.slot)
         return refuse(tr("The selected GPU changed. Read the fields again."));
     if (!member(wanted, "changes").empty() &&
-        member(receipt, "before_image_sha256") != member(data_.inspection, "sha256"))
+        member(receipt, receipt.contains(kRunningImage) ? kRunningImage : "before_image_sha256") != member(data_.inspection, "sha256"))
         return refuse(tr("The running BIOS changed; read fields again before previewing."));
     preview_ = std::move(receipt);
     summary_ = describe(preview_);
@@ -907,6 +999,22 @@ void Editor::set_error(const std::string& message) {
 
 void Editor::changed(EditorField& field) {
     evaluate(field);
+    draft_changed();
+}
+bool Editor::takes_bios_file() const { return member(data_.inspection, "family") == "blackwell"; }
+void Editor::set_bios_file(const std::string& path) {
+    bios_file_ = path;
+    draft_changed();
+}
+void Editor::allow_different_bios(bool allow) {
+    different_bios_ = allow;
+    draft_changed();
+}
+bool Editor::read_once() {
+    if (state_ != State::idle || data_.fields_read) return false;
+    return !std::exchange(read_once_, true);
+}
+void Editor::draft_changed() {
     count();
     preview_ = nullptr;
     summary_.clear();
@@ -923,7 +1031,8 @@ void Editor::sync_language() {
     if (!preview_.is_null()) summary_ = describe(preview_);
 }
 void Editor::count() {
-    edited_ = problems_ = 0;
+    edited_ = !bios_file_.empty();
+    problems_ = 0;
     for (EditorSection& section : sections_) {
         section.edited = 0;
         for (const EditorField& field : section.fields) {
@@ -954,6 +1063,11 @@ void Editor::reset(EditorField& field) {
     clear_draft(field);
     changed(field);
 }
+void Editor::take_back(EditorField& field) {
+    clear_draft(field);
+    evaluate(field);
+    count();
+}
 EditorField* Editor::find(const std::string& key) {
     for (EditorSection& section : sections_)
         for (EditorField& field : section.fields)
@@ -974,6 +1088,7 @@ void Editor::set_filter(const std::string& filter) {
 Json Editor::edit() const {
     require(!problems_, "A changed value is not valid");
     Json edit = Json::object();
+    if (!bios_file_.empty()) edit[kBiosFileChanges] = {{"path", bios_file_}, {"allow_different", different_bios_}};
     for (const EditorSection& section : sections_)
         for (const EditorField& field : section.fields) {
             if (field.value.is_null()) continue;
@@ -999,6 +1114,20 @@ std::vector<std::string> Editor::describe(const Json& receipt) const {
 
 std::vector<std::string> receipt_notes(const Json& receipt) {
     Lines lines;
+    if (receipt.contains(kLayer))
+        lines.push_back(tr(receipt.contains(kRunningImage)
+                               ? "Boost Lock+ or Temp Boost stays on: the restart loads it again together with these changes."
+                               : "Boost Lock+ or Temp Boost is loaded by the same restart. It ends with the next restart of "
+                                 "Windows; the other changes stay."));
+    if (const Json& file = member(receipt, "bios_file"); file.is_object()) {
+        lines.push_back(text("BIOS file: version %s in place of %s.", string_of(member(file, "version")).c_str(),
+                             string_of(member(file, "running_version")).c_str()));
+        lines.push_back(tr("The driver loads this file from the registry at every start until you restore. The BIOS on the "
+                           "card stays as it is. After the restart Druta checks that the driver runs exactly this file."));
+        if (at(receipt, {kBiosFileChanges, "allow_different"}) == true)
+            lines.push_back(tr("A BIOS made for another board can set wrong voltages, limits or fan outputs. If the screen "
+                               "stays black, start Windows in Safe Mode and use the recovery command above."));
+    }
     for (const Json& value : member(receipt, "clock_vf_changes"))
         if (value == false) {
             lines.push_back(tr("Disabling either VF check also changes a derived VF processing mode."));

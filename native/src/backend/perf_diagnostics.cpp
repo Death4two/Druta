@@ -7,7 +7,7 @@
 #include <cstring>
 #include <string>
 
-#include "backend/gdi.h"
+#include "backend/rm_layouts.h"
 #include "core/mutex.h"
 #include "core/sha256.h"
 
@@ -345,7 +345,7 @@ PerfGetResult PerfDiagnostics::get(std::uint32_t command, std::uint32_t size, co
     if (mask_kind == PerfMask::bytes && mask_size)
         std::memcpy(reinterpret_cast<std::uint8_t*>(packet.data()) + kMaskOffset, mask, mask_size);
 
-    EscapeResult escape = escape_raw(gpu_, packet.data(), packet_bytes, transport->fields, transport->linked);
+    EscapeResult escape = escape_request(gpu_, packet.data(), packet_bytes, transport->fields, transport->linked);
     bound = binding_.bind();
     if (!bound.target) {
         out.error = bound.error;

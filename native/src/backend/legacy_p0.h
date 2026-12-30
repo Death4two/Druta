@@ -31,7 +31,9 @@
 // own level. That is allowed, and it is how a caller gets Python's behaviour.
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <optional>
 
 #include "backend/gpu.h"
 #include "backend/outcome.h"
@@ -65,6 +67,31 @@ private:
     Gpu& gpu_;
     Telemetry& telemetry_;
     bool owned_ = false;  // GPU._legacy_p0_owned
+};
+
+// Adaptive clocking of Pascal and older: while it is on the driver lowers the clocks of an idle card. The driver
+// keeps one value for each of two power sources. Newer drivers no longer answer the read, which is what decides
+// whether the control is offered. Every call expects the caller to hold Gpu::lock().
+class AdaptiveClocking {
+public:
+    enum class State { off, on, unavailable, unreadable };
+    AdaptiveClocking(Gpu& gpu, Telemetry& telemetry) : gpu_(gpu), telemetry_(telemetry) {}
+    State read();
+    // Writes each power source that reads and confirms it. A failure puts the written ones back.
+    Outcome set(bool on);
+    // Puts back what the sources held before this session's first change.
+    bool changed() const { return original_.has_value(); }
+    Outcome restore();
+
+private:
+    static constexpr std::array<std::uint32_t, 2> sources{2, 1};  // the order ThermSpy uses
+    using Values = std::array<std::uint32_t, 2>;  // 6, 7, or 0 for a source the driver refuses
+    State read(Values& values);
+    Outcome write(const Values& wanted);
+
+    Gpu& gpu_;
+    Telemetry& telemetry_;
+    std::optional<Values> original_;
 };
 
 }  // namespace druta::backend

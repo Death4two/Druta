@@ -22,7 +22,8 @@ if(NOT _yy_actual STREQUAL _yy_hash)
 endif()
 set(_yy_obj "objs/x64/YY_Thunks_for_WinXP.obj")
 file(ARCHIVE_EXTRACT INPUT "${_yy_zip}" DESTINATION "${_yy_dir}" PATTERNS
-     "LICENSE" "${_yy_obj}" "Config/x64/5.2.3790.txt" "Config/x64/6.0.6000.txt" "Config/x64/6.1.7600.txt")
+     "LICENSE" "${_yy_obj}" "Config/x64/5.2.3790.txt" "Config/x64/6.0.6000.txt" "Config/x64/6.1.7600.txt"
+     "Config/x64/6.2.9200.txt" "Config/x64/6.3.9600.txt" "Config/x64/10.0.10240.txt")
 set(DRUTA_LEGACY_OBJECT "${_yy_dir}/${_yy_obj}")
 set(DRUTA_LEGACY_EXPORT_MAP_DIR "${_yy_dir}/Config/x64")
 

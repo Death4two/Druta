@@ -145,6 +145,11 @@ struct VoltageRig {
         control[at + 0x78] = 1;
         control[at + 0x79] = 3;
     }
+    // Decides between two others by the value of a variable.
+    void compare(int row, std::uint8_t variable) {
+        define(row, 1, 0xFFFF);
+        info[info_at(row) + 0x6D] = variable;
+    }
     fake::i32 accept(const std::uint8_t* packet) {
         boost = packet[8];
         for (std::size_t rail = 0; rail < 2; ++rail)

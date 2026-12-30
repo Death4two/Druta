@@ -220,11 +220,14 @@ std::vector<Selected> selection(const Json& changes) {
     require(changes.is_object(), "Fan changes must be a mapping");
     std::vector<Selected> selected;
     for (const auto& [key, value] : changes.items()) {
-        if (key.rfind("fan.", 0) != 0 || key == "fan.zero_rpm") continue;
+        // The number of channels has no bounds of its own; the exact BIOS image confirms it.
+        if (key.rfind("fan.", 0) != 0 || key == "fan.zero_rpm" || key == "fan.channels") continue;
         const auto parsed = parse(key);
         require(parsed.has_value(), "Selected fan field has no established runtime semantics");
         selected.push_back(*parsed);
     }
+    require(selected.empty() || !changes.contains("fan.channels"),
+            "Apply the number of fan outputs separately from other fan settings");
     return selected;
 }
 

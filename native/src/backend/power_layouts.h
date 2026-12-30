@@ -39,6 +39,12 @@ struct PowerLayoutKey {
 };
 
 // The four GETs a layout sizes, in the order of its "sizes" and "commands" entries.
+// The policy CONTROL packets whose mask is word 4 start with a driver-wide setting that is no part of any
+// policy: a 64-bit, a 32-bit and a 16-bit value. Anything on the system can change it at any time, so Druta
+// reads the packet as if it had its usual value and sends back what the driver reported.
+inline constexpr std::uint32_t kControlHeaderWords = 4;
+inline constexpr std::uint32_t kUsualControlHeader[kControlHeaderWords] = {0, 0, 0, 255};
+
 inline constexpr std::uint32_t kPowerGetCommands[4] = {0x2080A618, 0x2080A619, 0x2080A61A, 0x2080E61B};
 
 struct PowerLayout {

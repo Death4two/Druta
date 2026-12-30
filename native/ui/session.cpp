@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "session.h"
 #include "profile_catalog.h"
-#include "timing_model.h"
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
@@ -119,10 +118,12 @@ struct Session::Impl {
     bool started = false, stopping = false, done = false, switch_pending = false,restart_exit=false;
     bool command_pending = false;
     std::optional<PollKind> pending_poll;
+    bool user_poll = false; // the pending read was asked for with a button
     void queue_poll(PollKind kind) {
         pending_poll = std::max(pending_poll.value_or(PollKind::telemetry), kind);
     }
     bool live_readouts = false; // the host shows the Classic-only readouts
+    bool rail_readouts = false;
     bool policy_readouts = false; // Classic's Power policies section is open
     bool backend_opened = false;
     bool maintenance_active = false, maintenance_inflight = false;
@@ -132,12 +133,12 @@ struct Session::Impl {
     unsigned read_retries = 0;
     Command command{};
     bool command_automatic = false; // Session::submit's mark for the queued command
+    bool command_dropped = false;   // the close came before the queued command could start
     std::uint64_t next_log = 0;
     std::uint64_t next_annotation_event = 0;
     std::string desired_slot, expected_uuid;
     bool identity_mismatch = false;
     std::atomic<bool> discovery_cancelled{false};
-    std::atomic<bool> timing_capture_cancelled{false};
     bool clock_checks_cancelled = false;
     std::optional<std::uint64_t> discovery_generation;
     static bool discovery_action(Command::Operation op) { return op==Command::Operation::i2c_scan || op==Command::Operation::i2c_select; }
@@ -163,7 +164,6 @@ struct Session::Impl {
     explicit Impl(std::unique_ptr<IBackend> b, std::function<void()> n, const std::wstring& cache_path) : backend(std::move(b)), notify(std::move(n)) {
         InitializeCriticalSection(&lock);
         wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (backend) backend->configure_timing_capture_cancellation([this] { return timing_capture_cancelled.load(); });
         if (backend) backend->configure_clock_check_cancellation([this] {
             Guard guard(lock); return stopping || state.paused || clock_checks_cancelled;
         });
@@ -201,20 +201,20 @@ struct Session::Impl {
         const bool details = kind != PollKind::telemetry;
         LiveData fresh;
         bool failed = false;
-        bool readouts = false, policies = false; { Guard guard(lock); readouts = live_readouts; policies = policy_readouts; }
+        bool readouts = false, rails = false, policies = false;
+        { Guard guard(lock); readouts = live_readouts; rails = rail_readouts; policies = policy_readouts; }
         try {
             if (!admitted_backend_call([&] {
                 backend->set_live_readouts(readouts);
+                backend->set_rail_readouts(rails);
                 backend->set_policy_readouts(policies);
                 fresh = kind == PollKind::capabilities ? backend->rediscover_capabilities() : backend->read(details);
             })) return false;
         }
         catch (...) { failed = true; }
         std::optional<TuningState> tuning;
-        std::optional<bool> needs_maintenance, timing_pending;
+        std::optional<bool> needs_maintenance;
         std::optional<FrequencyLockData> frequency;
-        // Before maintenance_needed(), which includes it: an exit can only clear it in between.
-        try { if(!admitted_backend_call([&]{timing_pending=backend->timing_exit_pending();}))return false; } catch (...) {}
         try { if(!admitted_backend_call([&]{tuning=backend->tuning_state();}))return false;
               if(!admitted_backend_call([&]{needs_maintenance=backend->maintenance_needed();}))return false; } catch (...) {}
         try { if(!admitted_backend_call([&]{frequency=backend->frequency_state();}))return false; } catch (...) {}
@@ -266,10 +266,9 @@ struct Session::Impl {
                 if (row.state.availability == Availability::available) row.state.availability = Availability::transient;
             if (details && fresh.curve_error.empty()) fresh.curve_error = "Read unavailable";
         }
-        if (timing_pending) state.timing_exit_pending = *timing_pending;
         if (tuning) {
             fresh.tuning = *tuning;
-            if (needs_maintenance) state.tuning_ownership_uncertain = *needs_maintenance && !tuning->maintenance_needed() && !timing_pending.value_or(false);
+            if (needs_maintenance) state.tuning_ownership_uncertain = *needs_maintenance && !tuning->maintenance_needed();
         }
         else fresh.tuning=state.data.tuning;
         if (frequency) { fresh.frequency=*frequency; state.frequency_ownership_uncertain=false; }
@@ -277,7 +276,7 @@ struct Session::Impl {
             fresh.frequency=state.data.frequency;
             if (state.data.frequency.ownership.needs_cleanup()) state.frequency_ownership_uncertain=true;
         }
-        if ((needs_maintenance && *needs_maintenance) || fresh.tuning.maintenance_needed() || state.tuning_ownership_uncertain || state.timing_exit_pending) {
+        if ((needs_maintenance && *needs_maintenance) || fresh.tuning.maintenance_needed() || state.tuning_ownership_uncertain) {
             maintenance_active = true;
             if (!maintenance_due) maintenance_due = GetTickCount64() + 1000;
         }
@@ -334,7 +333,7 @@ struct Session::Impl {
                     if (discovery_action(task.operation)) discovery_generation=generation;
                 }
                 else if (maintenance_active && GetTickCount64() >= maintenance_due) { work = Work::maintain; generation = state.generation; maintenance_inflight = true; maintenance_due = GetTickCount64() + 1000; }
-                else if (pending_poll && !state.paused) { work = Work::poll; poll = *pending_poll; pending_poll.reset(); generation = state.generation; }
+                else if (pending_poll && (!state.paused || user_poll)) { work = Work::poll; poll = *pending_poll; pending_poll.reset(); user_poll = false; generation = state.generation; }
                 if (work == Work::none && maintenance_active) {
                     const auto now = GetTickCount64();
                     wait_ms = maintenance_due <= now ? 0 : static_cast<DWORD>(std::min<ULONGLONG>(maintenance_due - now, 1000));
@@ -348,7 +347,20 @@ struct Session::Impl {
                 if (cleanup.ok) break;
                 {
                     Guard guard(lock); stopping=false; state.close_refused=true; state.busy=false;
-                    state.status=cleanup.message; log_locked(false,cleanup.message); publish_locked();
+                    state.status=cleanup.message;
+                    if (command_dropped) {
+                        // The session goes on, so whoever waits for the command gets an answer.
+                        command_dropped=false; ++state.completed_actions;
+                        const std::string message="Not run: Druta was asked to close first";
+                        state.last_action_operation=command.operation; state.last_action_ok=false;
+                        state.last_action_requested.reset(); state.last_action_readback.reset(); state.last_action_may_have_changed=false;
+                        if (command.return_captured_profile)
+                            state.profile_capture=SessionSnapshot::ProfileCaptureCompletion{state.completed_actions,command.operation,nullptr,message,{}};
+                        log_locked(false,message,command.operation,command_automatic);
+                        state.last_action_log_id=state.log.back().id;
+                    }
+                    log_locked(false,cleanup.message); // last: the newest line is the one always shown
+                    publish_locked();
                 }
                 announce(); continue;
             }
@@ -380,6 +392,7 @@ struct Session::Impl {
                         backend_opened = opened; read_retries = 0;
                         state.selected_slot = slot; state.opening = opened;
                         state.status = opened ? "Reading GPU" : error;
+                        if (opened && !error.empty()) log_locked(false, error); // what opening had to clean up
                         state.data.connected = false;
                         publish_locked();
                     }
@@ -390,8 +403,7 @@ struct Session::Impl {
             } else if (work == Work::maintain) {
                 ActionResult result;
                 try { if(!admitted_backend_call([&]{result=backend->maintain();})){Guard guard(lock);maintenance_inflight=false;continue;} } catch (...) { result.message = "Owned control maintenance failed"; }
-                std::optional<TuningState> tuning; bool needed = true; std::optional<bool> timing_pending;
-                try { if(!admitted_backend_call([&]{timing_pending=backend->timing_exit_pending();})){Guard guard(lock);maintenance_inflight=false;continue;} } catch (...) {}
+                std::optional<TuningState> tuning; bool needed = true;
                 try { if(!admitted_backend_call([&]{tuning=backend->tuning_state();})){Guard guard(lock);maintenance_inflight=false;continue;}
                       if(!admitted_backend_call([&]{needed=backend->maintenance_needed();})){Guard guard(lock);maintenance_inflight=false;continue;} } catch (...) {}
                 bool changed = false;
@@ -399,18 +411,17 @@ struct Session::Impl {
                     Guard guard(lock); maintenance_inflight = false;
                     if (generation == state.generation) {
                         const auto old = state.data.tuning;
-                        const bool old_uncertain = state.tuning_ownership_uncertain, old_timing = state.timing_exit_pending;
-                        if (timing_pending) state.timing_exit_pending = *timing_pending;
-                        if (tuning) { state.data.tuning = *tuning; state.tuning_ownership_uncertain = needed && !tuning->maintenance_needed() && !timing_pending.value_or(false); }
+                        const bool old_uncertain = state.tuning_ownership_uncertain;
+                        if (tuning) { state.data.tuning = *tuning; state.tuning_ownership_uncertain = needed && !tuning->maintenance_needed(); }
                         else state.tuning_ownership_uncertain = true;
-                        maintenance_active = needed || state.data.tuning.maintenance_needed() || state.tuning_ownership_uncertain || state.timing_exit_pending;
+                        maintenance_active = needed || state.data.tuning.maintenance_needed() || state.tuning_ownership_uncertain;
                         if (!maintenance_active) maintenance_due = 0;
                         const auto& now = state.data.tuning;
                         const std::string next_error = result.ok ? "" : (result.message.empty() ? "Owned control maintenance failed" : result.message);
                         if (next_error != maintenance_error) { maintenance_error = next_error; if (!next_error.empty()) log_locked(false, next_error); changed = true; }
                         // Nobody pressed anything: say why the hold or its raised limits are gone.
-                        if (result.ok && !result.message.empty() && ((old.owned && !now.owned) || (old.headroom && !now.headroom))) log_locked(false, result.message);
-                        if (old_uncertain != state.tuning_ownership_uncertain || old_timing != state.timing_exit_pending || old.owned != now.owned || old.confirmed != now.confirmed || old.headroom != now.headroom || old.recovery != now.recovery || old.tripped != now.tripped || old.domain != now.domain || old.voltage_uv != now.voltage_uv) changed = true;
+                        if (result.ok && !result.message.empty() && ((old.owned && !now.owned) || (old.headroom && !now.headroom) || (old.steady && !now.steady))) log_locked(false, result.message);
+                        if (old_uncertain != state.tuning_ownership_uncertain || old.owned != now.owned || old.confirmed != now.confirmed || old.headroom != now.headroom || old.steady != now.steady || old.recovery != now.recovery || old.tripped != now.tripped || old.domain != now.domain || old.voltage_uv != now.voltage_uv) changed = true;
                         if (changed) publish_locked();
                     }
                 }
@@ -418,11 +429,10 @@ struct Session::Impl {
             } else {
                 ActionResult result;
                 try { if(!admitted_backend_call([&]{result=backend->execute(task);}))continue; } catch (...) { result.message = "Action failed; state is uncertain, checking readback and Undo availability"; result.may_have_changed = true; }
-                std::optional<TuningState> owned_tuning; bool needed=false, needed_known=false; std::optional<bool> timing_pending;
-                try { if(!admitted_backend_call([&]{timing_pending=backend->timing_exit_pending();}))continue; } catch (...) {}
+                std::optional<TuningState> owned_tuning; bool needed=false, needed_known=false;
                 try { if(!admitted_backend_call([&]{owned_tuning=backend->tuning_state();}))continue;
                       if(!admitted_backend_call([&]{needed=backend->maintenance_needed();}))continue; needed_known=true; } catch (...) {}
-                const bool tuning_action=task.operation==Command::Operation::max_it || task.operation==Command::Operation::reset_controls || task.operation==Command::Operation::hold_curve_point || task.operation==Command::Operation::release_hold;
+                const bool tuning_action=task.operation==Command::Operation::max_it || task.operation==Command::Operation::reset_controls || task.operation==Command::Operation::hold_curve_point || task.operation==Command::Operation::hold_max_point || task.operation==Command::Operation::release_hold;
                 const bool i2c_action=is_i2c_operation(task.operation);
                 const bool frequency_action=is_frequency_operation(task.operation);
                 const bool frequency_mutation=frequency_action && task.operation!=Command::Operation::frequency_lock_refresh;
@@ -439,14 +449,13 @@ struct Session::Impl {
                     if (stopping && generation == state.generation) state.busy = false;
                     ++state.completed_actions;
                     if (generation == state.generation) {
-                        if (timing_pending) state.timing_exit_pending = *timing_pending;
                         if (owned_tuning) {
                             state.data.tuning = *owned_tuning;
-                            state.tuning_ownership_uncertain = needed_known && needed && !owned_tuning->maintenance_needed() && !timing_pending.value_or(false);
+                            state.tuning_ownership_uncertain = needed_known && needed && !owned_tuning->maintenance_needed();
                         } else if (tuning_action || state.data.tuning.maintenance_needed() || (needed_known && needed)) {
                             state.tuning_ownership_uncertain = true;
                         }
-                        maintenance_active = (needed_known && needed) || state.data.tuning.maintenance_needed() || state.tuning_ownership_uncertain || state.timing_exit_pending;
+                        maintenance_active = (needed_known && needed) || state.data.tuning.maintenance_needed() || state.tuning_ownership_uncertain;
                         if (maintenance_active && !maintenance_due) maintenance_due = GetTickCount64() + 1000;
                         if (!maintenance_active) { maintenance_due = 0; maintenance_error.clear(); }
                         if(auxiliary)state.auxiliary_cleanup_pending=*auxiliary;
@@ -466,9 +475,6 @@ struct Session::Impl {
                         }
                         state.last_action_requested = result.requested; state.last_action_readback = result.readback;
                         state.last_action_may_have_changed = result.may_have_changed;
-                        if(task.operation==Command::Operation::timings_capture_p0 && state.data.timings){
-                            auto timing=std::make_shared<TimingViewData>(*state.data.timings);timing->capture_running=false;state.data.timings=std::move(timing);
-                        }
                         // A verified process gate is authoritative even if the following
                         // telemetry refresh throws. An uncertain change cannot look off.
                         if (task.operation == Command::Operation::set_xoc) {
@@ -481,8 +487,10 @@ struct Session::Impl {
                     }
                     const std::string message = generation == state.generation ? result.message :
                         "GPU " + slot + " (session " + std::to_string(generation) + "): " + result.message;
-                    log_locked(result.ok, message, task.operation, automatic);
-                    if (generation == state.generation) {
+                    // A read that Druta started on its own is no news when it worked.
+                    const bool logged = !(automatic && result.ok && task.operation == Command::Operation::gpu_task);
+                    if (logged) log_locked(result.ok, message, task.operation, automatic);
+                    if (logged && generation == state.generation) {
                         state.log.back().steps=result.steps;
                         state.last_action_log_id=state.log.back().id;
                         if (result.annotation_effect) {
@@ -523,14 +531,13 @@ bool Session::change_device(const std::string& slot, bool preserve_constraint) {
     { Guard guard(impl_->lock);
       if (!impl_->started || impl_->stopping || impl_->done) return false;
       const auto& i2c=impl_->state.data.i2c;
-      const bool tuning_busy=impl_->state.busy && (impl_->command.operation==Command::Operation::max_it || impl_->command.operation==Command::Operation::reset_controls || impl_->command.operation==Command::Operation::hold_curve_point || impl_->command.operation==Command::Operation::release_hold);
+      const bool tuning_busy=impl_->state.busy && (impl_->command.operation==Command::Operation::max_it || impl_->command.operation==Command::Operation::reset_controls || impl_->command.operation==Command::Operation::hold_curve_point || impl_->command.operation==Command::Operation::hold_max_point || impl_->command.operation==Command::Operation::release_hold);
       const bool i2c_busy=impl_->state.busy && is_i2c_operation(impl_->command.operation);
       const bool frequency_busy=impl_->state.busy && is_frequency_operation(impl_->command.operation);
-      const bool timing_busy=impl_->state.busy && (impl_->command.operation==Command::Operation::timings_capture_p0 || impl_->command.operation==Command::Operation::timings_release_capture_hold);
       const bool auxiliary_busy=impl_->state.busy&&(is_auxiliary_operation(impl_->command.operation) ||
           impl_->command.operation == Command::Operation::verify_clock_offset || impl_->command.operation == Command::Operation::restore_clock_test ||
           impl_->command.operation == Command::Operation::verify_all_clock_offsets);
-      if (auxiliary_busy || impl_->state.auxiliary_cleanup_pending || timing_busy || frequency_busy || impl_->state.frequency_ownership_uncertain || impl_->state.data.frequency.ownership.needs_cleanup() || i2c.clock_owned || i2c.status.owned || i2c.status.recovery_pending || i2c_busy || impl_->state.i2c_ownership_uncertain || tuning_busy || impl_->maintenance_inflight || impl_->state.data.tuning.maintenance_needed() || impl_->state.tuning_ownership_uncertain || impl_->state.timing_exit_pending) {
+      if (auxiliary_busy || impl_->state.auxiliary_cleanup_pending || frequency_busy || impl_->state.frequency_ownership_uncertain || impl_->state.data.frequency.ownership.needs_cleanup() || i2c.clock_owned || i2c.status.owned || i2c.status.recovery_pending || i2c_busy || impl_->state.i2c_ownership_uncertain || tuning_busy || impl_->maintenance_inflight || impl_->state.data.tuning.maintenance_needed() || impl_->state.tuning_ownership_uncertain) {
           impl_->log_locked(false,"Release owned controls before switching GPUs"); impl_->publish_locked(); return false;
       }
       impl_->backend_opened = false; impl_->read_retries = 0;
@@ -538,9 +545,8 @@ bool Session::change_device(const std::string& slot, bool preserve_constraint) {
       const auto target_slot=preserve_constraint ? impl_->state.selected_slot : slot;
       if (!preserve_constraint) { impl_->expected_uuid.clear(); impl_->identity_mismatch=false; }
       ++impl_->state.generation; impl_->desired_slot = target_slot; impl_->switch_pending = true;
-      impl_->timing_capture_cancelled=true;
       impl_->state.annotation_completions.clear(); impl_->next_annotation_event = 0;
-      impl_->pending_poll.reset(); impl_->command_pending = false;
+      impl_->pending_poll.reset(); impl_->user_poll = false; impl_->command_pending = false;
       impl_->state.selected_slot = target_slot; impl_->state.opening = true; impl_->state.busy = false;
       impl_->state.data = {}; impl_->state.history.clear(); impl_->state.telemetry_stale_mask = 0; impl_->state.curve_stale = false; impl_->state.fan_readings_stale = false;
       impl_->state.fan_duty_stale_mask = impl_->state.fan_rpm_stale_mask = 0;
@@ -552,9 +558,11 @@ bool Session::change_device(const std::string& slot, bool preserve_constraint) {
       impl_->publish_locked(); }
     impl_->signal(); impl_->announce(); return true;
 }
-void Session::request_poll(PollKind kind) {
+void Session::request_poll(PollKind kind) { queue_read(kind, false); }
+void Session::refresh(PollKind kind) { queue_read(kind, true); }
+void Session::queue_read(PollKind kind, bool user) {
     const bool details = kind != PollKind::telemetry;
-    { Guard guard(impl_->lock); if (!impl_->started || impl_->stopping || impl_->done || impl_->state.paused || impl_->state.opening) return;
+    { Guard guard(impl_->lock); if (!impl_->started || impl_->stopping || impl_->done || (impl_->state.paused && !user) || impl_->state.opening) return;
       if (!impl_->backend_opened) {
           // An explicit details refresh may retry a failed constrained startup,
           // without dropping its slot/UUID binding or silently selecting another GPU.
@@ -565,10 +573,12 @@ void Session::request_poll(PollKind kind) {
           if (!details && !impl_->state.data.connected && impl_->read_retries>=3) return;
           if (details) impl_->read_retries=0;
           impl_->queue_poll(kind);
+          impl_->user_poll |= user;
       } }
     impl_->signal();
 }
 void Session::set_live_readouts(bool shown) { Guard guard(impl_->lock); impl_->live_readouts = shown; }
+void Session::set_rail_readouts(bool shown) { Guard guard(impl_->lock); impl_->rail_readouts = shown; }
 void Session::set_policy_readouts(bool open) { Guard guard(impl_->lock); impl_->policy_readouts = open; }
 void Session::note(bool ok, const std::string& message) {
     { Guard guard(impl_->lock); if (!impl_->started || impl_->stopping || impl_->done) return;
@@ -578,7 +588,7 @@ void Session::note(bool ok, const std::string& message) {
 void Session::set_paused(bool paused) {
     { Guard guard(impl_->lock); if (impl_->stopping || impl_->state.paused == paused) return;
       impl_->state.paused = paused;
-      if (paused) {impl_->pending_poll.reset();impl_->timing_capture_cancelled=true;}
+      if (paused) {impl_->pending_poll.reset();impl_->user_poll=false;}
       else {
           impl_->state.telemetry_stale_mask |= impl_->state.data.telemetry.present;
           for(uint32_t i=0;i<std::min(impl_->state.data.telemetry.fan_count,uint32_t{32});++i){
@@ -598,20 +608,14 @@ bool Session::submit(Command command, std::uint64_t expected_generation, bool au
       if (!impl_->started || impl_->stopping || impl_->done) reason = "Session is closing or unavailable";
       else if (expected_generation != impl_->state.generation) reason = "Selected GPU session changed";
       else if (impl_->identity_mismatch) reason = "GPU identity does not match the requested adapter";
-      else if (impl_->state.opening || (!impl_->state.data.connected && !impl_->disconnected_annotation(command) && !(impl_->backend_opened && (is_auxiliary_recovery(command.operation) || is_integral_policy_recovery(command.operation) || command.operation==Command::Operation::i2c_release || command.operation==Command::Operation::i2c_read || command.operation==Command::Operation::release_hold || command.operation==Command::Operation::frequency_lock_release || command.operation==Command::Operation::frequency_lock_refresh || command.operation==Command::Operation::timings_release_capture_hold || command.operation==Command::Operation::restore_clock_test)))) reason = "GPU is not ready";
+      else if (impl_->state.opening || (!impl_->state.data.connected && !impl_->disconnected_annotation(command) && !(impl_->backend_opened && (is_auxiliary_recovery(command.operation) || is_integral_policy_recovery(command.operation) || command.operation==Command::Operation::i2c_release || command.operation==Command::Operation::i2c_read || command.operation==Command::Operation::release_hold || command.operation==Command::Operation::frequency_lock_release || command.operation==Command::Operation::frequency_lock_refresh || command.operation==Command::Operation::restore_clock_test)))) reason = "GPU is not ready";
       else if (impl_->state.busy) reason = "Another operation is still running";
-      else if (command.operation==Command::Operation::timings_capture_p0 && impl_->state.paused)
-          reason = "Resume before starting a timing capture workload";
       else if (Impl::annotation_producer(command.operation) &&
           impl_->state.annotation_completions.size() >= annotation_completion_capacity)
           reason = "Consume pending policy label completions before applying or undoing another catalog profile";
       if (reason) impl_->log_locked(false, std::string("Action not queued: ") + reason);
       else { if (Impl::discovery_action(command.operation)) impl_->discovery_cancelled=false;
           if (command.operation == Command::Operation::verify_all_clock_offsets) impl_->clock_checks_cancelled = false;
-          if(command.operation==Command::Operation::timings_capture_p0){
-              impl_->timing_capture_cancelled=false;
-              if(impl_->state.data.timings){auto timing=std::make_shared<TimingViewData>(*impl_->state.data.timings);timing->capture_running=true;impl_->state.data.timings=std::move(timing);}
-          }
           impl_->command = std::move(command); impl_->command_automatic = automatic; impl_->command_pending = true; impl_->state.busy = true; accepted = true; }
       impl_->publish_locked(); }
     impl_->signal(); impl_->announce(); return accepted;
@@ -639,11 +643,6 @@ bool Session::cancel_i2c_discovery(std::uint64_t expected_generation) {
     impl_->discovery_cancelled=true;
     return true;
 }
-bool Session::cancel_timing_capture(std::uint64_t expected_generation) {
-    Guard guard(impl_->lock);
-    if(expected_generation!=impl_->state.generation || !impl_->state.busy || impl_->command.operation!=Command::Operation::timings_capture_p0)return false;
-    impl_->timing_capture_cancelled=true;return true;
-}
 bool Session::cancel_clock_checks(std::uint64_t generation) {
     Guard guard(impl_->lock);
     if (generation != impl_->state.generation || !impl_->state.verifying_clock_offsets) return false;
@@ -652,15 +651,15 @@ bool Session::cancel_clock_checks(std::uint64_t generation) {
 }
 void Session::begin_device_restart_shutdown(){
     {Guard guard(impl_->lock);if(impl_->done)return;impl_->restart_exit=true;impl_->stopping=true;impl_->state.close_refused=false;impl_->publish_locked();
-     impl_->pending_poll.reset();impl_->command_pending=impl_->switch_pending=false;impl_->maintenance_active=false;impl_->discovery_cancelled=true;impl_->timing_capture_cancelled=true;
+     impl_->pending_poll.reset();impl_->command_pending=impl_->switch_pending=false;impl_->maintenance_active=false;impl_->discovery_cancelled=true;
      if(!impl_->thread){(void)impl_->backend.release();impl_->done=true;}}
     impl_->signal();
 }
 void Session::begin_shutdown() {
     { Guard guard(impl_->lock); if (impl_->stopping) return; impl_->stopping = true; impl_->state.close_refused=false; impl_->publish_locked();
-      impl_->pending_poll.reset(); impl_->command_pending = impl_->switch_pending = false;
+      impl_->pending_poll.reset(); impl_->command_dropped = impl_->command_pending;
+      impl_->command_pending = impl_->switch_pending = false;
       impl_->discovery_cancelled=true;
-      impl_->timing_capture_cancelled=true;
       if (!impl_->thread) impl_->done = true; }
     impl_->signal();
 }

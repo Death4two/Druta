@@ -23,6 +23,8 @@ int main(){
  auto timing=ProfileJson{{"format","druta-native-timing"},{"version",1},{"target",target()},{"codename","AD-other"},{"band",{{"memory_mhz",7001},{"pstate_before",0},{"pstate_after",2},{"memory_offset",0}}},{"fields",ProfileJson::array({{{"field","FAW"},{"value",22},{"register","CONFIG0"},{"offset",4096},{"lo",8},{"hi",15},{"maximum",255}},{{"field","RCD"},{"value",8},{"register","CONFIG0"},{"offset",4096},{"lo",0},{"hi",7},{"maximum",255}}})}};
  CHECK(inspect_profile(timing).valid);CHECK(select_profile_targets(timing,{"timing:FAW"})["fields"].size()==1);bad=timing;bad["fields"][1]["hi"]=8;bad["fields"][1]["maximum"]=511;CHECK(!inspect_profile(bad).valid);
  CHECK(!inspect_profile(ProfileJson{{"scope","unknown"},{"fields",{{"FAW",22}}},{"nvvdd_offset_mv",50}}).valid);
+ // A card may report no memory offset; the timing capture then says so.
+ bad=timing;bad["band"]["memory_offset"]=nullptr;CHECK(inspect_profile(bad).valid&&select_profile_targets(bad,{"timing:FAW"})["fields"].size()==1&&inspect_profile(compose_profiles({{"Daily",d},{"Timings",bad}})).valid);bad["band"]["memory_offset"]="0";CHECK(!inspect_profile(bad).valid);bad["band"].erase("memory_offset");CHECK(!inspect_profile(bad).valid);
  auto legacy=ProfileJson{{"fields",{{"FAW",22}}}};CHECK(inspect_profile(legacy).valid&&inspect_profile(legacy).targets==std::vector<std::string>{"timing:*"});
  rejects([&]{compose_profiles({{"Legacy timing",legacy},{"Native timing",timing}});});
  CHECK(inspect_profile(compose_profiles({{"Legacy timing",legacy},{"Memory offset",subset}})).valid); // worker fresh preflight refuses mixed operating bands

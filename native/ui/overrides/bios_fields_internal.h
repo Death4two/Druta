@@ -19,7 +19,7 @@ struct Field {
     std::string key, label;
     const char* group;
     std::size_t at;
-    char encoding;  // B u8, H u16, h i16, I u32, i i32, f float32
+    char encoding;  // B u8, H u16, h i16, T u24, I u32, i i32, f float32
     const char* units;
     Json minimum, maximum;  // displayed units; null means what the encoding can hold
     int scale = 1;          // encoded = displayed * scale
@@ -97,6 +97,7 @@ private:
     double read(char encoding, std::size_t at) const;
 
     void power();
+    void power_sets();
     void linked_current(const BiosTable& table, std::uint32_t policy, bool milliwatts);
     void power_relationships(const BiosTable& table, const std::vector<bool>& short_targets);
     void clocks();
@@ -106,11 +107,18 @@ private:
     void lpwr();
     void fans();
     void gp10x_voltage(std::size_t rail);
+    void voltage_devices();
+    void core_curve();
 
     const BiosImage& image_;
     Json fields_ = Json::array(), tables_ = Json::array(), diagnostics_ = Json::array(), constraints_ = Json::array();
     Json fan_binding_;
 };
+
+// The edited image (before with some bytes changed) with the hashes of the changed objects, the
+// hash of their directory and the byte sums of the PCI images made right again.
+Bytes seal_bios(const BiosImage& before, Bytes image);
+Bytes sha384(const std::uint8_t* data, std::size_t size);
 
 // The relationships between fields, on the values an edit would produce.
 // changed holds the edited keys; relationships no edited key takes part in are

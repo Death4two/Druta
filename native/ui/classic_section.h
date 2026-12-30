@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "classic_layout.h"
+#include "theme.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -39,13 +40,20 @@ inline void readonly_text_box(const char* id, const std::string& text, ImVec2 si
     ImGui::InputTextMultiline(id, const_cast<char*>(text.c_str()), text.size() + 1, size, ImGuiInputTextFlags_ReadOnly);
 }
 
+// The same three levels in Neon.
+inline constexpr unsigned char neon_section_colours[3][3][3] = {
+    {{32, 27, 58}, {43, 36, 77}, {54, 45, 97}},
+    {{14, 27, 33}, {26, 42, 51}, {34, 54, 66}},
+    {{10, 19, 24}, {20, 33, 41}, {28, 45, 55}},
+};
+
 class ClassicSection {
 public:
     // `note` is the dim scope line Python draws at the top of an open body.
     ClassicSection(const char* label, int level, const char* note = nullptr, ImGuiTreeNodeFlags flags = 0)
         : level_(level), indent_(level ? classic_px(classic_section_indent) : 0) {
         if (indent_ > 0) ImGui::Indent(indent_);
-        const auto& colours = classic_section_colours[std::clamp(level, 0, 2)];
+        const auto& colours = (tones.neon ? neon_section_colours : classic_section_colours)[std::clamp(level, 0, 2)];
         const ImGuiCol slots[3] = {ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive};
         for (int i = 0; i < 3; ++i)
             ImGui::PushStyleColor(slots[i], ImVec4(colours[i][0] / 255.0f, colours[i][1] / 255.0f, colours[i][2] / 255.0f, 1));

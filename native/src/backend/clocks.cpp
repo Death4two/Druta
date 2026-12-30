@@ -156,7 +156,8 @@ bool Clocks::step_is_measured() {
     return step_measured_;
 }
 
-Outcome Clocks::set_pstate20_offset(std::uint32_t ctype, std::int64_t units, double mhz, const std::string& unit) {
+Outcome Clocks::set_pstate20_offset(std::uint32_t ctype, std::int64_t units, double mhz, const std::string& unit,
+                                    OffsetEvidence& evidence) {
     // One ordinary P0 clock offset, with no voltage/other-domain rows.
     Nvapi& a = gpu_.nvapi;
     const std::string dom = ctype == 0 ? "core" : "mem";
@@ -184,9 +185,15 @@ Outcome Clocks::set_pstate20_offset(std::uint32_t ctype, std::int64_t units, dou
     if (info->v2) fill(v2); else fill(v1);
     const int status = a.get<HandlePtrFn>(Pstates20Set)(a.gpu, request);
     if (status != 0) return {false, dom + " offset failed: NVAPI status " + std::to_string(status)};
+    evidence.sent = true;
     std::string err2;
     auto readback = telemetry_.read_pstates20(err2);
     const Pstate20Clock* applied = readback ? telemetry_.pstate20_clock(*readback, ctype) : nullptr;
+    for (int i = 1; !applied && i < kOffsetReads; ++i) {
+        readback = telemetry_.read_pstates20(err2);
+        applied = readback ? telemetry_.pstate20_clock(*readback, ctype) : nullptr;
+    }
+    if (applied) evidence.stored = std::int64_t{applied->delta.value} * wire_scale / 1000;
     if (!applied) return {false, dom + " offset was sent, but readback failed: " + (!err2.empty() ? err2 : "missing P0 entry")};
     if (applied->delta.value != delta_khz)
         return {false, dom + " offset requested " + g_format(mhz, true) + " " + unit + ", but the driver reported " +
@@ -315,9 +322,10 @@ Outcome Clocks::set_clock_offset(std::uint32_t ctype, double mhz, bool preserve_
             return {false, dom + " offset baseline changed during V/F capture. No write issued"};
     }
     Outcome result;
+    OffsetEvidence evidence;
     bool verify_nvml = false;
     if (!modern) {
-        result = set_pstate20_offset(ctype, units, mhz, unit);
+        result = set_pstate20_offset(ctype, units, mhz, unit, evidence);
     } else {
         ClockOffset co{};
         co.version = nvml_ver<ClockOffset>(1);
@@ -328,11 +336,12 @@ Outcome Clocks::set_clock_offset(std::uint32_t ctype, double mhz, bool preserve_
         if (st == 3 && pstates_set) {
             // NVML_ERROR_NOT_SUPPORTED: an export can be a stub. Only a definite
             // lack of capability permits another setter.
-            result = set_pstate20_offset(ctype, units, mhz, unit);
+            result = set_pstate20_offset(ctype, units, mhz, unit, evidence);
         } else if (st != 0) {
             result = {false, dom + " offset failed: " + nv.errstr(st)};
         } else {
             result = {true, dom + " offset set to " + g_format(mhz, true) + " " + unit};
+            evidence.sent = true;
             verify_nvml = ctype == 2 || shape.has_value() || before.pair.has_value();
         }
     }
@@ -340,7 +349,11 @@ Outcome Clocks::set_clock_offset(std::uint32_t ctype, double mhz, bool preserve_
         // Read the verified request through the same interface used by subsequent Apply and Undo.
         // An exact P0 change from a known baseline can explain a stale NVML reply without a SET.
         auto after = telemetry_.read_offset(ctype);
-        if (before.pair && !after.pair) after = telemetry_.read_offset(ctype);
+        for (int i = 1; !(before.pair ? after.pair.has_value() : after.range.has_value()) && i < kOffsetReads; ++i)
+            after = telemetry_.read_offset(ctype);
+        // Without its pair, an NVML value that did not move can be stale and proves nothing.
+        if (after.range && (!before.pair || after.pair || after.range->current != before.pair->nvml.current))
+            evidence.stored = after.range->current;
         const bool verified = before.pair
             ? telemetry_.confirm_paired_offset(ctype, before, after, static_cast<std::int32_t>(units))
             : after.range && after.range->current == units;
@@ -361,9 +374,15 @@ Outcome Clocks::set_clock_offset(std::uint32_t ctype, double mhz, bool preserve_
         return result;
     }
     // A refused call can still flatten the table: put the saved points back
-    // either way, shifted only when the core offset was accepted.
+    // either way, shifted by the change of the core offset that the driver holds now,
+    // also when that is not the one requested or could not be fully verified.
     std::int64_t shift = 0;
-    if (result.ok && ctype == 0) shift = (static_cast<std::int64_t>(std::trunc(mhz)) - *old_core) * 1000 * shape->freq_div;
+    if (ctype == 0) {
+        const std::int64_t now = result.ok ? units : evidence.stored.value_or(*old_core);
+        shift = (now - *old_core) * 1000 * shape->freq_div;
+        if (!result.ok && evidence.sent && !evidence.stored)
+            result.message += "; the V/F curve may not match the offset, so use Undo or reset the curve";
+    }
     auto [changed, note] = keep_vf_shape(shape->deltas, shift);
     for (int i = 1; changed && !*changed && i < kCurveTries; ++i) {
         std::tie(changed, note) = keep_vf_shape(shape->deltas, shift);
@@ -383,15 +402,17 @@ Outcome Clocks::lock_gpu_clocks(std::int64_t mn_mhz, std::int64_t mx_mhz) {
     Nvml& nv = gpu_.nvml;
     if (!nv.ok || !nv.has("nvmlDeviceSetGpuLockedClocks")) return {false, "SetGpuLockedClocks not available"};
     if (mn_mhz > mx_mhz) return {false, "lock: min " + std::to_string(mn_mhz) + " > max " + std::to_string(mx_mhz) + " MHz"};
-    if (caps_.gfx_min && caps_.gfx_max) {
-        const std::int64_t lo = *caps_.gfx_min, hi = *caps_.gfx_max;
+    // The table can move with the core offset; the bounds read when the GPU was opened stand in only without it.
+    std::vector<ClockRow> rows = lockable_clocks_by_mem();
+    const std::vector<std::uint32_t> table = rows.empty() ? std::vector<std::uint32_t>{} : rows.back().graphics;
+    if (!table.empty() || (caps_.gfx_min && caps_.gfx_max)) {
+        const std::int64_t lo = table.empty() ? *caps_.gfx_min : *std::min_element(table.begin(), table.end());
+        const std::int64_t hi = table.empty() ? *caps_.gfx_max : *std::max_element(table.begin(), table.end());
         if (!(lo <= mn_mhz && mn_mhz <= hi && lo <= mx_mhz && mx_mhz <= hi))
             return {false, "lock: values must be within [" + std::to_string(lo) + ".." + std::to_string(hi) + "] MHz"};
     }
     // The driver accepts any in-range value, reports success at it, and then
     // runs the next ENUMERATED clock UP. Snap DOWN to a member of the table.
-    std::vector<ClockRow> rows = lockable_clocks_by_mem();
-    const std::vector<std::uint32_t> table = rows.empty() ? std::vector<std::uint32_t>{} : rows.back().graphics;
     std::int64_t snapped[2];
     const std::int64_t wanted[2] = {mn_mhz, mx_mhz};
     for (int k = 0; k < 2; ++k) {
@@ -406,6 +427,7 @@ Outcome Clocks::lock_gpu_clocks(std::int64_t mn_mhz, std::int64_t mx_mhz) {
                "]: the driver would have rounded UP to a clock you did not ask for)";
     const int st = nv.get<LockFn>("nvmlDeviceSetGpuLockedClocks")(nv.dev, static_cast<std::uint32_t>(snapped[0]),
                                                                   static_cast<std::uint32_t>(snapped[1]));
+    ++gpu_.lock_writes;
     if (st == 0) {
         last_lock_ = {static_cast<std::uint32_t>(snapped[0]), static_cast<std::uint32_t>(snapped[1])};
         return {true, "GPU clock locked to [" + std::to_string(snapped[0]) + ".." + std::to_string(snapped[1]) + "] MHz" + note};
@@ -415,19 +437,26 @@ Outcome Clocks::lock_gpu_clocks(std::int64_t mn_mhz, std::int64_t mx_mhz) {
 
 Outcome Clocks::reset_gpu_clocks(bool allow_pascal_noop) {
     Nvml& nv = gpu_.nvml;
-    if (!nv.ok || !nv.has("nvmlDeviceResetGpuLockedClocks")) return {false, "ResetGpuLockedClocks not available"};
+    // NVML documents this pair for Volta or newer: a stock reset on a positively
+    // identified older card has no such lock to release.
+    const auto arch = allow_pascal_noop ? telemetry_.arch() : std::nullopt;
+    const bool before_pascal = arch && DC_ARCH_BEFORE_PASCAL(*arch);
+    const auto no_lock = [&](const char* generation) -> Outcome {
+        last_lock_.reset();
+        return {true, std::string("NVML frequency lock is not applicable to ") + generation + "; nothing to reset"};
+    };
+    if (!nv.ok || !nv.has("nvmlDeviceResetGpuLockedClocks")) {
+        if (before_pascal) return no_lock("this generation");
+        return {false, "ResetGpuLockedClocks not available"};
+    }
     const int st = nv.get<HandleFn>("nvmlDeviceResetGpuLockedClocks")(nv.dev);
+    ++gpu_.lock_writes;
     if (st == 0) {
         last_lock_.reset();
         return {true, "GPU clock lock released"};
     }
-    // NVML documents this pair for Volta or newer: a stock reset on a
-    // positively identified Pascal card has no such lock to release.
-    auto arch = telemetry_.arch();
-    if (st == 3 && allow_pascal_noop && arch && *arch == kArchPascal) {
-        last_lock_.reset();
-        return {true, "NVML frequency lock is not applicable to Pascal; nothing to reset"};
-    }
+    if (st == 3 && before_pascal) return no_lock("this generation");
+    if (st == 3 && arch && *arch == kArchPascal) return no_lock("Pascal");
     return {false, "reset failed: " + nv.errstr(st)};
 }
 

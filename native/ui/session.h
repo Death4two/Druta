@@ -25,6 +25,15 @@ struct LogEntry {
     // The result's own steps (Reset controls, Max it) for the current GPU.
     std::vector<ActionStep> steps;
 };
+// The entry for a display with one line, of a log that is not empty. The hold of Boost Lock+ that came back
+// on its own does not cover the failure of what the user did before, except that of the same hold.
+inline const LogEntry& headline(const std::vector<LogEntry>& log) {
+    const auto& last = log.back();
+    if (last.ok && last.automatic && last.operation == Command::Operation::hold_max_point)
+        for (auto entry = log.rbegin(); entry != log.rend(); ++entry)
+            if (!entry->automatic) { if (!entry->ok && entry->operation != last.operation) return *entry; break; }
+    return last;
+}
 struct PolicyAnnotationCompletion {
     std::uint64_t generation = 0, event_id = 0, action_log_id = 0;
     Command::Operation operation{};
@@ -59,8 +68,6 @@ struct SessionSnapshot {
     bool tuning_ownership_uncertain = false;
     bool frequency_ownership_uncertain = false;
     bool auxiliary_cleanup_pending = false;
-    // IBackend::timing_exit_pending as last sampled: not V/F hold ownership, but it blocks a GPU switch.
-    bool timing_exit_pending = false;
     std::uint64_t telemetry_stale_mask = 0;
     bool curve_stale = false;
     std::uint64_t curve_revision = 0;
@@ -88,10 +95,14 @@ public:
     bool reconnect();
     void request_poll(PollKind kind = PollKind::telemetry);
     void request_poll(bool details) { request_poll(details ? PollKind::details : PollKind::telemetry); }
+    // A read the user asked for with a button: also runs once while paused.
+    void refresh(PollKind kind);
     // Whether the host shows the display-only readouts (the Classic presentation);
     // the next read passes it to the backend, which skips them when hidden.
     void set_live_readouts(bool shown);
-    // Whether Classic's Power policies section is open; the next read passes it
+    // The rail readings alone (IBackend::set_rail_readouts): Focused shows its rail panel.
+    void set_rail_readouts(bool shown);
+    // Whether Classic shows Power policies or the core current limit; the next read passes it
     // to the backend (IBackend::set_policy_readouts). Read-only.
     void set_policy_readouts(bool open);
     // A log line from the UI itself: no backend command, and busy, the command
@@ -105,7 +116,6 @@ public:
     // Duplicate acknowledgments succeed only for an actually issued ID in this generation.
     bool acknowledge_annotation_completion(std::uint64_t expected_generation, std::uint64_t event_id);
     bool cancel_i2c_discovery(std::uint64_t expected_generation);
-    bool cancel_timing_capture(std::uint64_t expected_generation);
     bool cancel_clock_checks(std::uint64_t expected_generation);
     std::shared_ptr<const SessionSnapshot> snapshot() const;
     void begin_shutdown();
@@ -115,6 +125,7 @@ public:
     void begin_device_restart_shutdown();
     bool finished() const;
 private:
+    void queue_read(PollKind kind, bool user);
     bool change_device(const std::string& slot, bool preserve_constraint);
     struct Impl;
     std::unique_ptr<Impl> impl_;

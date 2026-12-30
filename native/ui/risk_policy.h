@@ -17,14 +17,13 @@ struct RiskGates {
     RiskFlag i2c_controller_writable = RiskFlag::unknown;
 };
 struct RiskColor { std::uint8_t r, g, b; };
-struct RiskTint { RiskColor background, border, text; };
 struct RiskAssessment {
     unsigned score = 0;             // known active features only
     unsigned possible_score = 0;    // includes features whose state is unknown
     RiskBand band = RiskBand::unknown; // highest known minimum; unknown if none known active
     bool incomplete = true;
     RiskFlag xoc = RiskFlag::unknown, rail_limits = RiskFlag::unknown, i2c = RiskFlag::unknown;
-    RiskTint tint{};
+    RiskColor color{};              // of the score text
     std::string name, reason;
 };
 RiskAssessment assess_risk(const RiskGates& gates);

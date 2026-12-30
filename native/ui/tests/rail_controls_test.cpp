@@ -81,8 +81,8 @@ int main() {
     auto rows = live_rails.read(); CHECK(state_calls == 0 && rows[0].fields[0].established);
     shown = live_rails.readouts(); CHECK(state_calls == 1);
     CHECK(shown[0].state && shown[0].state->live == 912.5 && shown[0].state->effective == 1081.25);
-    // The core reports boost 0.0 for a rail missing from the state read (Python's "_boost_mv" default).
-    CHECK(shown[0].boost_mv == 12.5 && !shown[1].state && shown[1].boost_mv == 12.5 && shown[1].listed);
+    // The core reports a placeholder boost for a rail missing from the state read: not a reading.
+    CHECK(shown[0].boost_mv == 12.5 && !shown[1].state && !shown[1].boost_mv && shown[1].listed);
     // A per-tick refresh reads only the state: listing and boost are the last full readout's.
     available[1] = false; shown = live_rails.readouts(false);
     CHECK(state_calls == 2 && shown[1].listed && !shown[0].stale);

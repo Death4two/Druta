@@ -23,3 +23,7 @@ drv/
 # Build trees and the probe's report
 native/build/
 druta-probe-report.txt
+
+# Local research files and driver packages
+/Drivers/
+/RE/

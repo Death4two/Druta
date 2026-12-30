@@ -5,6 +5,7 @@
 #include "i2c_verify_hold.h"
 #include "i2c_route_cache.h"
 #include <drutacore/i2c.h>
+#include <chrono>
 #include <functional>
 namespace druta::ui {
 struct I2cApi {
@@ -14,6 +15,8 @@ struct I2cApi {
     decltype(&dc_i2c_read_bytes) read_bytes = nullptr;
     decltype(&dc_i2c_controller_write) controller_write = nullptr;
     decltype(&dc_i2c_indexed_read) indexed_read = nullptr;
+    decltype(&dc_i2c_paged_read) paged_read = nullptr;
+    decltype(&dc_i2c_paged_write) paged_write = nullptr;
     decltype(&dc_rails_limits) limits = nullptr;
     decltype(&dc_gpu_architecture) architecture = nullptr;
     decltype(&dc_gpu_clkdom_flags_get) flags = nullptr;
@@ -42,7 +45,11 @@ struct IcxProfilePlan { std::shared_ptr<const IcxProfilePlanState> state; };
 struct IcxProfileReceipt { std::shared_ptr<IcxProfileReceiptState> state; };
 struct I2cProfilePlanState;
 struct I2cProfileReceiptState;
-struct I2cProfilePlan { std::shared_ptr<const I2cProfilePlanState> state; };
+struct I2cProfilePlan {
+    std::shared_ptr<const I2cProfilePlanState> state;
+    // Board voltages: +1 belongs before the clocks of the profile, -1 after them. Undo runs the other way round.
+    int voltage_direction = 0;
+};
 struct I2cProfileReceipt { std::shared_ptr<I2cProfileReceiptState> state; };
 struct I2cFullProfileCapture {
     ProfileJson i2c=nullptr;
@@ -55,8 +62,14 @@ class I2cSession final : private I2cTransport, private ControllerIo {
 public:
     I2cSession(I2cApi api, dc_gpu* gpu, dc_gpu_identity identity);
     const I2cViewData& data() const { return data_; }
+    void reread(); // The allowed ranges changed: read the selected controller again. Writes nothing.
+    void poll_live(); // Reads the measured voltages again, at most once a second. Writes nothing.
     ActionResult execute(const Command& command);
     ActionResult release();
+    // The selected board layout's rails back to stock, for Reset controls: called before the clocks with
+    // raise_only, and again after them for the rest.
+    bool board_selected() const { return data_.selected && controller_ && i2c_board_family(data_.family); }
+    ActionResult reset_board(bool raise_only);
     // Semantic history capture; explicit tuning effects only. Scalar transport
     // hooks are warning-only; typed profile journals may reject before dispatch.
     void set_history_callback(std::function<void()> callback) { history_callback_=std::move(callback); }
@@ -72,7 +85,8 @@ public:
     ActionResult restore_icx_profile(const IcxProfileReceipt&);
     // Explicit selected legacy NCT profile. Opaque session/driver plans bind
     // exact output bytes and comparison-only configuration; no clock hold.
-    ActionResult preflight_i2c_profile(const ProfileJson&,I2cProfilePlan&);
+    // Board voltages come as two plans, the second for after the clocks; its state stays empty when there is none.
+    ActionResult preflight_i2c_profile(const ProfileJson&,I2cProfilePlan&,I2cProfilePlan* after_clocks=nullptr);
     ActionResult apply_i2c_profile(const I2cProfilePlan&,const std::function<void(const I2cProfileReceipt&)>&);
     ActionResult verify_i2c_profile(const I2cProfilePlan&);
     ActionResult verify_i2c_profile(const I2cProfileReceipt&,bool original=false);
@@ -100,8 +114,19 @@ private:
     bool profile_bound(const I2cProfilePlanState&) const;
     const std::shared_ptr<const uint8_t> profile_owner_=std::make_shared<const uint8_t>(uint8_t{0});
     std::shared_ptr<I2cProfileReceiptState> profile_receipt_;
+    // Receipts of board voltages, which leave the sliders usable. Undo has nothing to do once the controller was released.
+    std::vector<std::weak_ptr<I2cProfileReceiptState>> board_receipts_;
+    void board_released();
+    ActionResult preflight_board(const ProfileJson&,I2cProfilePlan&,I2cProfilePlan*);
     bool selection_write_attempted_ = false;
+    std::optional<std::chrono::steady_clock::time_point> last_live_;
+    unsigned polls_=0;
+    void keep_live(const std::vector<I2cLiveVoltage>& shown);
+    bool releasing_=false; // a restore is running
+    bool clock_restorable() const;
+    bool clock_ready();
     bool discovery_readonly_ = false;
+    std::string write_failure_;
     bool discovery_cancel_allowed_ = true;
     I2cDiscoveryProgress discovery_;
     void cancellation_boundary() const;
@@ -109,6 +134,7 @@ private:
     void remember_route();
     bool controller_bound() const override { return bound(); }
     bool read_bytes(I2cRoute, uint8_t, size_t, std::vector<uint8_t>&) override;
+    bool read_bytes(I2cRoute, uint8_t, size_t, std::vector<uint8_t>&, std::string* reason);  // reason: why the driver refused
     bool write_bytes(I2cFamily, I2cRoute, uint8_t, const std::vector<uint8_t>&) override;
     std::optional<uint32_t> architecture() const override;
     std::optional<double> reference_mv() const override;
@@ -118,6 +144,10 @@ private:
     uint32_t device() const override { return identity_.nvapi_devid; }
     uint32_t subsystem() const override { return identity_.nvapi_subsys; }
     bool read_indexed(I2cRoute, uint8_t, uint8_t&) override;
+    bool read_paged(I2cRoute,uint8_t,uint8_t,size_t,std::vector<uint8_t>&) override;
+    bool write_paged(I2cRoute,uint8_t,uint8_t,const std::vector<uint8_t>&) override;
+    bool may_select() const override { return data_.gate; }
+    std::string write_failure() const override { return write_failure_; }
     std::optional<double> rail_limit_mv(unsigned) const override;
     bool xoc() const;
     std::unique_ptr<ControllerDriver> driver(I2cFamily, I2cRoute);

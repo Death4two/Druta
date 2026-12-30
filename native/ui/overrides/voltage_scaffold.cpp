@@ -336,6 +336,7 @@ ScaffoldStatus scaffold_status(dc_gpu* gpu, Host& host) {
     using State = ScaffoldStatus::State;
     const Target target = host.resolve(gpu);
     const auto installs = [](const Json& receipt) { return !member(receipt, kScaffoldChanges).empty(); };
+    end_unloaded(gpu, host);
     Json active = active_receipt(host, target);
     if (!active.is_null()) {
         if (installs(active)) {

@@ -87,7 +87,10 @@ struct Machine : Host {
     std::function<void()> on_restart = [] {}, on_write = [] {}, on_observe = [] {}, always = [] {};
     std::function<Bytes(Bytes)> loads = [](Bytes image) { return image; };
 
-    explicit Machine(std::size_t unused_equations = 8) : bios(voltage_rom(unused_equations).bytes()) {
+    int connector = 7;  // the set of power limits the driver takes, in a BIOS with sets
+
+    explicit Machine(std::size_t unused_equations = 8) : Machine(voltage_rom(unused_equations).bytes()) {}
+    explicit Machine(Bytes image) : bios(std::move(image)) {
         folder = std::filesystem::temp_directory_path() / ("druta-transaction-" + new_id());
         std::filesystem::create_directories(directory());
         flags[0] = 0xFF;
@@ -151,6 +154,11 @@ struct Machine : Host {
             return entry.is_null() ? 0u : entry.at("value").get<std::uint32_t>();
         };
         running = bios;
+        if (const Json& whole = entry_of(values, "vbios"); !whole.is_null()) {
+            const std::string text = whole.at("value");
+            running = unhex(text, text.size() / 2);
+            running.resize(bios.size());  // it reports no more than of its own
+        }
         int number_of_records = 0;
         for (const auto& [name, entry] : values.items()) {
             if (name.rfind("romOverride", 0) != 0) continue;
@@ -168,12 +176,43 @@ struct Machine : Host {
             policy.standard = druta::ui::overrides::u32(running, row + 17);
             policy.maximum = druta::ui::overrides::u32(running, row + 21);
         }
+        const std::size_t set = kLimitSets + kFirstLimitSet + 73 * static_cast<std::size_t>(connector);
+        for (std::size_t at = set + 1; set < running.size() && running[set] == 1 && at < set + 73; at += 9) {
+            if (running[at] != 1) continue;
+            auto& policy = driver.policies.at(running[at + 1]);
+            (running[at + 2] ? policy.standard : policy.maximum) = druta::ui::overrides::u32(running, at + 5);
+            policy.standard = std::min(policy.standard, policy.maximum);
+        }
         voltage.forget_equations();
         for (int row = 0; row < running[kVfe + 5]; ++row) {
             const std::size_t at = equation_at(static_cast<std::size_t>(row));
             const int next = running[at + 2] | running[at + 24] << 8, low = static_cast<int>(f32(running, at + 3));
             if (running[at] == 1) voltage.constant(row, low, next);
-            if (running[at] == 7) voltage.polynomial(row, low, static_cast<int>(f32(running, at + 7)));
+            if (running[at] == 3) voltage.compare(row, running[at + 1]);
+            if (running[at] != 7) continue;
+            voltage.polynomial(row, low, static_cast<int>(f32(running, at + 7)));
+            const std::size_t loaded = control_at(row);
+            std::fill_n(voltage.control.begin() + static_cast<std::ptrdiff_t>(loaded + 0x10), 0x68, std::uint8_t{0});
+            const std::size_t variables = running[at + 13] & 3, coefficients = variables == 1 ? 3 : 6;
+            for (std::size_t term = 0; term < variables + coefficients; ++term) {
+                const std::size_t from = equation_at(running[kVfe + 5]) + 5 * (u16(running, at + 11) + term);
+                const std::size_t to = loaded + (term < variables ? 0x10 + 8 * term : 0x28 + 8 * (term - variables));
+                voltage.control[to] = running[from];
+                std::copy_n(running.begin() + static_cast<std::ptrdiff_t>(from + 1), running[from] == 1 ? 4 : 1,
+                            voltage.control.begin() + static_cast<std::ptrdiff_t>(to + 4));
+            }
+            voltage.control[loaded + 0x78] = static_cast<std::uint8_t>(variables);
+            voltage.control[loaded + 0x79] = static_cast<std::uint8_t>(coefficients);
+        }
+        for (std::size_t index = 0; index < 255; ++index) {
+            const std::size_t at = variable_at(index);
+            if (!running[at]) continue;
+            for (Bytes* mask : {&speedo_info, &speedo_control}) (*mask)[4 + index / 8] |= 1 << index % 8;
+            const std::uint32_t type = running[at] == 3 ? 8 : running[at] == 6 ? 3 : 2;
+            put32(speedo_info, index * 0x2BC0 + 0x128, type);
+            put32(speedo_control, index * 0xA0 + 0x68, type);
+            std::copy_n(running.begin() + static_cast<std::ptrdiff_t>(at + 1), 8,
+                        speedo_control.begin() + static_cast<std::ptrdiff_t>(index * 0xA0 + 0x6C));
         }
         voltage.offsets = {};
         voltage.boost = 0;

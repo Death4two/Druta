@@ -30,7 +30,7 @@ from are beside the program:
 | Offsets, power, fan, voltage, **Max it**, clock locks | [Controls](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/controls.md) |
 | XBAR, SYS, VIDEO and firmware clock tables | [Per-domain clocks](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/per-domain-clocks.md) |
 | Voltage/frequency curve | [V/F curve editor](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/vf-curve.md) |
-| nvtune and Pascal BIOS timings | [Memory timings](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/timings.md) |
+| Live and Pascal BIOS timings | [Memory timings](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/timings.md) |
 | Voltage controllers over I2C | [I2C controllers](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/i2c.md) |
 | Quick slots, start at sign-in, catalogue | [Profiles](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/profiles.md) |
 | Persistent firmware and driver overrides | [Registry and BIOS overrides](https://github.com/Thermetery-Technology-Co-Limited/Druta/blob/main/docs/guide/registry-overrides.md) |

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "expert_view.h"
 #include "translations.h"
+#include "theme.h"
 #include "classic_layout.h"
 #include "session.h"
 #include "ui_view.h"
@@ -20,10 +21,18 @@ constexpr char expert_button_label[] = "Expert profiles";
 constexpr char terms_title[] = "Before you use expert profiles";
 constexpr char mismatch_title[] = "Device ID mismatch";
 constexpr ImVec4 gold{1.0f, 0.77f, 0.33f, 1};
-constexpr ImVec4 mint{0.37f, 0.89f, 0.73f, 1};
-constexpr ImVec4 dim{.65f, .72f, .80f, 1};
-constexpr ImVec4 blue{.48f, .79f, 1.f, 1};
-constexpr ImVec4 panel{.085f, .123f, .168f, 1};
+// The catalog's own colours, and Neon's in their place.
+struct ExpertColors {
+    ImVec4 mint{0.37f, 0.89f, 0.73f, 1}, dim{.65f, .72f, .80f, 1}, blue{.48f, .79f, 1.f, 1}, panel{.085f, .123f, .168f, 1};
+    ImVec4 window{.048f, .072f, .106f, 1}, title{.115f, .175f, .24f, 1}, border{.19f, .26f, .33f, 1};
+    ImVec4 button{.14f, .20f, .27f, 1}, list{.059f, .088f, .124f, 1}, chosen{.12f, .29f, .37f, 1}, hovered{.15f, .22f, .30f, 1};
+};
+const ExpertColors expert_colors;
+const ExpertColors neon_expert_colors{neon_tones.teal, neon_tones.secondary, neon_tones.accent, {.022f, .045f, .062f, 1},
+    {0, .012f, .02f, 1}, {.055f, .106f, .13f, 1}, {.10f, .155f, .185f, 1},
+    {.055f, .106f, .13f, 1}, {0, 0, .008f, 1}, {.125f, .106f, .227f, 1}, {.07f, .125f, .155f, 1}};
+ExpertColors colors;
+const ImVec4 &mint = colors.mint, &dim = colors.dim, &blue = colors.blue, &panel = colors.panel;
 constexpr ImVec4 ink{.065f, .078f, .09f, 1};
 
 float px(float n) { return n * ImGui::GetStyle().FontScaleDpi; }
@@ -170,7 +179,7 @@ void browser_toolbar(ExpertView& e, const ViewState& view) {
         const bool active = bundled == local;
         const auto caption = std::string(tr(label)) + "   " + std::to_string(count) + "###" + label;
         if (active) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(.12f, .29f, .37f, 1));
+            ImGui::PushStyleColor(ImGuiCol_Button, colors.chosen);
             ImGui::PushStyleColor(ImGuiCol_Text, mint);
         }
         ImGui::BeginDisabled(!count);
@@ -301,7 +310,7 @@ bool profile_row(const ExpertProfile& p, bool selected, bool reveal, bool includ
     const bool hovered = ImGui::IsItemHovered();
     auto* draw = ImGui::GetWindowDrawList();
     const ImVec2 end{origin.x + width, origin.y + h};
-    const auto fill = selected ? ImVec4(.20f, .185f, .14f, 1) : hovered ? ImVec4(.15f, .22f, .30f, 1) : panel;
+    const auto fill = selected ? ImVec4(.20f, .185f, .14f, 1) : hovered ? colors.hovered : panel;
     draw->AddRectFilled(origin, end, ImGui::GetColorU32(fill), px(6));
     if (selected || ImGui::IsItemFocused())
         draw->AddRect(origin, end, ImGui::GetColorU32(selected ? gold : blue), px(6));
@@ -532,6 +541,22 @@ float expert_button_width() {
 }
 
 void draw_expert_button(ViewState& view) {
+    if (tones.neon) {
+        push_outlined_button(gold);
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {icons_shown() ? 1.0f : 0.5f, .5f});
+        if (ImGui::Button(tr(expert_button_label), {expert_button_width(), 0})) view.profile_catalog_view.open_experts = true;
+        ImGui::PopStyleVar();
+        pop_outlined_button();
+        if (icons_shown()) {
+            const float size = ImGui::GetFontSize();
+            const auto low = ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddText(icon_font, size, {low.x + ImGui::GetStyle().FramePadding.x,
+                low.y + (ImGui::GetItemRectSize().y - size) / 2 + size * glyph::drop}, ImGui::GetColorU32(gold), glyph::text(glyph::star));
+        }
+        if (!view.experts.open && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))
+            ImGui::SetTooltip(tr("Browse overclockers' GPU tunes from Druta's GitHub catalog."));
+        return;
+    }
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(5));
     ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, {1, .5f});
     if (gold_button(tr(expert_button_label), expert_button_width())) view.profile_catalog_view.open_experts = true;
@@ -551,6 +576,7 @@ void draw_expert_button(ViewState& view) {
 }
 
 void draw_expert_profiles(ViewState& view) {
+    colors = tones.neon ? neon_expert_colors : expert_colors;
     auto& e = view.experts;
     bool requested = view.profile_catalog_view.open_experts;
     view.profile_catalog_view.open_experts = false;
@@ -596,14 +622,14 @@ void draw_expert_profiles(ViewState& view) {
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, {px(8), px(5)});
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, px(5));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, px(7));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(.048f, .072f, .106f, 1));
-    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(.115f, .175f, .24f, 1));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, colors.window);
+    ImGui::PushStyleColor(ImGuiCol_TitleBgActive, colors.title);
     ImGui::PushStyleColor(ImGuiCol_TitleBg, panel);
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(.19f, .26f, .33f, 1));
-    ImGui::PushStyleColor(ImGuiCol_Separator, ImVec4(.19f, .26f, .33f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Border, colors.border);
+    ImGui::PushStyleColor(ImGuiCol_Separator, colors.border);
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, dim);
     ImGui::PushStyleColor(ImGuiCol_FrameBg, panel);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(.14f, .20f, .27f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Button, colors.button);
     const bool visible = ImGui::Begin(tr_label("Expert profiles###druta_experts"), &e.open, ImGuiWindowFlags_NoCollapse);
     if (visible && contribution_tab()) {
         show_contribution_guide(e);
@@ -624,7 +650,7 @@ void draw_expert_profiles(ViewState& view) {
         } else {
             const bool reveal = e.reveal_selection;
             const auto before = e.selected;
-            ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(.059f, .088f, .124f, 1));
+            ImGui::PushStyleColor(ImGuiCol_ChildBg, colors.list);
             if (ImGui::BeginChild("expert-list", {list_width, list_height}, ImGuiChildFlags_Borders))
                 profile_list(e, groups);
             ImGui::EndChild();

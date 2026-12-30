@@ -58,7 +58,13 @@ public:
     Outcome reset_gpu_clocks(bool allow_pascal_noop = false);
 
 private:
-    Outcome set_pstate20_offset(std::uint32_t ctype, std::int64_t units, double mhz, const std::string& unit);
+    static constexpr int kOffsetReads = 3;  // read-only tries for the readback of a request that was sent
+    struct OffsetEvidence {
+        bool sent = false;                   // the driver accepted a request
+        std::optional<std::int64_t> stored;  // the offset it reported afterwards, in API units
+    };
+    Outcome set_pstate20_offset(std::uint32_t ctype, std::int64_t units, double mhz, const std::string& unit,
+                                OffsetEvidence& evidence);
     // (changed, note): changed is nullopt when nothing was written.
     std::pair<std::optional<bool>, std::string> keep_vf_shape(
         const std::vector<std::pair<std::uint32_t, std::int32_t>>& deltas, std::int64_t shift_khz);

@@ -48,7 +48,8 @@ const std::map<std::uint32_t, std::string> kAdaControls = {{1, "Crossbar"}, {2, 
                                                            {5, "Video"}, {9, "HOST?"}};
 // CLK_DOMAINS INFO (0x20809019) on an RTX 5090 gives each control its API clock-domain bit: 0 GPC, 1 XBAR, 2 MCLK, 3 SYS,
 // 4 NVD, 5 PWR, 6 PCIEGEN, 7 DISP, 8 HUB, and no HOST. The offset range it lists for PWR and HUB is 0, so those rows
-// need the P0 check first.
+// need the P0 check first. The UI reads the same table on the card in use and takes XBAR, SYSCLK and VIDEO as known
+// where it agrees.
 const std::map<std::uint32_t, std::string> kBlackwellControls = {{1, "XBAR"}, {2, "MEM"}, {3, "SYSCLK"}, {4, "VIDEO"},
                                                                  {5, "PWR"}, {8, "HUB"}};
 // Logical-to-wire signs for the Blackwell controls (the UI sign is the wire sign).
@@ -461,6 +462,7 @@ std::map<std::uint32_t, std::uint32_t> ClkDom::pairing(const std::vector<PrivDom
     // equally well, and populated-or-not does not move with the operating point.
     auto arch = telemetry_.arch();
     if (arch && DC_ARCH_BEFORE_MAXWELL(*arch)) return {};
+    if (is_blackwell()) return {};  // other controls, and no live clock is established for them
     if (arch && *arch == kArchAmpere) { pair_ = kPairAmpere; return *pair_; }
     if (arch && *arch == kArchAda) { pair_ = kPairAda; return *pair_; }
     if (pair_ && !pair_->empty()) return *pair_;

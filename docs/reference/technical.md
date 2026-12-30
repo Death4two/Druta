@@ -29,8 +29,8 @@ were exactly reversed. Druta therefore pairs both by PCI slot, written as
 `0000:02:00.0`, and checks device and subsystem ID on both sides. On a mismatch
 the NVAPI half is dropped. The UUID identifies a card across restarts and slots.
 
-nvtune's `-d` option defaults to all GPUs. Druta always passes the slot, and
-refuses a capture that names another one.
+The timing driver is opened by PCI address. Druta compares the device ID it reports
+and refuses an answer from another card.
 
 ## Quantities read from the card
 
@@ -94,6 +94,9 @@ zero on a running card is unpopulated.
 | 21 | VIDEO | zero |
 | 22 | UTILS (likely), fixed at 108 MHz | |
 | 31 | PCIe link generation | PCIe link generation |
+
+The other names on Pascal (5, 6, 8, 9, 18, 20, 21, 22 and 25) come from the same table as Kepler's and Maxwell's below
+and appear only where the card reports a clock.
 
 Kepler and Maxwell use 4 MEM, 5 HOST, 6 DISP, 8 and 9 pixel clocks, 15 GPC2CLK, 16 XBAR2CLK,
 17 SYS2CLK, 18 HUB2CLK, 20 PWR, 21 MSD (video), 22 UTILS and 25 L2C2CLK. The numbers come from the
@@ -192,7 +195,8 @@ range of 0, but it does have a voltage-frequency curve. In
 was stored and the effective curve did not change. Druta reads this table from the card in use
 and hides a Blackwell row whose range is 0 to 0, unless a request is stored there. If the table
 cannot be read or carries no range at all, the row stays, locked until the check at P0 sees a
-clock follow it.
+clock follow it. Where the same table gives controls 1, 3 and 4 the API domain bits of XBAR (1),
+SYS (2) and VIDEO (20, NVDCLK) and a range, Druta offers their sliders without the check.
 
 On the same RTX 5090, held at 2880 MHz core in P0, a request of -45 MHz gave these
 programmed clocks. All returned when the request was restored:
@@ -220,7 +224,7 @@ on voltage rail 1 (MSVDD) and only GPC on rail 0, so argument 1 is probably that
 lower XBAR request makes the same XBAR clock need more voltage, and the others may then run
 faster. This voltage step was not measured.
 
-The **XBAR ratio** row writes that first relation. `0xCBFF71D0` reads and `0xEF3D20EA`
+The **XBAR/SYS ratio** row writes that first relation. `0xCBFF71D0` reads and `0xEF3D20EA`
 writes a block of 67420 bytes, version `0x1075C`: the relation mask is at `+0x04`, the
 records at `+0x64` with stride `0x108`, and a type 0 record has its ratio at `+0x04` as
 unsigned 16.16. Druta selects one relation, changes one dword and compares the readback. It
@@ -306,7 +310,8 @@ hardware programmer gave no display output: the GPU validates it at boot.)
 as one byte each, in percent. The performance table version `0x50` can hold a
 maximum per domain and state. Frequencies are stored doubled, in 14 bits. The ratio
 is one of several limits: the stock GP102 slope matched the pair of maxima 3695 /
-3822 rather than the ratio byte of 97 %.
+3822 rather than the ratio byte of 97 %. That pair is the maximum in the XBAR and the GPC program;
+Druta can raise the one of XBAR and SYS.
 
 **Kepler and Maxwell.** Performance table version 4.x with nine four-byte clock
 records per state, in the order GPC2, XBAR2, LTC2 (L2), DRAM, SYS2, HUB2, NVD (video), PWR, DISP.
@@ -339,9 +344,20 @@ rows, step size, steps. A state row has the state in bits 5 to 8 of its first wo
 another clock) and its first and last step in bytes 2 and 3. A step has the doubled GPC clock in its
 first word and a row of the voltage map in byte 4. Bytes 2 and 3 are unknown. Nouveau reads the same
 layout. Steps that share a row are one entry, and a row that is also REL, ALT, OV or VMIN is not listed
-again. On a GT 710 the 1112 mV that GPU-Z reported was the maximum of two of these rows.
+again. 391.35 reads the table at `0x64C7D0`. For a GPC clock, `0x57302C` takes the first step of the
+state that is not below it (within 0.25 MHz) and uses the voltage of that step's row. Byte 1 of a row
+links to another row (255 ends the chain). `0x58001C` holds each row between its own minimum and maximum
+and adds them up. In the five BIOS files checked for this the linked rows add 0 to 62.5 mV, so the voltage can be
+above the step's maximum.
 
-Every edit of the power and voltage fields was undone exactly on the same BIOS files. No card has run them.
+Every edit of the power and voltage fields was undone exactly on the same BIOS files. A GT 710 loaded an
+image with an edited clock step, but the owner saw no change in voltage. The cause is not known.
+
+The voltage of a performance state is the voltage map row in byte 2 of its row in the performance table;
+Nouveau reads the same byte. On the BIOS of that GT 710, P0 is row 7 (856.25 mV) with row 8 (0 to 62.5 mV)
+linked to it, which fits the 887.5 mV that the driver lists. Kepler BIOS Tweaker 1.27 shows 0 mV for that row.
+Druta ends the range of a state where the row and its links reach the top of the regulator. States that share
+a row are one entry. A state whose row is also a clock step or a limit, or whose links have no end, is left out.
 
 Byte 7 of the header names the column list and the word after it has a bit for each column in use. The
 order above is list 3. On the GTX 980 and 980 Ti that word leaves out the video column.
@@ -356,6 +372,14 @@ memory, VPS, VPV (video), HOST, display. The sub-entries hold the memory setting
 memory chip, so no separate band limits the memory clock. Version `0x25` has core at byte 6, shader at
 10 and memory at 12. The last Tesla chips use version `0x40` with list 0 (core, shader, DRAM, video, DISP,
 HOST and three repeats) or list 2 (core, shader, GPU cache, video, DISP, HOST and one repeat).
+
+The state voltage is byte 7 of the row (byte 5 in version `0x25`), in 10 mV. With version 1 of BIT P, `+0x10` points to the
+voltage table: versions `0x10` to `0x12` have a 5-byte header with row size and count, `0x20` has header size, count and
+row size, and each row starts with the voltage in 10 mV and its VID. Version `0x30` has header size, row size and count, and
+the voltage in the low ten bits of a word. The driver takes the first row at or above the request, or the highest row.
+`+0x04` points to the timing table, version `0x10` with header size, count and row size. Byte 1 of each sub-entry names a row
+(`0xFF` is none). A row holds tWR, tWTR, CL, tRC, tRFC and tRAS (bytes 0 to 3, 5 and 7), then tRP, tRCDRD, tRCDWR and tRRD
+(bytes 9 to 12); CL 0 marks an empty row. `nvlddmkm.sys` 342.01 builds `0x100220` to `0x100240` from it at `0xA88E2C`.
 
 Neither generation has the boost table. Driver 342.01 returns the BIOS image only through the older form of
 `0xFC13EE11` (version word `0x10008`, up to 64 KiB in the same packet), which Druta tries when the newer
@@ -465,20 +489,31 @@ clocks (true clock is the NVML value divided by four):
 | 7428 | 1857 | 78 | 210 | 52 | 26 | 24 | 26 |
 
 At P0 these are 42.0 ns, 28.0 ns and 14.0 ns for tRC, tRAS and tRP: plausible GDDR6
-values. A capture therefore reads the memory clock before and after the registers and
-shows no nanoseconds if it moved. tRFC and tWL are never converted: tRFC appears to be
-a multiplier or split with `TIMING22`, and tWL is relative to tCL.
+values. A capture therefore reads the memory clock before and after the registers, and
+nothing is written if it moved. The Timings page shows cycles only.
 
 **Timings belong to a memory clock band, not to a P-state.** `CONFIG0` to `CONFIG5`
 were identical at P2 and P0 on TU102 (7228 and 7428 MHz), and all 49 registers on GP102
 (5508 and 5702 MHz). An idle capture shows a different band.
 
 `nvmlDeviceSetMemoryLockedClocks` returns `NVML_ERROR_NOT_SUPPORTED` on these cards, so
-Druta reaches the band by raising the core clock through a V/F point lock. Opening a
-CUDA context on a card at P0 pulls it down to P2, so the CUDA copy load is only the
-fallback.
+the band is reached by forcing P0, by turning adaptive clocking off or by a V/F lock.
+Compute loads run in P2; that counts as the full band only at the highest listed memory
+clock.
 
-**Writes through nvtune.** GP102 accepted them (tFAW 24 to 25 and back). TU102 rejected
+**Registers.** Druta talks to nvtune's kernel driver `nvtunedrv` (interface version 1)
+directly. The layout follows the chip number in `BOOT_0`:
+
+| Chips | Broadcast base | Registers |
+| --- | --- | --- |
+| Tesla (0x050 to 0x0A8) | `0x100000` | `TIMING0` to `TIMING8`, `TIMING_REF` at +0x220 to +0x244 |
+| Fermi to Maxwell (0x0C0 to 0x12F) | `0x10F000` | `CONFIG0` to `CONFIG10` and the extra timing words, between +0x224 and +0x2E8 |
+| Pascal and newer (from 0x130) | `0x9A0000` | the same offsets |
+
+Every write is one whole register with only the chosen fields changed, followed by an
+exact readback. The chip number must be below 0x140 for a write.
+
+**Which chips accept writes.** GP102 accepted them (tFAW 24 to 25 and back). TU102 rejected
 all 25 fields in hardware: the old value was still there on the next instruction.
 
 ### Pascal BIOS memory timing
@@ -600,6 +635,16 @@ RM statuses `0x1F` and `0x3A` both mean that the parameter size is wrong; which 
 used differs between drivers. Both make Druta try the next known size on a read. No
 other status does, and a write is never repeated with another size.
 
+### Older request layouts
+
+Older drivers use smaller parameters for many of the commands below. When a driver
+refuses the size of a read, `native/src/backend/rm_layouts.cpp` sends the older layout
+and returns the reply in the current one; what the older layout does not have reads as
+zero. A write goes out once, in the layout its read was answered in. For the older
+layout the changed fields are put into a fresh reading of the driver's own data, and
+nothing is sent when the request does not fit there. Which layout is used depends only
+on the size the driver accepts, never on its version.
+
 ### Commands
 
 NVIDIA's names are given where a public header has them; the rest are descriptions.
@@ -642,6 +687,9 @@ beyond the reported maximum, and cards where the NVML setter is missing, use the
 power request.
 
 ### Policy records
+
+The four words in front of a CONTROL request's policy mask are a setting of the whole driver, usually 0, 0, 0 and 255.
+Another program can change it. Druta does not judge a reading by them and writes back what it read.
 
 The parameter size of the captured power GET, together with the command, identifies the
 layout. The numbers are bytes; each pair is base / stride of the records.
@@ -1007,7 +1055,7 @@ therefore reads several times; it never writes twice.
 - It does not flash a VBIOS.
 - It does not use `nvidia-smi -dm`; switching these cards to TCC removes the display.
 - It does not write GPU registers. Direct register access is read only and goes through
-  the driver, except for [nvtune](../guide/timings.md), which is a separate program with
-  its own driver.
+  the driver, except for [memory timings](../guide/timings.md), which are written through
+  nvtune's separate kernel driver after you started it.
 - It does not decide by driver version. The driver numbers in this document say where
   something was measured.

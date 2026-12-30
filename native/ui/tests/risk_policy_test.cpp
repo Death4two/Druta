@@ -25,10 +25,10 @@ int main() {
     auto amber = assess_risk({off, on, on, off, on});
     auto red = assess_risk({off, off, on, on, on});
     auto crimson = assess_risk({on, off, on, on, on});
-    CHECK(green.tint.background.g > green.tint.background.r && green.tint.text.g > green.tint.background.g);
-    CHECK(yellow.tint.border.g != amber.tint.border.g && yellow.tint.text.b != amber.tint.text.b);
-    CHECK(red.tint.background.g == 16 && red.tint.border.r == 208 && red.tint.text.g == 120);
-    CHECK(crimson.tint.background.b == 26 && crimson.tint.border.b == 60 && crimson.tint.text.b == 140);
+    const RiskAssessment* each[] = {&green, &yellow, &amber, &red, &crimson};
+    for (const auto* a : each) for (const auto* b : each)
+        CHECK(a == b || a->color.r != b->color.r || a->color.g != b->color.g || a->color.b != b->color.b);
+    CHECK(green.color.g > green.color.r && red.color.r > red.color.g);
     CHECK(crimson.reason.find("board-controller") < crimson.reason.find("XOC"));
     auto r = assess_risk({off, off, unknown, off, unknown});
     CHECK(r.band == RiskBand::green && !r.incomplete); // disabled mode cannot be active
