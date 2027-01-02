@@ -18,7 +18,7 @@ std::string frame(ViewState& state) {
     ImGui::GetIO().DisplaySize={1300,1000}; ImGui::NewFrame();
     ImGui::SetNextWindowPos({0,0}); ImGui::SetNextWindowSize({1300,1000});
     ImGui::Begin("I2C test",nullptr,ImGuiWindowFlags_NoSavedSettings);
-    ImGui::LogToBuffer(); draw_i2c_gate(state); draw_i2c_panel(state);
+    ImGui::LogToBuffer(); draw_i2c_panel(state);
     std::string text=ImGui::GetCurrentContext()->LogBuffer.c_str();
     ImGui::LogFinish(); ImGui::End(); ImGui::Render(); return text;
 }
@@ -42,9 +42,6 @@ int main() {
     ViewState state; state.presentation = Presentation::focused; auto live=std::make_shared<SessionSnapshot>(); state.live=live;
     live->generation=4; live->data.connected=true; auto& data=live->data.i2c; data.available=true;
     frame(state);
-    activate(state,ImGui::FindWindowByName("I2C test")->GetID("I2C rail"));
-    check(state.commands.size()==1 && state.commands.back().operation==Command::Operation::i2c_gate && state.commands.back().enabled,
-        "gate can be enabled before selecting any route");
     state.commands.clear(); state.i2c_scan_scope=2; frame(state);
     activate(state,button("Connect / Scan"));
     check(state.commands.size()==1 && state.commands.back().i2c_family==I2cFamily::ncp4206 && !state.commands.back().i2c_full_scan,
@@ -208,11 +205,11 @@ int main() {
         io.AddMousePosEvent(point.x,point.y); frame(state);
         io.AddMouseButtonEvent(ImGuiMouseButton_Left,true); frame(state);
         io.AddMouseButtonEvent(ImGuiMouseButton_Left,false); frame(state);
-        check(state.commands.empty() && state.i2c_gate_flash_until>ImGui::GetTime(),
+        check(state.commands.empty() && state.advanced_view.gate_flash_until>ImGui::GetTime(),
             "clicking a grey gated Apply flashes the checkbox without issuing a command");
-        const auto deadline=state.i2c_gate_flash_until;
+        const auto deadline=state.advanced_view.gate_flash_until;
         for(int n=0;n<60;++n) frame(state);
-        check(ImGui::GetTime()>deadline && state.i2c_gate_flash_until==deadline,
+        check(ImGui::GetTime()>deadline && state.advanced_view.gate_flash_until==deadline,
             "gate flash expires after a finite interval without background work");
     }
     data.controller.fields.clear(); data.controller.stale=true; frame(state);

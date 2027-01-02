@@ -3,7 +3,9 @@
 // Decoding and editing of a synthetic VBIOS capture.
 #include "overrides/bios_fields.h"
 
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <initializer_list>
 
 #include "bios_fixture.h"
@@ -544,6 +546,108 @@ TEST(bios_core_clock_curve_lock) {
     other = image;
     other[kVfe + 2] = 30;
     CHECK(!offered(other));
+}
+
+// The core clock the equations of this image give, as the driver adds them up.
+double turing_clock(const Bytes& image, double speedo, double celsius, double uv, std::size_t index = 0) {
+    const std::size_t at = turing_equation_at(index);
+    const auto real = [&](std::size_t delta) { return static_cast<double>(f32(image, at + delta)); };
+    const std::function<double(std::size_t)> variable = [&](std::size_t which) {
+        const std::size_t row = turing_variable_at(which);
+        const double value = image[row] == 5   ? variable(image[row + 9]) * variable(image[row + 10])
+                             : image[row] == 3 ? celsius
+                             : image[row] == 2 ? uv
+                                               : speedo;
+        return std::min(std::max(value, static_cast<double>(f32(image, row + 1))), static_cast<double>(f32(image, row + 5)));
+    };
+    const auto other = [&](std::size_t delta) { return turing_clock(image, speedo, celsius, uv, image[at + delta]); };
+    const double x = variable(image[at + 1]);
+    const double value = image[at] == 1   ? real(11) + real(15) * x + real(19) * x * x
+                         : image[at] == 2 ? std::min(other(11), other(12))
+                         : x >= real(11)  ? other(15)
+                                          : other(16);
+    return std::min(std::max(value, real(3)), real(7)) +
+           (image[at + 2] == 0xFF ? 0 : turing_clock(image, speedo, celsius, uv, image[at + 2]));
+}
+
+TEST(bios_rtx_20_core_clock_without_temperature) {
+    const Json on{{kBoostLock, true}};
+    const Bytes image = turing_bios();
+    CHECK(editable(image, kBoostLock));
+    const Json offered = field(image, kBoostLock);
+    CHECK(offered["current"] == false && offered[kBoostOnly] == true && offered["crossbar_and_sys"] == true);
+    CHECK_EQ(offered["celsius"], 35);
+    const Bytes fixed = applied(image, plan_bios_edit(image, on));
+    CHECK(field(fixed, kBoostLock, "current") == true && field(fixed, kBoostLock, "capability") == "read-only");
+    // At every temperature it is the clock the BIOS gives at 35 degrees, for any chip and voltage.
+    for (const double speedo : {1900, 2147, 2400})
+        for (const double uv : {480000, 700000, 1000000, 1093750})
+            for (const double celsius : {0, 20, 35, 60, 95}) {
+                const double got = turing_clock(fixed, speedo, celsius, uv), wanted = turing_clock(image, speedo, 35, uv);
+                if (!CHECK(std::abs(got - wanted) < 0.01)) std::printf("  %g instead of %g\n", got, wanted);
+                CHECK_EQ(turing_clock(fixed, speedo, celsius, uv, 10), turing_clock(image, speedo, celsius, uv, 10));
+            }
+    CHECK(turing_clock(image, 2147, 80, 1000000) < turing_clock(fixed, 2147, 80, 1000000) - 50);
+    // Nothing outside those four equations changes.
+    for (std::size_t at = 0x1000; at < image.size(); ++at) {
+        const bool own = (at >= turing_equation_at(5) && at < turing_equation_at(6)) ||
+                         (at >= turing_equation_at(7) && at < turing_equation_at(10));
+        if (!own && !CHECK(fixed[at] == image[at])) break;
+    }
+
+    // Another BIOS has other numbers: its own temperature is taken.
+    Bytes other = image;
+    quadratic(other, 9, {1, 0xFF, -40, 0, {-40, 2, 0}});
+    CHECK_EQ(field(other, kBoostLock, "celsius"), 20);
+    quadratic(other, 9, {0, 0xFF, 0, 0, {0, 0, 0}});  // no correction for a cold chip: the lowest one
+    CHECK_EQ(field(other, kBoostLock, "celsius"), 0);
+    put_f32(other, turing_variable_at(1) + 1, 10);
+    CHECK_EQ(field(other, kBoostLock, "celsius"), 10);
+
+    // The crossbar and SYS clocks come along only where the BIOS makes them a share of the core clock.
+    other = image;
+    other[turing_program_at(0) + 13 + 3] = 0xFF;
+    CHECK(editable(other, kBoostLock));
+    CHECK_EQ(field(other, kBoostLock, "crossbar_and_sys"), false);
+
+    // What is not understood is not offered.
+    const auto refused = [](const Bytes& bytes, const char* why) {
+        const Json report = inspect_bios(bytes);
+        CHECK(field_of(report, kBoostLock).is_null());
+        if (!CHECK(report["diagnostics"].dump().find(why) != std::string::npos))
+            std::printf("  %s\n", report["diagnostics"].dump().c_str());
+    };
+    other = image;
+    other[turing_program_at(1) + 19] = 5;  // the memory starts from a part of the core clock
+    refused(other, "another clock or a voltage limit");
+    other = image;
+    other[kTuringRail + 5 + 9] = 9;  // or the lowest voltage does
+    refused(other, "another clock or a voltage limit");
+    other = image;
+    other[turing_equation_at(11) + 2] = 8;  // or an equation that no known table names
+    refused(other, "another clock or a voltage limit");
+    other = image;
+    put_f32(other, turing_variable_at(3) + 5, 200000);  // a product with a limit of its own
+    refused(other, "not understood");
+    other = image;
+    other[turing_equation_at(0) + 1] = 1;  // the temperature decides between two curves
+    put_f32(other, turing_equation_at(0) + 11, 50);
+    refused(other, "not understood");
+    other = image;
+    other[turing_variable_at(3) + 9] = 3;
+    refused(other, "refers to itself");
+    other = image;
+    other[kClocks + 9 + 11 * 2 + 1] = 0;
+    refused(other, "shares the programming");
+    other = image;
+    other[kVfe + 4] = 25;
+    refused(other, "unrecognized voltage equation layout");
+    other = image;
+    other[kClockProgramming + 2] = 14;
+    refused(other, "clock programming geometry");
+    other = image;
+    other[kClocks] = 0x40;  // another generation
+    CHECK(field(other, kBoostLock).is_null());
 }
 
 TEST(bios_crossbar_and_sys_clock_curve_lock) {

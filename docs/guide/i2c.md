@@ -27,7 +27,7 @@ empty scan is a normal result.
 
 ## Connect
 
-1. Tick **I2C rail**. This alone does not touch the bus.
+1. Turn on **XOC + Rail + I2C**. This alone does not touch the bus.
 2. **IC to scan** is preselected from the board maker in the card's BIOS (Galax, ASUS, EVGA, MSI).
    Such a scan starts with that controller and goes on to the others if it is not there. A controller
    you choose yourself is the only one searched.
@@ -37,8 +37,8 @@ empty scan is a normal result.
 4. If several candidates answer, select one.
 
 **Auto connect** does this by itself each time a card opens: it tries the remembered route, then the
-controllers known for the board maker, and searches no further. It only reads, so **I2C rail** still has
-to be ticked before a voltage can be changed. Druta remembers the choice.
+controllers known for the board maker, and searches no further. It only reads, so **XOC + Rail + I2C** still has
+to be on before a voltage can be changed. Druta remembers the choice.
 
 **Advanced routing** (Focused: on the **Voltage** page) probes a port and address you type in.
 
@@ -55,7 +55,7 @@ stored request. The voltage shown beside it comes from the controller and is not
 a calibrated measurement.
 
 **Release / restore captured state** puts back what Druta found when it
-connected. Turning off **I2C rail** and closing Druta do the same. If the restore
+connected. Turning off **XOC + Rail + I2C** and closing Druta do the same. If the restore
 fails, Druta stays open and offers it again. When it fails twice in a row, Druta
 asks whether to close anyway.
 

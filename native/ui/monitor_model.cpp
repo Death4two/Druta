@@ -4,6 +4,7 @@
 #include "translations.h"
 #include "clock_monitor_model.h"
 #include "pascal_clock_table.h"
+#include "radeon_backend.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -118,6 +119,7 @@ MonitorReading typed_counter(const SessionSnapshot& s, const char* label, const 
 }
 MemoryClockText memory_clock_text(const LiveData& data, std::optional<double> reported) {
     if (!reported || !std::isfinite(*reported)) return {"--", {}};
+    if (data.radeon) return {std::to_string(std::llround(*reported)), {}}; // AMD's driver gives the real clock
     char rate[64]{}; std::snprintf(rate, sizeof(rate), "%.2f Gbps", *reported * 2 / 1000.0);
     const std::string type = data.memory_type + " \xC2\xB7 " + rate;
     char value[64]{};
@@ -130,6 +132,15 @@ MemoryClockText memory_clock_text(const LiveData& data, std::optional<double> re
     }
     std::snprintf(value, sizeof(value), "%.0f", *reported);
     return {value, type + tr(" (raw)")};
+}
+RealClock radeon_clock(const SessionSnapshot& s, int sensor) {
+    RealClock out;
+    if (!s.data.radeon) return out;
+    const auto found = s.data.radeon->sensors.find(sensor);
+    if (found == s.data.radeon->sensors.end()) return out;
+    out.mhz = found->second;
+    out.freshness = s.paused || !s.data.telemetry_valid ? MonitorFreshness::stale : MonitorFreshness::current;
+    return out;
 }
 MonitorModel build_monitor_model(const SessionSnapshot& s, bool classic) {
     const auto& t=s.data.telemetry; MonitorModel m;
@@ -151,6 +162,11 @@ MonitorModel build_monitor_model(const SessionSnapshot& s, bool classic) {
         scalar(s,"VCORE",DC_T_VCORE_MV,t.vcore_mv,"mV",classic?0:2)};
     const char* keys[]={"core","xbar","mem","edge","hot","pwr","vcore"};
     for(size_t i=0;i<std::size(keys);++i)m.tiles[i].key=keys[i];
+    for(const auto& [sensor,key,label]:{std::tuple{pmlog::soc_clock,"soc","SOCCLK"},std::tuple{pmlog::fabric_clock,"fclk","FCLK"}})
+        if(const auto clock=radeon_clock(s,sensor);clock.mhz){
+            MonitorReading r;r.key=key;r.label=label;r.unit="MHz";r.text=number(*clock.mhz,0);r.freshness=clock.freshness;
+            m.tiles.push_back(std::move(r));
+        }
     if(const auto power=board_power(s);power.percent){
         auto& tile=m.tiles[5];
         tile.freshness=power.freshness;
@@ -247,6 +263,11 @@ MonitorModel build_monitor_model(const SessionSnapshot& s, bool classic) {
         }
     }
     state.readings.insert(state.readings.begin(),moved.begin(),moved.end());
+    if(s.data.radeon)if(const auto found=s.data.radeon->sensors.find(pmlog::temp_memory);found!=s.data.radeon->sensors.end()){
+        MonitorReading r;r.label="Memory temperature";r.unit="C";r.text=std::to_string(found->second);
+        r.freshness=s.paused||!s.data.telemetry_valid?MonitorFreshness::stale:MonitorFreshness::current;
+        state.readings.push_back(std::move(r));
+    }
     for(uint32_t i=0;i<std::min(t.fan_count,uint32_t{32});++i) {
         const auto& f=t.fans[i]; const auto prefix=tr("Fan ")+std::to_string(i);
         const auto duty_fresh=s.paused || (s.fan_duty_stale_mask&(UINT32_C(1)<<i))?MonitorFreshness::stale:MonitorFreshness::current;

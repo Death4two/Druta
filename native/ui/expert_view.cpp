@@ -421,19 +421,19 @@ void show_details(const ExpertProfile& p) {
 }
 
 struct ReviewModes {
-    bool xoc_matches;
+    bool xoc_ready;
     bool rail_ready;
 };
 
 ReviewModes review_modes(ExpertView& e, const SessionSnapshot& s) {
     const auto& profile = e.staged->profile;
-    const bool xoc_matches = s.data.xoc_known && s.data.xoc_enabled == profile.xoc;
+    const bool xoc_ready = !profile.xoc || (s.data.xoc_known && s.data.xoc_enabled);
     const bool rail_ready = !profile.changes_rails() || (s.data.rail_mode_known && s.data.rail_mode_enabled);
-    if (e.checked && (!xoc_matches || !rail_ready)) {
+    if (e.checked && (!xoc_ready || !rail_ready)) {
         e.checked.reset();
         e.status = "Session mode changed. Run preflight again.";
     }
-    return {xoc_matches, rail_ready};
+    return {xoc_ready, rail_ready};
 }
 
 void show_review(ViewState& view, bool busy, ReviewModes modes) {
@@ -442,35 +442,17 @@ void show_review(ViewState& view, bool busy, ReviewModes modes) {
     const auto& request = *e.staged;
     const auto* hold = hold_write_blocker(s.data.tuning);
     if (request.override_mismatch) ImGui::TextColored(gold, tr("Device ID override for this load only"));
-    const auto [xoc_matches, rail_ready] = modes;
-    const auto mode = [&](const char* label, Command::Operation op, bool known, bool enabled) {
-        ImGui::BeginDisabled(busy || !known || (!view.controls_unlocked && !enabled));
-        if (ImGui::Checkbox(label, &enabled)) {
-            Command c;
-            c.operation = op;
-            c.enabled = enabled;
-            view.commands.push_back(c);
-            e.checked.reset();
-            e.status.clear();
-        }
-        ImGui::EndDisabled();
-    };
-    mode(tr("XOC session mode"), Command::Operation::set_xoc, s.data.xoc_known, s.data.xoc_enabled);
-    if (request.profile.changes_rails()) {
-        same_line_if_fits(px(130));
-        mode(tr("Rail limits"), Command::Operation::set_rail_mode, s.data.rail_mode_known, s.data.rail_mode_enabled);
+    const auto [xoc_ready, rail_ready] = modes;
+    if (!xoc_ready || !rail_ready) {
+        draw_limits_switch(s, view.controls_unlocked, view.appearance, view.limits, 0, true);
+        ImGui::TextWrapped("%s", (!xoc_ready && !s.data.xoc_known) || (!rail_ready && !s.data.rail_mode_known)
+            ? tr("This card does not report the mode this profile needs. Refresh the GPU and try again.")
+            : tr("This profile needs XOC + Rail + I2C. Undo does not turn it off again."));
     }
-    same_line_if_fits(px(230));
-    ImGui::TextDisabled(tr("Undo keeps session modes."));
-    if (!s.data.xoc_known) ImGui::TextWrapped(tr("XOC state is unavailable. Refresh the GPU and try again."));
-    else if (!xoc_matches) ImGui::TextWrapped(tr("Turn XOC %s to match this profile. XOC expands the session's request ranges."),
-        request.profile.xoc ? tr("on") : tr("off"));
-    if (!rail_ready) ImGui::TextWrapped(s.data.rail_mode_known ?
-        tr("Enable Rail limits for preflight, Apply and Undo.") : tr("Rail limits mode is unavailable. Refresh the GPU and try again."));
     if (hold) ImGui::TextWrapped("%s", tr(hold));
     if (!view.controls_unlocked) ImGui::TextWrapped(tr("Unlock tuning controls to apply this profile."));
     if (!e.status.empty()) ImGui::TextWrapped("%s", tr(e.status.c_str()));
-    ImGui::BeginDisabled(busy || !xoc_matches || !rail_ready || hold);
+    ImGui::BeginDisabled(busy || !xoc_ready || !rail_ready || hold);
     if (ImGui::Button(tr("Preflight"))) {
         e.checked.reset();
         view.profile_catalog_intents.push_back({ProfileCatalogIntent::Operation::preflight, {}, {}, {}, {}, e.staged});

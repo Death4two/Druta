@@ -1,9 +1,11 @@
 /* Druta - Copyright (C) 2026 Thermetery Technology Co Limited
  * SPDX-License-Identifier: GPL-3.0-or-later */
-// Headless UI contract test. Link advanced_view.cpp, risk_policy.cpp and the
+// Headless UI contract test. Link advanced_view.cpp, limits_switch.cpp and the
 // pinned ImGui library. No backend implementation, Session worker, DLL, GPU or
 // external profile file is opened. All checks execute in Release builds.
 #include "advanced_view.h"
+#include "appearance.h"
+#include "limits_switch.h"
 #include "session.h"
 #include "policy_workspace.h"
 #include "imgui.h"
@@ -66,6 +68,8 @@ SessionSnapshot snapshot() {
 struct Harness {
     SessionSnapshot s = snapshot();
     AdvancedViewState state;
+    Appearance prefs;
+    LimitsFollow follow;
     bool unlocked = false;
     std::vector<Command> commands;
 
@@ -83,7 +87,8 @@ struct Harness {
         ImGui::SetNextWindowSize({width, 1000});
         ImGui::Begin(window_name, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoResize);
         if (capture) ImGui::LogToBuffer();
-        draw_mode_bar(s, unlocked, true, commands, false, {}, &state);
+        draw_unlock_switch(unlocked, true, false);
+        draw_limits_switch(s, unlocked, prefs, follow, state.gate_flash_until);
         ImGui::BeginChild("advanced-body", {0, 0});
         auto* body = ImGui::GetCurrentWindow();
         // Focused normally collapses large groups. Tests explicitly expand
@@ -125,100 +130,49 @@ struct Harness {
     }
 };
 
-void mode_intents_and_risk(bool verbose) {
-    Harness h; h.s.data.rail_mode_enabled=false;
+// One switch for XOC, rail limits and I2C. It asks the first time only, and no risk text stands beside it.
+void limits_switch_asks_once(bool verbose) {
+    Harness h; h.s.data.xoc_enabled = h.s.data.rail_mode_enabled = h.s.data.i2c.gate = false; h.s.data.i2c.available = true;
+    using Limits = Appearance::Limits;
+    const auto question = []() -> ImGuiWindow* {
+        for (auto* window : ImGui::GetCurrentContext()->Windows)
+            if (window->Active && std::string(window->Name).find("XOC, rail limits and I2C") != std::string::npos) return window;
+        return nullptr;
+    };
+    const auto answer = [&](const char* label) {
+        h.frame(verbose); auto* window = question(); check(window != nullptr, "the question is open");
+        if (window) ImGui::ActivateItemByID(window->GetID(label));
+        h.frame(verbose); h.frame(verbose);
+    };
     h.frame(verbose);
-    h.activate("XOC", verbose);
-    h.activate("Rail limits", verbose);
-    check(h.commands.empty(), "locked controls cannot turn on XOC or rail mode");
+    h.activate(limits_switch_label, verbose); h.frame(verbose);
+    check(!question() && h.prefs.limits == Limits::unasked && !h.follow.next(h.s), "locked controls cannot turn the switch on");
     h.activate("Unlock controls", verbose);
     check(h.unlocked && h.commands.empty(), "unlock changes only local UI state");
-    h.activate("XOC", verbose);
-    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::set_xoc
-        && h.commands[0].enabled, "XOC click queues one explicit enable intent");
-    check(!h.s.data.xoc_enabled, "mode intent does not optimistically change configured state");
-    h.commands.clear();
-    h.activate("Rail limits", verbose);
-    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::set_rail_mode
-        && h.commands[0].enabled, "rail-mode click queues its own explicit intent");
-    h.commands.clear();
-    h.s.data.xoc_enabled = h.s.data.rail_mode_enabled = true; // A verified later snapshot.
-    auto risk = session_risk(h.s.data);
-    check(risk.band == RiskBand::red && !risk.incomplete, "confirmed XOC plus writable rail mode is RED");
-    h.s.data.telemetry_valid = false;
-    h.s.data.telemetry_error = "Transient sensor read failure";
-    for (auto& row : h.s.data.advanced_controls) row.state.availability = Availability::transient;
-    const auto text = h.frame(verbose);
-    risk = session_risk(h.s.data);
-    check(risk.band == RiskBand::red && text.find("RED") != std::string::npos,
-        "transient telemetry does not erase established mode risk or its displayed RED band");
-    h.unlocked = false;
-    h.activate("XOC", verbose);
-    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::set_xoc
-        && !h.commands[0].enabled, "XOC OFF remains reachable while controls are locked");
-    h.commands.clear();
-    h.activate("Rail limits", verbose);
-    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::set_rail_mode
-        && !h.commands[0].enabled, "rail mode OFF remains reachable while controls are locked");
-    h.commands.clear();
-    check(session_risk(h.s.data).band == RiskBand::red, "unconfirmed OFF intent cannot remove the reported armed state");
-    h.s.data.rail_writable_known = false;
-    risk = session_risk(h.s.data);
-    check(risk.incomplete && risk.band != RiskBand::green, "unknown direct-writer capability remains uncertainty rather than GREEN");
-    h.s.data.xoc_known = false;
-    h.unlocked = true;
-    h.activate("XOC", verbose);
-    check(h.commands.empty(), "never-established XOC state cannot be toggled speculatively");
-}
-
-void weighted_mode_labels_and_lock(bool verbose) {
-    Harness h;
-    struct Case { bool xoc, rails, i2c; const char* label; unsigned score; };
-    const Case cases[] = {
-        {false, false, false, "GREEN / 0 pts", 0},
-        {true, false, false, "YELLOW / 1 pt", 1},
-        {false, true, false, "AMBER / 2 pts", 2},
-        {true, true, false, "RED / 3 pts", 3},
-        {false, false, true, "RED / 3 pts", 3},
-        {true, false, true, "CRIMSON / 4 pts", 4},
-        {false, true, true, "CRIMSON / 5 pts", 5},
-        {true, true, true, "CRIMSON / 6 pts", 6},
-    };
-    for (const auto& c : cases) {
-        h.s.data.xoc_enabled = c.xoc;
-        h.s.data.rail_mode_enabled = c.rails;
-        h.s.data.i2c.gate = c.i2c;
-        h.s.data.i2c.status.capable = c.i2c;
-        h.unlocked = true;
-        auto text = h.frame(verbose);
-        check(text.find(c.label) != std::string::npos && session_risk(h.s.data).score == c.score,
-            "unlocked mode bar displays weighted COLOR / points for each feature combination");
-        h.unlocked = false;
-        text = h.frame(verbose);
-        check(text.find(c.score ? c.label : "LOCKED") != std::string::npos,
-            "locking shows neutral LOCKED only at zero and preserves active feature risk labels");
+    h.activate(limits_switch_label, verbose);
+    answer("Cancel");
+    check(!question() && h.prefs.limits == Limits::unasked && !h.prefs.changed && !h.follow.next(h.s), "Cancel leaves everything off");
+    h.activate(limits_switch_label, verbose);
+    answer("I agree, turn on");
+    check(!question() && h.prefs.limits == Limits::on && h.prefs.changed && h.follow.wanted(), "the answer is saved");
+    const auto first = h.follow.next(h.s);
+    check(first && first->operation == Command::Operation::set_xoc && first->enabled, "and the modes are turned on");
+    h.s.data.xoc_enabled = h.s.data.rail_mode_enabled = h.s.data.i2c.gate = true;
+    for (const bool unlocked : {true, false}) {
+        h.unlocked = unlocked;
+        const auto text = h.frame(verbose);
+        for (const char* band : {"GREEN", "YELLOW", "AMBER", "RED /", "CRIMSON", "risk", " pts"})
+            check(text.find(band) == std::string::npos, "no risk text with every mode on");
     }
+    h.activate(limits_switch_label, verbose);
+    check(h.prefs.limits == Limits::off && !h.follow.wanted(), "it can be turned off while controls are locked");
+    const auto off = h.follow.next(h.s);
+    check(off && off->operation == Command::Operation::i2c_gate && !off->enabled, "which turns the modes off");
     h.s.data.xoc_enabled = h.s.data.rail_mode_enabled = h.s.data.i2c.gate = false;
-    h.s.data.i2c.status = {};
-    h.s.data.i2c.status.recovery_pending = true;
-    h.s.data.i2c.status.stale = true;
-    h.s.data.telemetry_valid = false;
-    h.s.data.telemetry_error = "Temporary telemetry read failure";
-    auto text = h.frame(verbose);
-    check(text.find("RED / 3 pts") != std::string::npos && session_risk(h.s.data).score == 3,
-        "locked recovery-pending I2C ownership retains RED despite gate off, stale reads and missing capability");
-    h.s.data.i2c.status.recovery_pending = false;
-    h.s.data.i2c.status.owned = true;
-    text = h.frame(verbose);
-    check(text.find("RED / 3 pts") != std::string::npos,
-        "owned I2C request keeps its risk visible while controls are locked");
-    h.s.data.i2c.status = {};
-    h.s.data.xoc_known = false;
-    h.unlocked = true;
-    text = h.frame(verbose);
-    check(text.find("UNKNOWN") != std::string::npos && text.find("GREEN / 0 pts") == std::string::npos,
-        "incomplete zero score displays UNKNOWN instead of implying established GREEN");
-    check(h.commands.empty(), "rendering weighted mode and lock states dispatches no commands");
+    h.follow.next(h.s); h.unlocked = true; h.frame(verbose);
+    h.activate(limits_switch_label, verbose); h.frame(verbose);
+    check(!question() && h.prefs.limits == Limits::on && h.follow.wanted(), "turning it on again does not ask");
+    check(h.commands.empty(), "the switch itself sends no command");
 }
 
 void exact_row_commands(bool verbose) {
@@ -384,7 +338,8 @@ void disconnected_busy_opening() {
         h.s.data.connected = block != 0;
         h.s.busy = block == 1;
         h.s.opening = block == 2;
-        h.activate("XOC"); h.activate("Rail limits");
+        h.activate(limits_switch_label);
+        check(h.prefs.limits == Appearance::Limits::unasked && !h.prefs.changed, "a busy or absent session keeps the switch as it is");
         h.activate_row("advanced-offsets", key, "Apply");
         h.activate_row("advanced-offsets", key, "Stock");
         h.activate("Undo hardware write");
@@ -472,7 +427,7 @@ void rail_gate_blocks_and_flashes() {
     io.AddMousePosEvent(body->Pos.x+rect.Min.x+rect.GetWidth()*0.7f,body->Pos.y+rect.GetCenter().y);
     io.AddMouseButtonEvent(0,true); h.frame(false,true,900);
     io.AddMouseButtonEvent(0,false); h.frame(false,true,900);
-    check(h.commands.empty() && !h.state.drafts[3000].dirty && h.state.rail_gate_flash_until>ImGui::GetTime(),
+    check(h.commands.empty() && !h.state.drafts[3000].dirty && h.state.gate_flash_until>ImGui::GetTime(),
         "disabled rail slider flashes its gate without editing or dispatching");
     h.s.data.rail_mode_enabled=true; h.frame(false,true,900);
     io.AddMouseButtonEvent(0,true); h.frame(false,true,900);
@@ -493,7 +448,7 @@ void xoc_gate_blocks_and_flashes() {
     io.AddMousePosEvent(body->Pos.x+rect.Min.x+rect.GetWidth()*0.7f,body->Pos.y+rect.GetCenter().y);
     io.AddMouseButtonEvent(0,true); h.frame(false,true,900);
     io.AddMouseButtonEvent(0,false); h.frame(false,true,900);
-    check(h.commands.empty() && !h.state.drafts[key].dirty && h.state.xoc_gate_flash_until>ImGui::GetTime(),
+    check(h.commands.empty() && !h.state.drafts[key].dirty && h.state.gate_flash_until>ImGui::GetTime(),
         "XOC-gated MSVDD slider flashes XOC without editing or dispatching");
     h.activate_row("advanced-offsets",key,"Stock");
     check(h.commands.size()==1 && h.commands[0].operation==Command::Operation::stock,
@@ -943,7 +898,7 @@ void classic_rail_labels_and_soft_gate() {
     };
     h.state.drafts[3000].value = 1001; h.state.drafts[3000].dirty = true;
     activate(3000, "Apply");
-    check(h.commands.empty() && h.state.rail_gate_flash_until > ImGui::GetTime(), "Apply with Rail limits off flashes the gate and writes nothing");
+    check(h.commands.empty() && h.state.gate_flash_until > ImGui::GetTime(), "Apply with Rail limits off flashes the gate and writes nothing");
     activate(3001, "Initial");
     check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock && h.commands[0].rail && h.commands[0].rail->field == 1,
         "Initial stays available with Rail limits off");
@@ -954,7 +909,7 @@ void classic_rail_labels_and_soft_gate() {
         const auto seed = ImHashData(&key, sizeof(key), body->GetID("daily-rail-controls"));
         ImGui::ActivateItemByID(ImHashStr(label, 0, seed)); classic_rails(h);
         const auto rect = body->NavRectRel[ImGuiNavLayer_Main]; ImGui::ClearActiveID(); classic_rails(h);
-        h.commands.clear(); h.state.rail_gate_flash_until = 0; h.state.drafts[key].dirty = false;
+        h.commands.clear(); h.state.gate_flash_until = 0; h.state.drafts[key].dirty = false;
         auto& io = ImGui::GetIO();
         io.AddMousePosEvent(body->Pos.x + rect.GetCenter().x, body->Pos.y + rect.GetCenter().y);
         io.AddMouseButtonEvent(0, true); classic_rails(h);
@@ -962,19 +917,19 @@ void classic_rail_labels_and_soft_gate() {
     };
     h.state.drafts[3002] = {};
     click(3002, "##slider");
-    check(h.state.drafts[3002].dirty && h.commands.empty() && h.state.rail_gate_flash_until == 0,
+    check(h.state.drafts[3002].dirty && h.commands.empty() && h.state.gate_flash_until == 0,
         "a click on a live rail-limit slider edits the draft without flashing the gate");
     click(3002, "##value");
-    check(h.commands.empty() && h.state.rail_gate_flash_until == 0, "a click on a live rail-limit input does not flash the gate");
+    check(h.commands.empty() && h.state.gate_flash_until == 0, "a click on a live rail-limit input does not flash the gate");
     click(3002, "Initial");
-    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock && h.state.rail_gate_flash_until == 0,
+    check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock && h.state.gate_flash_until == 0,
         "Initial restores with Rail limits off without flashing the gate");
     click(3002, "Apply");
-    check(h.commands.empty() && h.state.rail_gate_flash_until > ImGui::GetTime(), "a mouse click on Apply still flashes the gate");
+    check(h.commands.empty() && h.state.gate_flash_until > ImGui::GetTime(), "a mouse click on Apply still flashes the gate");
     ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX); classic_rails(h);
     h.commands.clear();
     // XOC off: the MSVDD offset Apply stays refused, its Stock escape remains.
-    h.s.data.xoc_enabled = false; h.state.rail_gate_flash_until = 0; h.state.xoc_gate_flash_until = 0;
+    h.s.data.xoc_enabled = false; h.state.gate_flash_until = 0;
     activate(1204, "Apply");
     check(h.commands.empty(), "MSVDD Apply stays XOC-gated");
     activate(1204, "Stock");
@@ -1027,10 +982,10 @@ void classic_rail_hold_refuses_without_flash() {
     h.s.data.tuning.owned = h.s.data.tuning.confirmed = true;
     h.state.drafts[3000].value = 1001; h.state.drafts[3000].dirty = true;
     activate(3000, "Apply"); activate(3001, "Initial");
-    check(h.commands.empty() && h.state.rail_gate_flash_until == 0, "a hold refuses rail Apply and Initial without flashing Rail limits");
+    check(h.commands.empty() && h.state.gate_flash_until == 0, "a hold refuses rail Apply and Initial without flashing Rail limits");
     h.s.data.tuning = {};
     activate(3000, "Apply");
-    check(h.commands.empty() && h.state.rail_gate_flash_until > ImGui::GetTime(), "with no hold, Apply with Rail limits off flashes the gate again");
+    check(h.commands.empty() && h.state.gate_flash_until > ImGui::GetTime(), "with no hold, Apply with Rail limits off flashes the gate again");
     activate(3001, "Initial");
     check(h.commands.size() == 1 && h.commands[0].operation == Command::Operation::stock && h.commands[0].rail,
         "with no hold, Initial restores with Rail limits off");
@@ -1218,10 +1173,8 @@ int main() {
     unsigned char* pixels = nullptr; int width = 0, height = 0;
     io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
     try {
-        mode_intents_and_risk(false);
-        mode_intents_and_risk(true);
-        weighted_mode_labels_and_lock(false);
-        weighted_mode_labels_and_lock(true);
+        limits_switch_asks_once(false);
+        limits_switch_asks_once(true);
         exact_row_commands(false);
         exact_row_commands(true);
         draft_lifetime_and_layout();

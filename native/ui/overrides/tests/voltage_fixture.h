@@ -145,6 +145,14 @@ struct VoltageRig {
         control[at + 0x78] = 1;
         control[at + 0x79] = 3;
     }
+    void quadratic(int row, const Bytes& image, std::size_t at) {  // from an RTX 20 BIOS
+        define(row, 3, image[at + 2] == 0xFF ? 0xFFFF : image[at + 2]);
+        info[info_at(row) + 0x6D] = image[at + 1];
+        info[info_at(row) + 0x6E] = image[at + 23];
+        for (const auto& [to, from] : {std::pair<std::size_t, std::size_t>{4, 3}, {8, 7}, {0x10, 11}, {0x14, 15}, {0x18, 19}})
+            std::copy_n(image.begin() + static_cast<std::ptrdiff_t>(at + from), 4,
+                        control.begin() + static_cast<std::ptrdiff_t>(control_at(row) + to));
+    }
     // Decides between two others by the value of a variable.
     void compare(int row, std::uint8_t variable) {
         define(row, 1, 0xFFFF);

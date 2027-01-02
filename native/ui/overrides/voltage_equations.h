@@ -41,6 +41,9 @@ Json equation_digest(const Json& observation);
 // observation with other variables read: inputs is [{"equation", "term", "variable", "locked"}], where term
 // counts the terms of a polynomial and -1 is the equation's own variable. variable becomes locked.
 Json move_equation_inputs(const Json& observation, const Json& inputs);
+// observation with quadratic equations replaced: rows is [{"equation", "minimum", "maximum", "variable",
+// "coefficients", "locked_variable", "locked"}]. The loaded rows must be the ones the BIOS has; their limits stay.
+Json rewrite_equations(const Json& observation, const Json& rows);
 
 // The typed definition of one loaded row, which must be a present and understood row of this kind.
 Json equation_row(EquationEdit edit, const Json& observation, const Json& index);

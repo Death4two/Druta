@@ -159,6 +159,7 @@ std::string detail_of(const std::string& key, const Json& record) {
                                          "input may also change calculated voltage limits on linked rails.");
         return out;
     }
+    if (member(record, kBoostOnly) == true) return tr(kBoostOnlyText);
     for (const Detail& one : kDetails)
         if (starts_with(key, one.prefix)) return tr(one.text);
     return tr(string_of(member(record, "detail")).c_str());

@@ -65,6 +65,8 @@ std::wstring elevated_relaunch_parameters(const std::vector<std::wstring>& argum
 std::wstring second_window_command(const std::wstring& executable, const AppTarget& target, bool classic);
 std::vector<BundledNotice> load_bundled_notices(const std::wstring& directory);
 void draw_app_actions_menu(ViewState& state);
+// When the user wants the last loaded slot at sign-in: asks for the selected profile, if one of the slots holds it.
+bool follow_startup_profile(ViewState& state);
 // Focused can end the line with controls of its own, `end_width` wide.
 void draw_classic_profile_bar(ViewState& state, float end_width = 0, const std::function<void()>& draw_end = {});
 void draw_app_actions_windows(ViewState& state);

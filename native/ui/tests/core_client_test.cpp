@@ -1880,7 +1880,7 @@ TEST_NOINLINE void clock_batch_tests(CoreApi api) {
     const auto complete = client->execute(all);
     const std::vector<std::pair<int64_t, double>> expected{{1,-45},{1,0},{5,-45},{5,0}};
     CHECK(complete.ok && complete.steps.size() == 2 && dispatched == expected);
-    CHECK(complete.message.find("Enable XOC") != std::string::npos);
+    CHECK(complete.message.find("Turn on XOC + Rail + I2C") != std::string::npos);
     const auto steady = dispatched;
     CHECK(client->execute(all).steps.empty() && dispatched == steady);
     client->close();

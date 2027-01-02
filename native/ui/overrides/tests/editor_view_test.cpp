@@ -86,7 +86,7 @@ public:
         }
         ImGui::PopID();
         ImGui::LogToBuffer();
-        if (limits) draw_bios_limits(editor, actions, compact);
+        if (limits) draw_bios_limits(editor, actions, compact, boost_only);
         else draw_editor(editor, actions);
         text = context_->LogBuffer.c_str();
         ImGui::LogFinish();
@@ -116,6 +116,7 @@ public:
     std::string text;
     bool limits = false;  // the short table instead of the full list
     bool compact = false;  // as on Focused's Daily page
+    bool boost_only = false;  // as for an RTX 20 card
     float wide = 1200;
 
 private:
@@ -353,6 +354,39 @@ TEST(editor_view_quiet_only_for_its_own_read) {
     window.editor.set_data(read_result(1));
     window.frame(kRead);
     CHECK_EQ(quiet, (std::vector<bool>{true, false}));
+}
+
+TEST(editor_view_rtx_20_offers_temp_boost_alone) {
+    const auto card = [](bool on, Json receipt = nullptr) {
+        EditorData data = read_result(2);
+        data.inspection["fields"].push_back(
+            {{"key", kBoostLock}, {"label", "Temp Boost"}, {"group", "Core clock curve"}, {"units", "enabled"},
+             {"current", on}, {"mask", 1}, {"capability", on ? "read-only" : "editable"}, {"reason", ""}, {kBoostOnly, true}});
+        data.receipt = std::move(receipt);
+        return data;
+    };
+    for (const bool compact : {false, true}) {
+        Window window;
+        window.limits = window.boost_only = true;
+        window.compact = compact;
+        window.actions.lock_max = [] {};
+        window.editor.set_data(read_result(2));
+        window.frame();
+        CHECK(window.shows("so Temp Boost is not available") && !window.shows("[ Temp Boost"));
+        window.editor.set_data(card(false));
+        window.frame();
+        CHECK(window.shows("[ Temp Boost") && !window.shows("Boost Lock+") && !window.shows("Warning: this messes"));
+        CHECK(!window.shows("Highest possible") && !window.shows("not available"));  // no table of limits
+        window.frame("Temp Boost");
+        CHECK_EQ(window.calls, Calls{R"(prepare {"changes":{"core_curve.boost_lock":true},"temperature_only":true})"});
+        window.editor.set_data(card(true, {{"id", "temp"}, {"state", "active"}, {kOneStart, true}, {kTemperatureOnly, true},
+                                           {"changes", {{kBoostLock, true}}}}));
+        window.frame();
+        CHECK(window.shows("Turn off Temp Boost") && !window.shows("Lock maximum clock") && !window.shows("Keep clock steady"));
+        window.frame("Turn off Temp Boost");
+        window.frame();
+        CHECK(window.open(kRestoreTitle));
+    }
 }
 
 TEST(editor_view_boost_lock_is_one_button) {

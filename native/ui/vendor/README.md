@@ -39,7 +39,15 @@ checksum file itself.
   `smooth` and `gzip` (with its bundled zlib). The UI builds the modules listed
   in `../freetype_config/druta_ftmodule.h`.
 
-Demos, example applications, additional renderers, SDKs and prebuilt binaries
+## InpOut driver
+
+`inpout/inpoutx64.sys` is the one prebuilt binary: the 64-bit kernel driver (file version 1.2) of
+[InpOut](https://www.highrez.co.uk/downloads/inpout32/) 1.5.0.1, MIT. It is the unchanged resource inside
+that package's `inpoutx64.dll` (SHA-256
+`5f27ed4d5cd58a1ee23deeb802e09e73f3a1d884ce2135f6e827f67b171269e7`), with its authors' signature. It cannot
+be rebuilt here, because Windows loads only a signed driver. Only 64-bit builds carry it.
+
+Demos, example applications, additional renderers, SDKs and other prebuilt binaries
 are not included. Selecting these source revisions does not itself qualify
 the resulting executable for Windows Vista/7; toolchain/import audits and
 actual target-OS testing remain separate acceptance work.

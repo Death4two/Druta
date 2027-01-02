@@ -33,7 +33,7 @@ Json read(dc_gpu* gpu) {
 }
 Json plan(dc_gpu* gpu, const Image& image, const Json& changes) {
     if (!changes.contains(kBoostLock)) return Json::object();
-    const Json equations = core_curve_moves_inputs(image.inspection) ? read_equations(gpu) : Json();
+    const Json equations = core_curve_changes_equations(image.inspection) ? read_equations(gpu) : Json();
     return core_curve_contract(read_model_inputs(gpu), equations, image.inspection, changes);
 }
 bool is_digest(const Json& value) {
@@ -64,20 +64,21 @@ std::vector<std::string> verify(const Json& observation, const Json& saved, bool
                                 "expected ones");
     if (const Json& equations = member(saved, "equations"); !equations.is_null())
         require(member(observation, "equations") == member(equations, restore ? "before" : "after"),
-                "The crossbar and SYS clock equations the driver loaded differ from the expected ones");
+                "The clock equations the driver loaded differ from the expected ones");
     return {kBoostLock};
 }
 
 }  // namespace
 
-bool core_curve_moves_inputs(const Json& inspection) {
-    return !member(field_of(inspection, kBoostLock), "moved_inputs").empty();
+bool core_curve_changes_equations(const Json& inspection) {
+    const Json field = field_of(inspection, kBoostLock);
+    return !empty(member(field, "moved_inputs")) || !empty(member(field, "rewritten_equations"));
 }
 
 namespace {
 Json limits_contract(const Json& slot, const Json& before, const Json& inspection) {
     const Json& limited = member(field_of(inspection, kBoostLock), "limited_variables");
-    require(limited.is_array() && !limited.empty(), "This BIOS has no understood core clock temperature limits");
+    require(limited.is_array() && (!limited.empty() || core_curve_changes_equations(inspection)), "This BIOS has no understood core clock temperature limits");
     Json after = before;
     for (const Json& one : limited) {
         const std::string index = std::to_string(one.at("index").get<int>());
@@ -94,10 +95,12 @@ Json core_curve_contract(const Json& capture, const Json& equations, const Json&
     if (!changes.contains(kBoostLock)) return Json::object();
     require(changes[kBoostLock] == true, "Boost Lock+ is turned off by restoring the previous registry settings");
     Json contract = limits_contract(member(capture, "slot"), limits_of(capture), inspection);
-    if (core_curve_moves_inputs(inspection)) {
+    if (core_curve_changes_equations(inspection)) {
         require(member(member(equations, "identity"), "slot") == contract["slot"],
                 "The core clock curve belongs to another GPU", Fault::identity);
-        const Json moved = move_equation_inputs(equations, field_of(inspection, kBoostLock)["moved_inputs"]);
+        const Json field = field_of(inspection, kBoostLock);
+        const Json moved = rewrite_equations(move_equation_inputs(equations, member(field, "moved_inputs")),
+                                             member(field, "rewritten_equations"));
         contract["equations"] = {{"before", equation_digest(equations)}, {"after", equation_digest(moved)}};
     }
     return contract;
@@ -106,13 +109,16 @@ Json core_curve_contract(const Json& capture, const Json& equations, const Json&
 Json core_curve_contract_above(dc_gpu* gpu, const Json& inspection, const Json& loaded, bool equations_kept) {
     Json contract;
     if (loaded.is_null()) {
-        const Json equations = core_curve_moves_inputs(inspection) ? read_equations(gpu) : Json();
+        const Json equations = core_curve_changes_equations(inspection) ? read_equations(gpu) : Json();
         contract = core_curve_contract(read_model_inputs(gpu), equations, inspection, {{kBoostLock, true}});
     } else {
         contract = limits_contract(member(loaded, "slot"), member(loaded, "before"), inspection);
         if (loaded.contains("equations")) contract["equations"] = loaded["equations"];
     }
-    if (!equations_kept) contract.erase("equations");
+    if (!equations_kept) {
+        require(contract["before"] != contract["after"], "Apply this change first, then turn on Temp Boost");
+        contract.erase("equations");
+    }
     return contract;
 }
 

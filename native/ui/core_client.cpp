@@ -1927,7 +1927,7 @@ class Client final : public IBackend {
         const auto binding = advanced_binding(id, before.advanced_layout, before.clock_mode);
         if (!binding_matches(cmd, binding)) { result.message = "Clock offset binding changed. Refresh and verify again."; return result; }
         bool xoc = false;
-        if (id.domain == 2 && (!current_xoc(xoc) || !xoc)) { result.message = "Enable XOC before testing the additional memory offset."; return result; }
+        if (id.domain == 2 && (!current_xoc(xoc) || !xoc)) { result.message = "Turn on XOC + Rail + I2C before testing the additional memory offset."; return result; }
         auto& before_test = offset_record(id.domain, binding);
         const bool previously_attempted = before_test.test_attempted;
         before_test = {binding};
@@ -2034,7 +2034,7 @@ class Client final : public IBackend {
         }
         result.ok = result.message.empty() && verified > 0;
         result.message += "Verified " + std::to_string(verified) + " of " + std::to_string(result.steps.size()) + " clock offsets checked.";
-        if (skipped_memory) result.message += " Enable XOC to include the memory offset.";
+        if (skipped_memory) result.message += " Turn on XOC + Rail + I2C to include the memory offset.";
         return result;
     }
     ActionResult advanced_action(const Command& cmd, bool undoing) {
@@ -3108,8 +3108,8 @@ class Client final : public IBackend {
             // Released Python files have no historical voltage/divisor fields.
             // Bind their explicit index/delta requests to this fresh baseline;
             // never create a file claiming it was the historical geometry.
-            (void)capture_curve_profile(data);draft.begin_gesture();
-            for(const auto& point:points){const auto key=std::to_string(point.idx);if(!saved.contains(key))throw std::runtime_error("Imported curve indices differ from current GPU partition");const auto value=full_integer(saved[key]);if(std::abs(static_cast<int64_t>(value))>env.max_abs_delta_khz||!draft.stage_khz(point.idx,value))throw std::runtime_error("Imported curve delta is outside the current request envelope");}
+            (void)capture_curve_profile(data);draft.begin_gesture();const auto lowered_grid=lowered_core_grid(document);
+            for(const auto& point:points){const auto key=std::to_string(point.idx);if(!saved.contains(key))throw std::runtime_error("Imported curve indices differ from current GPU partition");const auto value=without_gained_bin(full_integer(saved[key]),static_cast<int64_t>(lowered_grid)*deltas.freq_div,env.max_abs_delta_khz);if(std::abs(static_cast<int64_t>(value))>env.max_abs_delta_khz||!draft.stage_khz(point.idx,value))throw std::runtime_error("Imported curve delta is outside the current request envelope");}
             draft.end_gesture();
         }else stage_curve_profile(document,*snapshot,draft);
         Command command;command.operation=Command::Operation::apply_curve;command.expected_curve=points;command.expected_curve_freq_div=deltas.freq_div;command.expected_curve_layout=std::make_shared<const dc_vf_layout>(layout);
@@ -3125,6 +3125,20 @@ class Client final : public IBackend {
         if(retry(api_.range,gpu_,0u,&now)!=DC_OK||!now.present||retry(api_.clock_step,gpu_,&grid,&measured)!=DC_OK||!grid||wanted<now.low)return {};
         if(wanted==now.current)return now.current;
         return static_cast<int32_t>(core_bin(std::min<double>(wanted,now.high),grid,now.low));
+    }
+    // The clock step when the saved core offset lies between two steps and is applied as the one below, else 0.
+    uint32_t lowered_core_grid(const ProfileJson& document) {
+        dc_offset_range now{};const auto offset=saved_core_offset(document,now);if(!offset)return 0;
+        const auto wanted=python_full_source(document)["core_off_mhz"].get<double>();uint32_t grid=0;int32_t measured=0;
+        if(wanted>now.high||*offset>=wanted||retry(api_.clock_step,gpu_,&grid,&measured)!=DC_OK)return 0;
+        return grid;
+    }
+    // The driver rounds a point to the nearest step. Beside a lowered core offset, a saved point that would round up
+    // ran one step above the clock the slider shows, so it takes the step below as well.
+    static int32_t without_gained_bin(int32_t delta,int64_t step,int64_t limit) {
+        if(step<=0)return delta;
+        const int64_t over=((delta%step)+step)%step,below=delta-over;
+        return over*2>=step&&below>=-limit?static_cast<int32_t>(below):delta;
     }
     // The curve of a full tune, after its core offset. One Undo entry holds the offset and the whole earlier curve.
     ActionResult catalog_curve_action(const CatalogPrepared& plan) {
@@ -3225,7 +3239,7 @@ class Client final : public IBackend {
         }catch(const std::exception& e){result.message=e.what();}result.may_have_changed=dispatched;return result;
     }
     ProfileJson expert_limits(const ExpertProfile& profile, std::string& summary) {
-        if (!rail_mode_) throw std::runtime_error("Enable Rail limits and repeat preflight.");
+        if (!rail_mode_) throw std::runtime_error("Turn on XOC + Rail + I2C and repeat preflight.");
         std::array<RailRow, DC_RAILS_COUNT> rows{};
         const auto captured = scoped_capture(nullptr, &rows);
         std::vector<ScopedKey> keys;
@@ -3260,8 +3274,9 @@ class Client final : public IBackend {
         if (!identity(data->identity) || !request.matches(data->identity))
             throw std::runtime_error("Expert profile target changed or Device ID mismatch. Load the profile again.");
         bool xoc = false;
-        if (!effective_xoc(xoc) || xoc != request.profile.xoc)
-            throw std::runtime_error("Set XOC to the mode shown in the profile, then run preflight again.");
+        // XOC only widens the ranges, so a profile made without it also fits with it.
+        if (!effective_xoc(xoc) || (request.profile.xoc && !xoc))
+            throw std::runtime_error("Turn on XOC + Rail + I2C, then run preflight again.");
         std::string limit_summary;
         std::optional<ProfileJson> limits_document;
         if (request.profile.changes_rails()) {

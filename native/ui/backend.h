@@ -45,6 +45,7 @@ struct VoltageLimitsData;
 struct VoltageLimitRequest;
 struct VoltageLimitKey;
 struct TimingEditorRequest;
+struct RadeonData;struct RadeonRequest;
 struct PowerSavingData;struct PowerSavingRequest;struct PowerSavingKey;
 struct ClockGatingData;struct ClockGatingRequest;enum class ClockGatingFamily;
 enum class ControlId { core, memory, power, fan, boost, count };
@@ -132,6 +133,7 @@ struct OriginalBoardPowerRange {
     int64_t minimum_mw, maximum_mw;
 };
 struct LiveData {
+    std::shared_ptr<const RadeonData> radeon; // set for an AMD card, whose controls are in there
     std::optional<OriginalBoardPowerRange> original_board_power_range;
     std::optional<dc_fan_state> fan_requests;
     FrequencyLockData frequency;
@@ -249,7 +251,8 @@ struct Command {
         // take this session's hold raise off; the hold stays.
         restore_raised_limits, pascal_clock_read, pascal_clock_prepare, pascal_timing_read,
         verify_clock_offset, restore_clock_test, verify_all_clock_offsets, read_tuning_support, firmware_feedback_preview, gpu_task,
-        keep_raised_limits };
+        keep_raised_limits,
+        radeon_apply, radeon_clock_start, radeon_clock_stop, radeon_clock_limits, radeon_regulator };
     Operation operation = Operation::apply;
     ControlId control = ControlId::memory;
     double value = 0;
@@ -258,6 +261,7 @@ struct Command {
     I2cFamily i2c_family = I2cFamily::unknown;
     std::string i2c_recipe, i2c_field;
     bool i2c_full_scan = false;
+    bool quiet = false; // no line in the log when it worked
     bool i2c_auto_connect = false; // Only the remembered route and the known routes of i2c_family; no search beyond them.
     bool i2c_scope_suggested = false; // Druta chose the family from the board maker: search it first, then the others.
     uint64_t i2c_selection_revision = 0;
@@ -272,6 +276,7 @@ struct Command {
     std::shared_ptr<const GpuTask> task;  // enabled: it captures requests that are the user's
     std::wstring timing_driver_path; // timings_start_driver; empty: the installed or enclosed driver
     std::shared_ptr<const TimingEditorRequest> timing_editor;
+    std::shared_ptr<const RadeonRequest> radeon;
     int64_t frequency_min_mhz = 0, frequency_max_mhz = 0;
     uint32_t integral_policy = 0, integral_raw = 0;
     bool integral_upper = false;

@@ -85,7 +85,7 @@ void run_board_voltage(){
  {
   auto client=open();
   // I2C off: a profile with a voltage says what it needs and writes nothing; one without loads as before.
-  const auto off=client->execute(profile(high));CHECK(!off.ok&&off.message.find("Turn on I2C rail")!=std::string::npos&&nct_writes==0&&writes==0);
+  const auto off=client->execute(profile(high));CHECK(!off.ok&&off.message.find("Turn on XOC + Rail + I2C")!=std::string::npos&&nct_writes==0&&writes==0);
   CHECK(load(*client,tune(nullptr,60)).ok&&current==60&&nct_writes==0&&client->execute(undo).ok&&current==40);
   // With I2C on the saved controller is found by itself.
   CHECK(gate(*client,true)&&client->execute(profile(high,true)).ok&&nct_writes==0);
@@ -111,7 +111,7 @@ void run_board_voltage(){
   CHECK(load(*client,high).ok);order.clear();auto all=client->execute(reset);CHECK(all.ok&&order==Order({"reset","i2c"})&&hof_regs[0x7a]==0&&hof_regs[0x6f]==8);
   CHECK(!all.steps.empty()&&all.steps.back().name=="I2C voltages"&&all.steps.back().ok);
   hof_regs[0x7a]=92;order.clear();CHECK(client->execute(reset).ok&&order==Order({"reset","i2c"})&&hof_regs[0x7a]==0);
-  hof_regs[0x7a]=92;CHECK(gate(*client,false));all=client->execute(reset);CHECK(!all.ok&&all.message.find("Turn on I2C rail")!=std::string::npos&&hof_regs[0x7a]==92);
+  hof_regs[0x7a]=92;CHECK(gate(*client,false));all=client->execute(reset);CHECK(!all.ok&&all.message.find("Turn on XOC + Rail + I2C")!=std::string::npos&&hof_regs[0x7a]==92);
   CHECK(gate(*client,true)&&client->execute(reset).ok&&hof_regs[0x7a]==0);current=40;
   const auto range=client->execute(profile(tune(1300,80)));CHECK(!range.ok&&range.message.find("needs XOC")!=std::string::npos&&hof_regs[0x7a]==0);
   client->close();

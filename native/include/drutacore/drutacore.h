@@ -263,6 +263,7 @@ DC_API dc_status DC_CALL dc_gpu_status_line(const dc_gpu* gpu, char* buffer, siz
 #define DC_ARCH_KEPLER 2u
 #define DC_ARCH_MAXWELL 3u
 #define DC_ARCH_PASCAL 4u
+#define DC_ARCH_TURING 6u
 #define DC_ARCH_TESLA 80u
 /* The generations before the V/F curve (Pascal), and those before GPU Boost 2.0 (Maxwell). */
 #define DC_ARCH_BEFORE_PASCAL(a) ((a) == DC_ARCH_TESLA || ((a) >= DC_ARCH_FERMI && (a) <= DC_ARCH_MAXWELL))

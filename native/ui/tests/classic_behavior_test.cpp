@@ -341,14 +341,14 @@ void knobs_low_contract() {
     // ctl-19: Python's amber i2c_scan_status instruction shows only in Classic, idle, with a transport.
     auto s=snapshot(); auto v=view(s); s->data.i2c.available=true;
     auto text=frame(v,true);
-    check(has(text,"Enable I2C rail, choose an IC, then press Connect / Scan.") && has(text,"IC to scan"),"Classic idle I2C panel shows the instruction");
+    check(has(text,"Turn on XOC + Rail + I2C, choose an IC, then press Connect / Scan.") && has(text,"IC to scan"),"Classic idle I2C panel shows the instruction");
     check(v.commands.empty(),"showing the I2C instruction sends nothing");
     s->data.i2c.available=false; text=frame(v,true);
-    check(!has(text,"Enable I2C rail"),"no instruction without a transport");
+    check(!has(text,"Turn on XOC + Rail + I2C"),"no instruction without a transport");
     s->data.i2c.available=true; s->data.i2c.discovery.total=4; text=frame(v,true);
-    check(!has(text,"Enable I2C rail"),"instruction goes away once a scan has produced progress");
+    check(!has(text,"Turn on XOC + Rail + I2C"),"instruction goes away once a scan has produced progress");
     s->data.i2c.discovery.total=0; v.presentation=Presentation::focused; text=frame(v,true);
-    check(!has(text,"Enable I2C rail"),"Focused I2C panel is unchanged");
+    check(!has(text,"Turn on XOC + Rail + I2C"),"Focused I2C panel is unchanged");
     hold_line_contract();
 }
 // ctl-12: Python draw_hold_banner. The line under the read-out describes this
@@ -521,7 +521,7 @@ void stale_header_contract() {
     check(has(text,"TELEMETRY STALE - no reading yet"),"without any good read the stale line says so");
     check(v.commands.empty(),"the stale line writes nothing");
 }
-// Released 1.9.1 gate row: the risk banner above it only above score zero, the
+// Released 1.9.1 gate row: the
 // (?) tab help at its end, and Lock P0 / Release P0 in Max it's place on an
 // adapter that reports legacy-P0 support. Fixture capabilities are arbitrary.
 void gate_row_contract() {
@@ -529,32 +529,11 @@ void gate_row_contract() {
     s->data.max_it_available=true; s->data.xoc_known=s->data.rail_mode_known=s->data.rail_writable_known=true;
     auto text=frame(v);
     check(!has(text,"(risk ") && !has(text,"GREEN / 0 pts") && !has(text,"LOCKED") && has(text,"(?)"),
-        "score zero shows no risk text; the row ends in the (?) tab help");
+        "no risk text; the row ends in the (?) tab help");
     check(has(text,"Timings") && !has(text,"needs nvtune"),"the Timings tab needs no nvtune");
-    // 1.9.1 banner text: the band's sentence, then each live feature's, heaviest
-    // first. Native yellow and amber are one software envelope off (1.9.1 AMBER).
-    const char* amber="A software envelope has been removed. Requests still go through the driver, so the GPU's own reliability ceiling is still underneath you.";
-    const char* xoc="XOC: expanded voltage and clock ranges; current limits use the API ceilings. Supported GPUs also expose live extended power requests; "
-        "the 1999 W software request cap does not raise firmware limits. Native policy limits can wrap at high requests.";
-    const char* rails="RAIL LIMITS: the driver-held per-rail voltage ceilings are being written directly. EXPERIMENTAL.";
-    const char* i2c="I2C: direct board-controller writes bypass the GPU's voltage request limits. Register readback is not a physical "
-        "rail-voltage measurement; changes may persist through a reboot.";
-    s->data.xoc_enabled=true; text=frame(v);
-    check(has(text,(std::string("YELLOW (risk 1) - ")+amber+"  "+xoc).c_str()),"a live feature raises the banner with band, score, 1.9.1's band and feature sentences");
-    s->data.xoc_enabled=false; s->data.rail_mode_enabled=s->data.rail_writable=true; text=frame(v);
-    check(has(text,(std::string("AMBER (risk 2) - ")+amber+"  "+rails).c_str()),"Rail limits alone is one software envelope off");
-    s->data.xoc_enabled=true; text=frame(v);
-    check(has(text,(std::string("RED (risk 3) - A write on this path reaches hardware with no firmware clamp on it, or two software envelopes are off at once.  ")
-        +rails+"  "+xoc).c_str()),"two software envelopes off is 1.9.1's RED; the banner lists every live feature, heaviest first");
-    s->data.rail_mode_enabled=false; s->data.i2c.status.recovery_pending=true; text=frame(v);
-    check(has(text,(std::string("CRIMSON (risk 4) - NOTHING MEANINGFUL IS BETWEEN THESE SLIDERS AND YOUR HARDWARE. A wrong number here kills the card.  ")
-        +i2c+"  "+xoc).c_str()),"I2C with another feature is 1.9.1's CRIMSON, I2C's sentence first");
-    s->data.i2c.status.recovery_pending=false;
-    s->data.xoc_enabled=s->data.rail_mode_enabled=false; s->data.xoc_known=false; text=frame(v);
-    check(has(text,"UNKNOWN (risk 0) - ") && has(text,"Some control states are unknown."),"a mode state the adapter left unknown stays visible");
-    s->opening=true; text=frame(v);
-    check(!has(text,"UNKNOWN (risk 0)"),"an opening adapter has not established its modes yet: no banner");
-    s->opening=false; s->data.xoc_known=true;
+    s->data.xoc_enabled=s->data.rail_mode_enabled=s->data.rail_writable=s->data.i2c.gate=true; text=frame(v);
+    check(!has(text,"(risk ") && !has(text,"KILLS") && !has(text,"software envelope") && has(text,"XOC + Rail + I2C"),"every mode on: one switch and no risk text");
+    s->data.xoc_enabled=s->data.rail_mode_enabled=s->data.i2c.gate=false;
     text=frame(v);
     check(has(text,"Max it  (fan + power + volts + curve)") && !has(text,"Lock P0 and max fan") && !has(text,"Release P0"),
         "an adapter without legacy P0 keeps Max it");

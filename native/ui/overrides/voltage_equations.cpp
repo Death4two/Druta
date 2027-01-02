@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "voltage_equations.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -294,6 +295,37 @@ Json move_equation_inputs(const Json& observation, const Json& inputs) {
         }
         require(*variable == input["variable"], "The driver's equation differs from the BIOS");
         *variable = input["locked"].get<std::uint8_t>();
+    }
+    Json result = observation;
+    result["info_hex"] = hex(loaded.info);
+    result["control_hex"] = hex(loaded.control);
+    return result;
+}
+
+Json rewrite_equations(const Json& observation, const Json& rows) {
+    if (!rows.is_array() || rows.empty()) return observation;
+    Definitions loaded = decode(observation);
+    const auto numbers = [](const Json& value) {
+        return value.is_array() && value.size() == 3 && std::all_of(value.begin(), value.end(), is_number);
+    };
+    for (const Json& row : rows) {
+        require(integer_in(member(row, "equation"), 0, kCapacity - 1) && integer_in(member(row, "variable"), 0, 254) &&
+                    integer_in(member(row, "locked_variable"), 0, 254) && is_number(member(row, "minimum")) &&
+                    is_number(member(row, "maximum")) && numbers(member(row, "coefficients")) && numbers(member(row, "locked")),
+                "Malformed VFE equation replacement");
+        const auto index = row["equation"].get<std::int64_t>();
+        const std::size_t info = kHeader + static_cast<std::size_t>(index) * kInfoStride;
+        const std::size_t control = kHeader + static_cast<std::size_t>(index) * kControlStride;
+        bool matches = loaded.has(index) && loaded.info[info] == kConstantRow && loaded.info[info + 0x6C] == kConstantRow &&
+                       loaded.control[control] == kConstantRow && loaded.control[control + 0x7C] == kConstantRow &&
+                       loaded.info[info + 0x6D] == row["variable"] &&
+                       f32(loaded.control, control + 4) == row["minimum"].get<float>() &&
+                       f32(loaded.control, control + 8) == row["maximum"].get<float>();
+        for (std::size_t i = 0; i < 3; ++i)
+            matches = matches && f32(loaded.control, control + 0x10 + 4 * i) == row["coefficients"][i].get<float>();
+        require(matches, "The driver's equation differs from the BIOS");
+        loaded.info[info + 0x6D] = row["locked_variable"].get<std::uint8_t>();
+        for (std::size_t i = 0; i < 3; ++i) put_f32(loaded.control, control + 0x10 + 4 * i, row["locked"][i].get<float>());
     }
     Json result = observation;
     result["info_hex"] = hex(loaded.info);

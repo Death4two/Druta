@@ -9,7 +9,6 @@ struct I2cField;
 void set_nct3933_display_file(std::filesystem::path);
 // The value this controller can really take, nearest to the one chosen.
 void snap_i2c_value(double& value,const I2cField& field);
-void draw_i2c_gate(ViewState& state);
 // compact: for a panel over the whole width, behind its heading. Without the typed route, which
 // draw_i2c_routing() has.
 void draw_i2c_panel(ViewState& state, bool compact = false);

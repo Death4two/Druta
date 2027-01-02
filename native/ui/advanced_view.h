@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #pragma once
 #include "backend.h"
-#include "risk_policy.h"
 #include "rail_controls.h"
 #include <map>
 #include <functional>
@@ -23,7 +22,7 @@ struct AdvancedViewState {
     uint64_t generation = 0;
     std::map<uint64_t, AdvancedDraft> drafts;
     std::string notice;
-    double rail_gate_flash_until = 0, xoc_gate_flash_until = 0;
+    double gate_flash_until = 0; // the XOC + Rail + I2C switch, after a click on a control that needs it
     // Classic "Link reliability + alt-reliability" (Python vlim_link, default
     // on): a UI staging choice only, kept across an adapter reopen as Python
     // keeps it across a rebuild.
@@ -38,7 +37,6 @@ struct AdvancedViewState {
     std::map<uint32_t, std::string> policy_note_edit;
     std::string policy_note_error;
 };
-RiskAssessment session_risk(const LiveData& data);
 // Released 1.9.1 gate-row badge (vlim_badge, its vlim_status tooltip) built from
 // the adapter's rail-limit read; Copy info carries the same read as JSON.
 struct RailLimitBadge {
@@ -47,11 +45,8 @@ struct RailLimitBadge {
 };
 RailLimitBadge rail_limit_badge(const SessionSnapshot& snapshot);
 std::string rail_limit_diagnostics(const SessionSnapshot& snapshot);
-// The risk score text. Focused draws it inside draw_mode_bar; Classic draws the
-// gate checkboxes there and this at the end of its gate row.
-void draw_mode_bar_risk(const SessionSnapshot& snapshot, bool unlocked);
-void draw_mode_bar(const SessionSnapshot& snapshot, bool& unlocked, bool administrator, std::vector<Command>& commands,
-    bool classic = false, const std::function<void()>& i2c_gate = {}, AdvancedViewState* view = nullptr);
+// The start of the gate row; the next item stays on its line.
+void draw_unlock_switch(bool& unlocked, bool administrator, bool nvidia_classic);
 void draw_advanced_controls(const SessionSnapshot& snapshot, bool unlocked, bool verbose,
     AdvancedViewState& state, std::vector<Command>& commands, bool include_rails = true, bool include_offsets = true, const PolicyAnnotations* annotations = nullptr);
 // The columns of every table of controls in the Focused layout: name, configured value, request, Apply, Reset.

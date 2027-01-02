@@ -3,6 +3,7 @@
 #include "quick_profiles.h"
 #include "file_update_lock.h"
 #include "python_full_profile.h"
+#include "radeon_profile.h"
 #include <set>
 #include <windows.h>
 #include <algorithm>
@@ -126,7 +127,7 @@ ToolbarProfileSaveResult save_toolbar_profile(const ProfileLibraryDirectory& nat
 
     const auto inspect = [&](const ProfileJson& document) {
         auto description = inspect_profile(document);
-        const auto scope = description.scope == ProfileScope::python_full_tune ? ProfileScope::full_tune : description.scope;
+        const auto scope = capture_scope(description.scope);
         if (!description.valid) throw std::runtime_error("Invalid captured profile: " + description.error);
         if (scope != request.scope || card.uuid.empty() || card.pci_slot.empty() ||
             !same_card(description, card.uuid, card.pci_slot))
@@ -138,6 +139,7 @@ ToolbarProfileSaveResult save_toolbar_profile(const ProfileLibraryDirectory& nat
     entry.description = inspect(captured);
     result.notice = derived_current_note(omitted_derived);
     const auto note = [&](const std::string& text) { result.notice += (result.notice.empty() ? "" : "; ") + text; };
+    if (is_radeon_profile(captured)) if (const auto missing = radeon_profile_note(parse_radeon_profile(captured)); !missing.empty()) note(missing);
     if (!entry.description.incomplete.empty()) note(missing_settings_note(entry.description.incomplete));
     if (request.replace_document) {
         const auto old = saved_controls(*request.replace_document, inspect(*request.replace_document));

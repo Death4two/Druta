@@ -11,11 +11,15 @@ All of it is compatible with that licence.
 | FreeType | 2.15.0 | FreeType License (FTL) | [native/ui/vendor/freetype](native/ui/vendor/freetype) |
 | zlib, inside FreeType | 1.3.1 | zlib | [native/ui/vendor/freetype/src/gzip](native/ui/vendor/freetype/src/gzip) |
 | JSON for Modern C++ | 3.12.0 | MIT | [native/ui/vendor/json](native/ui/vendor/json) |
+| InpOut's 64-bit driver, `inpoutx64.sys` | 1.2, from InpOut 1.5.0.1 | MIT | [native/ui/vendor/inpout](native/ui/vendor/inpout) |
 | YY-Thunks, in the published build | 1.2.3 | MIT | [Chuyu-Team/YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) |
 | Microsoft Visual C++ runtime, linked statically | | Microsoft's terms for redistributable code | |
 
 The vendored files are unmodified; [native/ui/vendor/README.md](native/ui/vendor/README.md)
 records their exact commits.
+
+`inpoutx64.sys` is the one binary among them: the signed file from InpOut's own DLL, built into the
+program for the SOCCLK, FCLK and voltage regulator controls of Radeon cards. Its source is in InpOut's package.
 
 The BIOS table rules in `native/ui/overrides/bios_fields*.cpp`,
 `native/ui/power_relationships.cpp`, `native/ui/vbios_override_inventory.cpp`,
@@ -29,6 +33,10 @@ adapted from [nvtune](https://github.com/sebastianmarrufo/nvtune/tree/df5df6cfd0
 Copyright (C) 2026 Sebastian Marrufo, licensed GPL-3.0-or-later, and were changed for Druta in
 December 2026.
 
+The registers, offset ranges and gain rule of the voltage regulators of Radeon cards in
+`native/ui/radeon_regulator.cpp` are taken from fpsflow's RDNA3/RDNA4 Power Tuning Scripts (`rdna3e.sh`,
+`rdna3p.sh`), licensed GPL-3.0, and were rewritten for Druta in January 2027.
+
 **Not included.** NVIDIA's NVAPI, NVML and CUDA libraries are loaded from the installed
 driver. nvtune's kernel driver `nvtunedrv.sys` is a separate file that the user supplies; Druta
 does not ship it. See [Memory timings](docs/guide/timings.md).
@@ -40,7 +48,8 @@ does not ship it. See [Memory timings](docs/guide/timings.md).
 Dear ImGui: Copyright (c) 2014-2026 Omar Cornut<br>
 ImPlot: Copyright (c) 2020 Evan Pezent<br>
 JSON for Modern C++: Copyright (c) 2013-2025 Niels Lohmann<br>
-YY-Thunks: Copyright (c) 2018 Chuyu-Team
+YY-Thunks: Copyright (c) 2018 Chuyu-Team<br>
+InpOut: Copyright (c) 2003-2015 Phil Gibbons, portions Copyright (c) 2000 logix4u.net
 
 ```
 Permission is hereby granted, free of charge, to any person obtaining a copy

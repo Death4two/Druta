@@ -350,7 +350,10 @@ Json BiosDecoder::report() {
     group("fans", [&] { fans(); });
     group("voltage", [&] { voltage(); });
     if (image_.has_objects()) group("voltage regulator", [&] { voltage_devices(); });
-    if (image_.has_objects()) group("core clock curve", [&] { core_curve(); });
+    group("core clock curve", [&] {
+        if (image_.has_objects()) core_curve();
+        else core_curve_v35();
+    });
     if (index_fields(fields_).size() != fields_.size()) bad_layout("duplicate field binding");
 
     Json images = Json::array(), tokens = Json::object();
@@ -551,6 +554,12 @@ void plan_field(const std::string& key, const Json& value, const FieldIndex& fie
                 write(one.at("offset").get<std::size_t>() + delta, encode('f', 4, one.at("locked").get<double>()));
         for (const Json& one : member(field, "moved_inputs"))
             write(one.at("offset"), {one.at("locked").get<std::uint8_t>()});
+        for (const Json& one : member(field, "rewritten_equations")) {
+            const std::size_t at = one.at("offset");
+            write(at + 1, {one.at("locked_variable").get<std::uint8_t>()});
+            for (std::size_t i = 0; i < one.at("locked").size(); ++i)
+                write(at + 11 + 4 * i, encode('f', 4, one.at("locked")[i].get<double>()));
+        }
         return;
     }
     if (!field.at("mask").is_null()) {

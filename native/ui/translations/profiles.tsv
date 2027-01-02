@@ -56,13 +56,7 @@ Description	Descrição	描述	說明
 About the author	Sobre o autor	关于作者	關於作者
 Session mode changed. Run preflight again.	O modo da sessão mudou. Repita a verificação prévia.	会话模式已更改。请重新预检。	工作階段模式已變更。請重新預檢。
 Device ID override for this load only	ID do dispositivo ignorado apenas neste carregamento	仅本次加载忽略设备 ID 差异	僅這次載入忽略裝置 ID 差異
-XOC session mode	Modo XOC na sessão	本次会话 XOC 模式	本工作階段 XOC 模式
 Rail limits	Limites das linhas	供电轨限制	供電軌限制
-Undo keeps session modes.	Desfazer mantém os modos da sessão.	撤销时保留会话模式。	復原時保留工作階段模式。
-XOC state is unavailable. Refresh the GPU and try again.	Estado do XOC indisponível. Atualize os dados da GPU e tente de novo.	无法获取 XOC 状态。请刷新 GPU 后重试。	無法取得 XOC 狀態。請重新整理 GPU 後再試。
-Turn XOC %s to match this profile. XOC expands the session's request ranges.	Deixe o XOC %s para corresponder ao perfil. O XOC amplia as faixas de ajuste da sessão.	请将 XOC 设为%s以匹配此配置。XOC 会扩大当前会话可请求的数值范围。	請將 XOC 設為%s以符合此設定檔。XOC 會擴大目前工作階段可要求的數值範圍。
-Enable Rail limits for preflight, Apply and Undo.	Ative os limites das linhas para verificar, aplicar e desfazer.	请启用供电轨限制，以便预检、应用及撤销。	請啟用供電軌限制，以便預檢、套用及復原。
-Rail limits mode is unavailable. Refresh the GPU and try again.	Modo de limites das linhas indisponível. Atualize os dados da GPU e tente de novo.	供电轨限制模式不可用。请刷新 GPU 后重试。	供電軌限制模式無法使用。請重新整理 GPU 後再試。
 Unlock tuning controls to apply this profile.	Desbloqueie os controles de ajuste para aplicar este perfil.	请解锁调校控件后再应用此配置。	請解除調校控制項的鎖定後再套用此設定檔。
 Preflight	Verificar	预检	預檢
 Apply expert profile	Aplicar perfil de especialista	应用专家配置	套用專家設定檔

@@ -2,3 +2,7 @@
 COPYING RCDATA "../../COPYING"
 NOTICES RCDATA "../../THIRD-PARTY-NOTICES.md"
 GUIDE RCDATA "README.md"
+#ifdef DRUTA_INPOUT
+// The signed 64-bit register driver, for the SOCCLK and FCLK limits of Radeon cards.
+INPOUT RCDATA "vendor/inpout/inpoutx64.sys"
+#endif

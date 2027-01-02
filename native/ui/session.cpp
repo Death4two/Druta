@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Thermetery Technology Co Limited
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "session.h"
+#include "radeon_backend.h"
 #include "profile_catalog.h"
 #include <windows.h>
 #include <algorithm>
@@ -229,7 +230,7 @@ struct Session::Impl {
             const bool uuid_valid=std::memchr(id.uuid,0,sizeof(id.uuid)) && id.uuid[0];
             const bool slot_valid=std::memchr(id.slot,0,sizeof(id.slot)) && id.slot[0];
             const bool pairing_valid=std::memchr(id.pairing_error,0,sizeof(id.pairing_error)) && !id.pairing_error[0];
-            const bool api_valid=id.nvapi_ok || id.nvml_ok;
+            const bool api_valid=id.nvapi_ok || id.nvml_ok || fresh.radeon;
             wrong_identity=(uuid_valid && expected_uuid!=id.uuid) || (slot_valid && state.selected_slot!=id.slot) ||
                 (std::memchr(id.pairing_error,0,sizeof(id.pairing_error)) && id.pairing_error[0]);
             if (wrong_identity || !uuid_valid || !slot_valid || !pairing_valid || !api_valid) {
@@ -310,6 +311,8 @@ struct Session::Impl {
         if (valid && (raw.present & DC_T_CORE)) sample.core_mhz = raw.core;
         if (valid && (raw.present & DC_T_TEMP_EDGE)) sample.temp_c = raw.temp_edge;
         if (valid && (raw.present & DC_T_POWER_W)) sample.power_w = raw.power_w;
+        if (valid && state.data.radeon) for (const auto& [sensor, target] : {std::pair{pmlog::soc_clock, &sample.soc_mhz}, std::pair{pmlog::fabric_clock, &sample.fabric_mhz}})
+            if (const auto found = state.data.radeon->sensors.find(sensor); found != state.data.radeon->sensors.end()) *target = found->second;
         state.history.push_back(sample);
         if (state.history.size() > 360) state.history.erase(state.history.begin());
         publish_locked();
@@ -488,7 +491,7 @@ struct Session::Impl {
                     const std::string message = generation == state.generation ? result.message :
                         "GPU " + slot + " (session " + std::to_string(generation) + "): " + result.message;
                     // A read that Druta started on its own is no news when it worked.
-                    const bool logged = !(automatic && result.ok && task.operation == Command::Operation::gpu_task);
+                    const bool logged = !(automatic && result.ok && (task.quiet || task.operation == Command::Operation::gpu_task));
                     if (logged) log_locked(result.ok, message, task.operation, automatic);
                     if (logged && generation == state.generation) {
                         state.log.back().steps=result.steps;

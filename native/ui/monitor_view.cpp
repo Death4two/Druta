@@ -351,7 +351,7 @@ void classic_details(const SessionSnapshot& snapshot){
 }
 }
 static const char* tile_icon(const std::string& key){
-    return key=="core"?glyph::gauge:key=="xbar"?glyph::arrows:key=="mem"?glyph::memory:key=="pwr"?glyph::power:
+    return key=="core"?glyph::gauge:key=="xbar"||key=="soc"||key=="fclk"?glyph::arrows:key=="mem"?glyph::memory:key=="pwr"?glyph::power:
         key=="vcore"?glyph::bolt:glyph::thermometer;
 }
 int monitor_tile_columns(int tiles,float fit){
@@ -424,17 +424,20 @@ void draw_monitor_details(const SessionSnapshot& snapshot,bool classic){
     if(classic){classic_details(snapshot);return;}
     const auto model=build_monitor_model(snapshot,classic);ImGui::PushID("monitor-details");
     const float width=ImGui::GetContentRegionAvail().x;
+    // AMD's driver gives neither the measured clock domains nor the limit reasons of NVIDIA's.
+    const auto clocks=[&]{if(!snapshot.data.radeon)draw_clock_monitor_table(snapshot);};
     const auto reasons=[&](bool open){
+        if(snapshot.data.radeon)return;
         lamps(tr("Throttle / clocks-event reasons"),model.clock_reasons,open);
         lamps(tr("Performance-decrease reasons (NVAPI)"),model.perf_reasons,open);
     };
     // Room for two columns: the clock table keeps its columns together, and each name stays close to its value.
-    if(width>=u(1400)){
+    if(width>=u(1400) && !snapshot.data.radeon){
         if(ImGui::BeginTable("monitor-wide-details",2,ImGuiTableFlags_SizingStretchProp)){
             ImGui::TableSetupColumn("clocks",ImGuiTableColumnFlags_WidthStretch,1.35f);
             ImGui::TableSetupColumn("readings",ImGuiTableColumnFlags_WidthStretch,1.0f);
             ImGui::TableNextColumn();
-            draw_clock_monitor_table(snapshot);reasons(true);reported_group(snapshot,model.groups[1],true);
+            clocks();reasons(true);reported_group(snapshot,model.groups[1],true);
             ImGui::TableNextColumn();
             reported_group(snapshot,model.groups[0],true);reported_group(snapshot,model.groups[2],true);
             ImGui::EndTable();
@@ -442,9 +445,10 @@ void draw_monitor_details(const SessionSnapshot& snapshot,bool classic){
         ImGui::PopID();
         return;
     }
-    draw_clock_monitor_table(snapshot);
+    clocks();
     reasons(false);
     reported_group(snapshot,model.groups[0],true);
+    if(snapshot.data.radeon){reported_group(snapshot,model.groups[2],true);ImGui::PopID();return;}
     const bool paired=width>=u(700);
     if(paired && ImGui::BeginTable("monitor-paired-details",2,ImGuiTableFlags_SizingStretchSame)){
         ImGui::TableNextColumn();reported_group(snapshot,model.groups[1],false);

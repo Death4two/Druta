@@ -513,7 +513,7 @@ int main() {
         Bus b; b.arch = 10; b.on = false; b.regs = {{{0x30, 0xad}, {4, 0x16, 0xa8, 2, 0}}};
         b.pages = {{{0, 0x29}, 0x0420}, {{0, 0x22}, 0}, {{0, 0x8b}, 208}, {{1, 0x29}, 0x0400}, {{1, 0x22}, 0}, {{1, 0x8b}, 240}};
         auto d = make_board_voltage(b, {2, 0x30}, I2cFamily::mp29816); assert(d->probe()); auto v = d->read(false);
-        assert(v.fields.size() == 2 && field(v, "memory").stale && !field(v, "core").stale && near(*v.live[0].mv, 1040) && !v.live[1].mv && v.live[1].note.find("I2C rail") != std::string::npos);
+        assert(v.fields.size() == 2 && field(v, "memory").stale && !field(v, "core").stale && near(*v.live[0].mv, 1040) && !v.live[1].mv && v.live[1].note.find("XOC + Rail + I2C") != std::string::npos);
         b.on = true; v = d->read(false); assert(!field(v, "memory").stale && near(*v.live[1].mv, 1200) && b.writes == 0);
         b.pages[{0, 0x29}] = 4 << 10; b.pages[{0, 0x8b}] = 1040; v = d->read(false);
         assert(!field(v, "core").writable && near(*v.live[0].mv, 1040) && !d->apply({"core", 5}, normal).ok && b.writes == 0);

@@ -8,6 +8,7 @@
 #include "shunt_view.h"
 #include "app_actions.h"
 #include "appearance.h"
+#include "limits_switch.h"
 #include "scoped_profile_view.h"
 #include "profile_catalog_view.h"
 #include "expert_view.h"
@@ -22,6 +23,7 @@
 #include "policy_workspace_view.h"
 #include "power_saving_view.h"
 #include "clock_gating_view.h"
+#include "radeon_view.h"
 #include <cstdint>
 #include <map>
 
@@ -48,6 +50,8 @@ struct ViewState {
     Page page = Page::daily;
     Presentation presentation = default_presentation;
     Appearance appearance;
+    LimitsFollow limits;
+    DirectAccessFollow direct_access;
     bool always_refresh = false;
     bool monitoring = true; // regular readings; every start turns them on
     bool hotkey_available = true;
@@ -158,6 +162,7 @@ struct ViewState {
     bool timing_driver_requested = false, test_signing_requested = false;
     bool timing_save_profile_requested = false, timing_load_profile_requested = false;
     TimingsViewState timings_view;
+    RadeonViewState radeon_view;
     ShuntViewState shunt;
     bool hold_headroom = true;
     double headroom_margin_mv = 25;
@@ -271,7 +276,6 @@ struct ViewState {
     uint64_t i2c_draft_generation = 0, i2c_draft_selection_revision = 0;
     bool i2c_draft_initialized = false;
     int i2c_nct_mapping = 0; // Explicit session display choice; native drafts stay in nominal uA.
-    double i2c_gate_flash_until = 0;
 
     bool has_draft() const;
     void revert_draft();

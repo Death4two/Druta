@@ -150,11 +150,11 @@ void focused_follows_the_window() {
     std::vector<bool> drawn;
     state.draw_bios_limits = [&](bool compact) { drawn.push_back(compact); ImGui::Dummy({100, 180}); };
     const auto live = snapshot(); state.live = live;
-    for (const uint32_t architecture : {8u, 10u}) {
+    for (const uint32_t architecture : {6u, 8u, 10u}) {
         live->data.clock_architecture = architecture;
         drawn.clear();
         content(Page::daily, 1920);
-        check(drawn == std::vector<bool>(architecture == 10u ? 2 : 0, true), "Daily tuning shows the BIOS limits of an RTX 50 card, compact");
+        check(drawn == std::vector<bool>(architecture == 8u ? 0 : 2, true), "Daily tuning shows the BIOS limits of an RTX 50 and Temp Boost of an RTX 20 card, compact");
     }
     drawn.clear();
     content(Page::bios, 1920);
@@ -499,10 +499,14 @@ void expert_profiles_ui(Presentation presentation) {
     render();
     click(experts, "Preflight");
     check(view.commands.empty() && view.profile_catalog_intents.empty(), "override never enables XOC or queues a write");
-    click(experts, "XOC session mode");
-    check(view.commands.size() == 1 && view.commands.front().operation == Command::Operation::set_xoc &&
-          view.commands.front().enabled, "XOC requires a separate user action");
-    view.commands.clear();
+    click(experts, limits_switch_label);
+    check(view.commands.empty() && !view.limits.wanted(), "the first use asks before it turns anything on");
+    for (auto* window : ImGui::GetCurrentContext()->Windows)
+        if (window->Active && std::string(window->Name).find("XOC, rail limits and I2C") != std::string::npos) {
+            ImGui::ActivateItemByID(window->GetID("I agree, turn on")); break;
+        }
+    render(); render();
+    check(view.limits.wanted() && view.appearance.limits == Appearance::Limits::on, "and turns it on after the answer");
     live->data.xoc_enabled = true;
     click(experts, "Preflight");
     click(experts, "Apply expert profile");
@@ -555,10 +559,10 @@ void expert_profiles_ui(Presentation presentation) {
     check(!e.show_bundled && e.staged, "catalog source stays fixed during review");
     click(experts, "Preflight");
     check(view.commands.empty() && view.profile_catalog_intents.empty(), "a selected tune never enables rail writes");
-    click(experts, "Rail limits");
-    check(view.commands.size() == 1 && view.commands.front().operation == Command::Operation::set_rail_mode &&
-          view.commands.front().enabled, "rail limits require explicit opt-in");
-    view.commands.clear();
+    view.appearance.limits = Appearance::Limits::off; // agreed to earlier
+    click(experts, limits_switch_label);
+    check(view.appearance.limits == Appearance::Limits::on && view.limits.wanted() && view.commands.empty(),
+          "the review offers the switch that the profile needs");
     live->data.rail_mode_enabled = true;
     click(experts, "Preflight");
     check(view.profile_catalog_intents.size() == 1 && view.profile_catalog_intents.front().expert == e.staged,
@@ -1557,49 +1561,26 @@ ImU32 workspace_background() {
     return window && !window->DrawList->VtxBuffer.empty() ? window->DrawList->VtxBuffer[0].col : 0;
 }
 
-// The score text says what is enabled, in its colour. The page itself keeps its colours.
-void risk_score_leaves_the_page_alone() {
+// What is turned on changes neither the page nor its colours.
+void modes_leave_the_page_alone() {
     ViewState state;
-    state.presentation = Presentation::focused; state.preview = false;
+    state.preview = false;
     auto live = snapshot(); state.live = live;
-    live->data.xoc_known = live->data.rail_mode_known = live->data.rail_writable_known = true;
-    live->data.rail_writable = true;
+    live->data.xoc_known = live->data.rail_mode_known = live->data.rail_writable_known = live->data.rail_writable = true;
     for (const bool neon : {false, true}) for (auto presentation : {Presentation::focused, Presentation::classic}) {
         if (neon) state.appearance.use_neon(); else state.appearance.use_default();
         state.presentation = presentation;
-        live->data.xoc_enabled = live->data.rail_mode_enabled = live->data.i2c.gate = false;
-        live->data.i2c.status = {};
-        state.controls_unlocked = true;
-        const bool classic = presentation == Presentation::classic;
-        auto text = frame(state, 1920, 1400);
-        const ImU32 background = workspace_background();
-        // Classic follows 1.9.1: no score text at zero, the banner only above it.
-        check((classic ? !contains(text, "(risk ") && !contains(text, "GREEN / 0 pts") : contains(text, "GREEN / 0 pts"))
-            && background, "known zero-risk unlocked workspace displays GREEN");
-        for (bool* mode : {&live->data.xoc_enabled, &live->data.rail_mode_enabled, &live->data.i2c.gate}) {
-            *mode = true;
-            live->data.i2c.status.capable = live->data.i2c.gate;
-            text = frame(state, 1920, 1400);
-            check(session_risk(live->data).score > 0 && contains(text, session_risk(live->data).name.c_str())
-                && workspace_background() == background, "XOC, Rail limits and I2C rail change the score, not the page");
+        ImU32 background = 0;
+        for (const bool on : {false, true}) for (const bool unlocked : {true, false}) {
+            live->data.xoc_enabled = live->data.rail_mode_enabled = live->data.i2c.gate = live->data.i2c.status.recovery_pending = on;
+            state.controls_unlocked = unlocked;
+            const auto text = frame(state, 1920, 1400);
+            if (!background) background = workspace_background();
+            check(background && workspace_background() == background && contains(text, limits_switch_label), "one switch on an unchanged page");
+            for (const char* risk : {"(risk ", "GREEN / ", "RED", "CRIMSON", "AMBER", "YELLOW", " pts"})
+                check(!contains(text, risk), "no risk score or warning beside it");
         }
-        live->data.xoc_enabled = live->data.rail_mode_enabled = live->data.i2c.gate = false;
-        live->data.i2c.status = {};
-        state.controls_unlocked = false;
-        text = frame(state, 1920, 1400);
-        check(contains(text, classic ? "READ-ONLY" : "LOCKED") && workspace_background() == background,
-            "locking a known zero-risk workspace says so");
-        live->data.i2c.status.recovery_pending = true;
-        live->data.i2c.status.stale = true;
-        live->data.telemetry_valid = false;
-        live->data.telemetry_error = "Temporary read failure";
-        text = frame(state, 1920, 1400);
-        check(contains(text, classic ? "RED (risk 3) - A write on this path reaches hardware with no firmware clamp on it, or two software envelopes "
-                "are off at once.  I2C: direct board-controller writes bypass the GPU's voltage request limits." : "RED / 3 pts")
-            && workspace_background() == background,
-            "locked workspace keeps the RED score for recovery-pending I2C despite transient reads");
-        check(state.commands.empty() && !state.reconnect_requested && !state.refresh_requested,
-            "risk rendering and tuning lock changes never release or replay a hardware request");
+        check(state.commands.empty() && !state.reconnect_requested && !state.refresh_requested, "drawing it sends nothing");
     }
 }
 
@@ -2473,8 +2454,8 @@ void i2c_panel_wiring(Presentation presentation) {
         ImGui::GetIO().DisplaySize = {1200, 900}; ImGui::NewFrame();
         ImGui::SetNextWindowPos({0, 0}); ImGui::SetNextWindowSize({1200, 900});
         ImGui::Begin(panel_name, nullptr, ImGuiWindowFlags_NoSavedSettings);
-        draw_mode_bar(*live, state.controls_unlocked, true, state.commands, presentation == Presentation::classic,
-            [&] { draw_i2c_gate(state); });
+        draw_unlock_switch(state.controls_unlocked, true, presentation == Presentation::classic);
+        draw_limits_switch(*live, state.controls_unlocked, state.appearance, state.limits);
         auto* body = ImGui::GetCurrentWindow();
         body->StateStorage.SetInt(ImHashStr("Advanced routing", 0, body->GetID("i2c-controller")), 1);
         draw_i2c_panel(state);
@@ -2569,27 +2550,18 @@ void i2c_panel_wiring(Presentation presentation) {
         "Read controller emits only its own explicit intent even with both global modes enabled");
     check(live->data.xoc_enabled && live->data.rail_mode_enabled,
         "rendering an I2C read leaves the established XOC and Rail modes intact");
-    check(panel_id("Read controller") != window->GetID("XOC")
-        && panel_id("Read controller") != window->GetID("Rail limits"),
-        "I2C Read and both global mode controls have independent widget identities");
+    check(panel_id("Read controller") != window->GetID(limits_switch_label), "I2C Read and the switch have independent widget identities");
+    state.appearance.limits = Appearance::Limits::on; state.limits.set(true, false);
     state.commands.clear(); live->busy = true;
-    ImGui::ActivateItemByID(window->GetID("XOC")); panel_frame();
-    check(state.commands.empty(), "an in-flight read temporarily disables global mode submission");
+    ImGui::ActivateItemByID(window->GetID(limits_switch_label)); panel_frame();
+    check(state.limits.wanted(), "an in-flight read temporarily disables the switch");
     live->busy = false;
-    ImGui::ActivateItemByID(window->GetID("XOC")); panel_frame();
-    check(state.commands.size() == 1 && state.commands[0].operation == Command::Operation::set_xoc
-        && !state.commands[0].enabled, "XOC remains clickable after Read completes even while I2C owns a request");
-    state.commands.clear();
-    ImGui::ActivateItemByID(window->GetID("Rail limits")); panel_frame();
-    check(state.commands.size() == 1 && state.commands[0].operation == Command::Operation::set_rail_mode
-        && !state.commands[0].enabled, "Rail limits remains clickable after Read completes even while I2C owns a request");
-    state.commands.clear(); live->data.i2c.status.owned = false; state.controls_unlocked = false;
-    ImGui::ActivateItemByID(window->GetID("I2C rail")); panel_frame();
-    check(state.commands.empty(), "locked I2C gate cannot arm a controller");
-    state.controls_unlocked = true;
-    ImGui::ActivateItemByID(window->GetID("I2C rail")); panel_frame();
-    check(state.commands.size() == 1 && state.commands[0].operation == Command::Operation::i2c_gate
-        && state.commands[0].enabled && exact_route(state.commands[0]), "I2C gate emits a route-bound explicit intent");
+    ImGui::ActivateItemByID(window->GetID(limits_switch_label)); panel_frame();
+    const auto release = state.limits.next(*live);
+    check(!state.limits.wanted() && release && release->operation == Command::Operation::set_rail_mode && !release->enabled,
+        "it stays clickable after Read completes even while I2C owns a request");
+    live->data.xoc_enabled = live->data.rail_mode_enabled = false; live->data.i2c.status.owned = false;
+    state.limits.next(*live); state.controls_unlocked = true;
     state.commands.clear();
     activate_panel("Verify response");
     check(state.commands.empty(), "write verification remains disabled until the I2C gate is confirmed");
@@ -2617,11 +2589,6 @@ void i2c_panel_wiring(Presentation presentation) {
     activate_panel("Apply");
     check(state.commands.empty(), "manual Apply still requires the I2C gate");
     live->data.i2c.gate = true; state.controls_unlocked = false;
-    ImGui::ActivateItemByID(window->GetID("I2C rail")); panel_frame();
-    check(state.commands.size() == 1 && state.commands[0].operation == Command::Operation::i2c_gate
-        && !state.commands[0].enabled && exact_route(state.commands[0]),
-        "an already armed I2C gate can be explicitly disabled while controls are locked");
-    state.commands.clear();
     activate_panel("Apply");
     check(state.commands.empty(), "manual Apply still requires unlock");
     state.controls_unlocked = true;
@@ -3579,7 +3546,7 @@ int main() {
     focused_hides_empty_controls();
     offset_page_routing_and_gates();
     shunt_display_and_raw_power_apply();
-    risk_score_leaves_the_page_alone();
+    modes_leave_the_page_alone();
     compact_curve_layout();
     draft_behavior();
     nonadministrator_elevation_action();

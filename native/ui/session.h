@@ -14,6 +14,7 @@ namespace druta::ui {
 struct HistorySample {
     double time = 0;
     std::optional<double> core_mhz, temp_c, power_w;
+    std::optional<double> soc_mhz, fabric_mhz; // AMD cards
 };
 struct LogEntry {
     std::uint64_t id = 0; std::string message; bool ok = false;

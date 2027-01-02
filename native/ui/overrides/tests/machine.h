@@ -108,7 +108,7 @@ struct Machine : Host {
         put32(speedo_info, 17 * 0x2BC0 + 0x268, 2000);
         speedo_info[17 * 0x2BC0 + 0x260] = speedo_info[17 * 0x2BC0 + 0x77D] = 1;
 
-        voltage.limits = [this](int rail) { return rail ? std::array{1060000, 1025000, 1150000, 700000} : limits(); };
+        voltage.limits = [this](int rail) { return rail || turing() ? std::array{1060000, 1025000, 1150000, 700000} : limits(); };
         share_transport(voltage, driver);
         driver.wire.escape = [this, others = driver.wire.escape](fake::u32* words, std::size_t count,
                                                                  const auto& request) -> long {
@@ -148,6 +148,16 @@ struct Machine : Host {
         });
     }
 
+    bool turing() const { return bios.size() > kVfe + 1 && bios[kVfe + 1] == 9; }
+    void load_variable(std::size_t index, std::size_t at) {
+        if (!running[at]) return;
+        for (Bytes* mask : {&speedo_info, &speedo_control}) (*mask)[4 + index / 8] |= 1 << index % 8;
+        const std::uint32_t type = running[at] == 3 ? 8 : running[at] == 6 ? 3 : 2;
+        put32(speedo_info, index * 0x2BC0 + 0x128, type);
+        put32(speedo_control, index * 0xA0 + 0x68, type);
+        std::copy_n(running.begin() + static_cast<std::ptrdiff_t>(at + 1), 8,
+                    speedo_control.begin() + static_cast<std::ptrdiff_t>(index * 0xA0 + 0x6C));
+    }
     void boot() {
         const auto number = [&](const char* name) {
             const Json& entry = entry_of(values, name);
@@ -184,7 +194,14 @@ struct Machine : Host {
             policy.standard = std::min(policy.standard, policy.maximum);
         }
         voltage.forget_equations();
-        for (int row = 0; row < running[kVfe + 5]; ++row) {
+        for (std::size_t row = 0; turing() && row < kTuringEquations; ++row) {
+            const std::size_t at = turing_equation_at(row);
+            if (running[at] == 1) voltage.quadratic(static_cast<int>(row), running, at);
+            else voltage.compare(static_cast<int>(row), running[at + 1]);
+        }
+        for (std::size_t index = 0; turing() && index < kTuringVariables; ++index)
+            load_variable(index, turing_variable_at(index));
+        for (int row = 0; !turing() && row < running[kVfe + 5]; ++row) {
             const std::size_t at = equation_at(static_cast<std::size_t>(row));
             const int next = running[at + 2] | running[at + 24] << 8, low = static_cast<int>(f32(running, at + 3));
             if (running[at] == 1) voltage.constant(row, low, next);
@@ -204,16 +221,7 @@ struct Machine : Host {
             voltage.control[loaded + 0x78] = static_cast<std::uint8_t>(variables);
             voltage.control[loaded + 0x79] = static_cast<std::uint8_t>(coefficients);
         }
-        for (std::size_t index = 0; index < 255; ++index) {
-            const std::size_t at = variable_at(index);
-            if (!running[at]) continue;
-            for (Bytes* mask : {&speedo_info, &speedo_control}) (*mask)[4 + index / 8] |= 1 << index % 8;
-            const std::uint32_t type = running[at] == 3 ? 8 : running[at] == 6 ? 3 : 2;
-            put32(speedo_info, index * 0x2BC0 + 0x128, type);
-            put32(speedo_control, index * 0xA0 + 0x68, type);
-            std::copy_n(running.begin() + static_cast<std::ptrdiff_t>(at + 1), 8,
-                        speedo_control.begin() + static_cast<std::ptrdiff_t>(index * 0xA0 + 0x6C));
-        }
+        for (std::size_t index = 0; !turing() && index < 255; ++index) load_variable(index, variable_at(index));
         voltage.offsets = {};
         voltage.boost = 0;
         if (number(kStartupValue) == 1) voltage.offsets[1][0] = -50000;

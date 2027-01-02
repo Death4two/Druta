@@ -331,6 +331,7 @@ void draw_boost_lock(Editor& editor, EditorActions& actions, bool compact) {
     }
     const bool on = member(field->record, "current") == true;
     if (!on && !field->editable) return;
+    const bool boost_only = member(field->record, kBoostOnly) == true;
     // The popup belongs to draw_actions(), which runs in the same window.
     if (editor.direct == Direct::preparing && editor.state() == Editor::State::prepared) {
         editor.direct = Direct::asking;
@@ -345,26 +346,27 @@ void draw_boost_lock(Editor& editor, EditorActions& actions, bool compact) {
     const auto beside = [&](const char* label) {
         if (compact) same_line_if_fits(ImGui::CalcTextSize(tr(label)).x + 2 * ImGui::GetStyle().FramePadding.x);
     };
+    // Temp Boost of these BIOSes changes no temperature input, so there is nothing to warn of.
     const char* warning = tr("Warning: this messes with temperature readings and makes them inaccurate.");
-    if (compact) {  // on the line of the panel's heading
+    if (compact && !boost_only) {  // on the line of the panel's heading
         if (fits_same_line(ImGui::CalcTextSize(warning).x + classic_px(16))) ImGui::SameLine(0, classic_px(24));
         ImGui::AlignTextToFramePadding();
     }
-    paragraph(warning, &kWarning);
+    if (!boost_only) paragraph(warning, &kWarning);
     // On the warning and on the button itself, where that has no reason of its own to show.
     // The newest change is this one: Restore undoes it, and it says which button turned it on.
     const bool newest = member(member(editor.data().receipt, "changes"), kBoostLock) == true;
-    const bool temperature_only = on && newest && member(editor.data().receipt, kTemperatureOnly) == true;
+    const bool temperature_only = boost_only || (on && newest && member(editor.data().receipt, kTemperatureOnly) == true);
     const char* about = tr("Keeps the core, crossbar and SYS clocks from dropping when the GPU gets warm, and holds the core clock at its "
             "highest point. The hold follows the core offset.\nThe GPU stays at full clocks and uses more power when idle. "
             "It may be less stable when hot. Not tested under load.\nRestarts the GPU and stays on until you turn it off, use Reset controls or restart Windows.");
-    const char* about_temperature = tr("The same temperature change as Boost Lock+ and nothing else: the core, crossbar and SYS clocks are "
+    const char* about_temperature = boost_only ? tr(kBoostOnlyText) : tr("The same temperature change as Boost Lock+ and nothing else: the core, crossbar and SYS clocks are "
             "calculated for -5 C, so they do not drop when the GPU gets warm.\nIt does not hold a clock or a voltage, and the GPU "
             "still lowers its clocks when idle. It may be less stable when hot.\nRestarts the GPU and stays on until you "
             "turn it off, use Reset controls or restart Windows.");
-    hint(temperature_only ? about_temperature : about);
+    if (!boost_only) hint(temperature_only ? about_temperature : about);
     const char* turn_off = temperature_only ? "Turn off Temp Boost" : "Turn off Boost Lock+";
-    beside(on ? turn_off : "Boost Lock+");
+    if (!boost_only) beside(on ? turn_off : "Boost Lock+");
     const bool ready = !actions.busy && !editor.busy() && actions.unlocked && actions.administrator;
     const char* why_not = !actions.unlocked        ? tr("Unlock controls first.")
                           : !actions.administrator ? tr("Administrator rights are required to change GPU registry settings.")
@@ -373,6 +375,10 @@ void draw_boost_lock(Editor& editor, EditorActions& actions, bool compact) {
         if (button(turn_off, ready && newest && editor.can_restore() && actions.restore,
                    why_not ? why_not : tr("Restore the newer BIOS changes first.")))
             ImGui::OpenPopup(tr_label(kRestoreTitle));
+        if (boost_only) {
+            if (!why_not && newest) hint(about_temperature);
+            return;
+        }
         beside("Lock maximum clock");
         // The button stays while it is held, and the text is beside it: nothing below moves when the hold
         // makes way for a write and comes back.
@@ -405,10 +411,13 @@ void draw_boost_lock(Editor& editor, EditorActions& actions, bool compact) {
     } else {
         // Other changed values come along: one restart loads both.
         const char* reason = why_not ? why_not : editor.problems() ? tr("Correct the values marked in BIOS limits first.") : nullptr;
-        const bool pressed = button("Boost Lock+", ready && !editor.problems() && actions.prepare, reason);
-        if (!reason) hint(about);
-        if (compact) beside("Temp Boost");
-        else ImGui::SameLine();
+        bool pressed = false;
+        if (!boost_only) {
+            pressed = button("Boost Lock+", ready && !editor.problems() && actions.prepare, reason);
+            if (!reason) hint(about);
+            if (compact) beside("Temp Boost");
+            else ImGui::SameLine();
+        }
         const bool temperature = button("Temp Boost", ready && !editor.problems() && actions.prepare, reason);
         if (!reason) hint(about_temperature);
         if (pressed || temperature) {
@@ -562,7 +571,7 @@ void draw_limit_group(Editor& editor, const std::vector<LimitRow>& rows, const c
 
 }  // namespace
 
-void draw_bios_limits(Editor& editor, EditorActions& actions, bool compact) {
+void draw_bios_limits(Editor& editor, EditorActions& actions, bool compact, bool boost_only) {
     editor.sync_language();
     ImGui::PushID("bios-limits");
     if (!actions.busy && actions.settled && actions.refresh && editor.read_once()) {
@@ -571,10 +580,10 @@ void draw_bios_limits(Editor& editor, EditorActions& actions, bool compact) {
         actions.refresh();
         actions.quiet = false;
     }
-    if (!compact) paragraph(tr("The most used BIOS limits. Preview, then apply: the GPU restarts with the new values and keeps them until "
+    if (!compact && !boost_only) paragraph(tr("The most used BIOS limits. Preview, then apply: the GPU restarts with the new values and keeps them until "
                  "you restore. The BIOS chip is not written."));
     draw_boost_lock(editor, actions, compact);
-    const std::vector<LimitRow> rows = limit_rows(editor);
+    const std::vector<LimitRow> rows = boost_only ? std::vector<LimitRow>{} : limit_rows(editor);
     ImGui::BeginDisabled(editor.busy());
     if (!rows.empty() && ImGui::BeginTabBar("groups")) {
         for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -606,7 +615,9 @@ void draw_bios_limits(Editor& editor, EditorActions& actions, bool compact) {
         paragraph(&kWarning, "%zu more changes from the full list are part of this edit.", editor.edited() - here);
     paragraph(tr(separate_edits(editor)), &kWarning);
     draw_actions(editor, actions);
-    if (editor.data().fields_read && rows.empty()) paragraph(tr("Druta does not know these limits in this card's BIOS."));
+    if (editor.data().fields_read && boost_only && !editor.find(kBoostLock))
+        paragraph(tr("Druta does not know the clock tables in this card's BIOS, so Temp Boost is not available."));
+    else if (editor.data().fields_read && rows.empty() && !boost_only) paragraph(tr("Druta does not know these limits in this card's BIOS."));
     else if (compact && fits_same_line(ImGui::CalcTextSize(editor.status().c_str()).x)) {
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();

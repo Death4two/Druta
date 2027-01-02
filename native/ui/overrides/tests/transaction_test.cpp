@@ -131,6 +131,40 @@ TEST(transaction_locks_the_core_clock_curve_and_undoes_it) {
     CHECK(original.in(machine, false));
 }
 
+TEST(transaction_takes_the_temperature_out_of_an_rtx_20_core_clock) {
+    Machine machine(turing_bios());
+    machine.card.set_nvml_architecture(6);
+    const Original original(machine);
+    const Json edit{{"changes", {{kBoostLock, true}}}};
+    const auto slope = [&](int row) { return f32(machine.voltage.control, control_at(row) + 0x14); };
+    const auto reads = [&](int row) { return machine.voltage.info[info_at(row) + 0x6D]; };
+    CHECK(slope(5) == 7.125f && reads(7) == 3 && reads(8) == 4);
+    const Json applied = machine.apply(edit);
+    CHECK_EQ(applied["runtime_verified_fields"], Json{kBoostLock});
+    // Asked for by either name it is the one without the hold, and it ends with the next start of the driver.
+    CHECK(applied[kTemperatureOnly] == true && applied[kOneStart] == true && fixes_core_curve(applied));
+    CHECK(slope(5) == 0 && slope(9) == 0 && reads(7) == 0 && reads(8) == 2);
+    CHECK(slope(10) == -714.2857f);  // the voltage the memory needs still follows the temperature
+    CHECK_EQ(state_of(machine.run(active_receipt(machine, machine.target), true)), "restored");
+    CHECK(original.in(machine, false) && slope(5) == 7.125f && reads(7) == 3);
+
+    // A driver that loads something else than its image says: the change is taken back.
+    machine.quiet();
+    machine.on_observe = [&] {
+        if (machine.count("restart") == 1) put_f32(machine.voltage.control, control_at(7) + 0x14, -1);
+    };
+    const Json undone = machine.run(prepare(machine.card.gpu, edit, machine));
+    CHECK_EQ(undone["state"], "rolled-back");
+    CHECK(contains(undone["message"], "clock equations the driver loaded differ"));
+    CHECK(original.in(machine, false));
+    machine.on_observe = [] {};
+
+    // Equations that are not those of the BIOS are refused before anything changes.
+    put_f32(machine.voltage.control, control_at(5) + 0x14, 7);
+    CHECK(contains(refusal([&] { prepare(machine.card.gpu, edit, machine); }), "equation differs from the BIOS"));
+    CHECK(original.in(machine, false));
+}
+
 TEST(transaction_locks_the_crossbar_and_sys_clock_curves_too) {
     Machine machine(core_curve_bios(105, FLT_MAX, true));
     const Original original(machine);
@@ -156,7 +190,7 @@ TEST(transaction_locks_the_crossbar_and_sys_clock_curves_too) {
         };
         const Json undone = machine.run(prepare(machine.card.gpu, edit, machine));
         CHECK_EQ(undone["state"], "rolled-back");
-        CHECK(contains(undone["message"], "crossbar and SYS clock equations"));
+        CHECK(contains(undone["message"], "clock equations the driver loaded differ"));
         CHECK(original.in(machine, false));
     }
     machine.on_observe = [] {};

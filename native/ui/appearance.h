@@ -21,6 +21,12 @@ struct Appearance {
     // As restored; the view owns the layout in use.
     std::optional<bool> focused;
     bool i2c_auto_connect = false;
+    // The XOC + Rail + I2C switch. Unasked until the user agrees to it once.
+    enum class Limits { unasked, off, on } limits = Limits::unasked;
+    // The Direct access switch of Radeon cards.
+    bool radeon_direct_access = false;
+    // The sign-in profile is the slot that was loaded or saved last.
+    bool startup_follow_last = false;
     std::string error;
     bool load(const std::filesystem::path& path);
     void use_default();

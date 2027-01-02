@@ -140,7 +140,7 @@ void gate_row(float dpi) {
     s->data.rail_writable_known = true; s->data.rail_writable = true;
     s->data.rail_writer_evidence[1] = DC_RAILS_WRITER_RECOGNIZED;
     s->data.rail_controls.front().request_available = true;
-    // An adapter whose mode states are read: risk score zero, so no banner.
+    // An adapter whose mode states are read.
     s->data.xoc_known = s->data.rail_mode_known = true;
     ViewState state; state.preview = false; state.presentation = Presentation::classic; state.live = s; state.controls_unlocked = true;
     state.app_actions.administrator = true;
@@ -153,27 +153,12 @@ void gate_row(float dpi) {
     // Header 36 + 88, profile row 22, gate row 28, and 4 px after each row.
     const float tabs_y = 186 * dpi;
     if (tabs) check(std::abs(tabs->BarRect.Min.y - tabs_y) <= 1.6f, "tabs sit directly below the profile and gate rows");
-    // The risk banner sits above the profile and gate rows while the score is above
-    // zero: one text item on a frame-height line, wrapped at s(sum(KNOB_COLS)) =
-    // 720 px, pushing the row and tabs down by its wrapped height. XOC alone
-    // gives 1.9.1's AMBER and XOC sentences, several lines at that width.
-    s->data.xoc_enabled = true;
+    // Every mode on: no banner moves the rows.
+    s->data.xoc_enabled = s->data.rail_mode_enabled = s->data.i2c.gate = true;
     for (int n = 0; n < 2; ++n) frame(state, 1900 * dpi, dpi);
-    {
-        const char* banner = "YELLOW (risk 1) - A software envelope has been removed. Requests still go through the driver, so the GPU's own "
-            "reliability ceiling is still underneath you.  XOC: expanded voltage and clock ranges; current limits use the API ceilings. "
-            "Supported GPUs also expose live extended power requests; the 1999 W software request cap does not raise firmware limits. "
-            "Native policy limits can wrap at high requests.";
-        ImGui::NewFrame(); ImGui::PushFont(nullptr, 16.0f);
-        const float wrapped = ImGui::CalcTextSize(banner, nullptr, false, 720 * dpi).y;
-        ImGui::PopFont(); ImGui::EndFrame();
-        const float line = std::max(22 * dpi, wrapped + 3 * dpi) + 4 * dpi;
-        check(wrapped >= 3 * 16 * dpi - 0.5f, "the banner text wraps onto several lines at 720 px");
-        if (tabs) check(std::abs(tabs->BarRect.Min.y - (tabs_y + line)) <= 1.6f, "a risk banner wrapped at 720 px sits above the profile and gate rows");
-    }
-    s->data.xoc_enabled = false;
+    if (tabs) check(std::abs(tabs->BarRect.Min.y - tabs_y) <= 1.6f, "no risk banner above the rows");
+    s->data.xoc_enabled = s->data.rail_mode_enabled = s->data.i2c.gate = false;
     for (int n = 0; n < 2; ++n) frame(state, 1900 * dpi, dpi);
-    if (tabs) check(std::abs(tabs->BarRect.Min.y - tabs_y) <= 1.6f, "the banner goes with the score");
     // Both locked sessions show the read-only line below the controls.
     state.controls_unlocked = false;
     for (int n = 0; n < 2; ++n) frame(state, 1900 * dpi, dpi);
@@ -254,8 +239,8 @@ void gate_row_spacing(float dpi) {
     auto* root = ImGui::FindWindowByName("Druta workspace");
     if (!root) { check(false, "workspace exists for the gate row scan"); return; }
     struct Span { float first = -1, last = -1; };
-    const char* labels[]{"Unlock controls", "XOC", "Rail limits", "Reset controls", "Max it  (fan + power + volts + curve)"};
-    Span spans[5];
+    const char* labels[]{"Unlock controls", limits_switch_label, "Reset controls", "Max it  (fan + power + volts + curve)"};
+    Span spans[4];
     auto& io = ImGui::GetIO();
     io.AddMousePosEvent(100 * dpi, (128 + 10) * dpi);
     frame(state, 1900, dpi);
@@ -265,7 +250,7 @@ void gate_row_spacing(float dpi) {
     for (float x = 0; x < 1000 * dpi; x += 1) {
         io.AddMousePosEvent(x, y); frame(state, 1900, dpi);
         const ImGuiID hovered = ImGui::GetCurrentContext()->HoveredId;
-        for (int i = 0; i < 5; ++i) if (hovered && hovered == root->GetID(labels[i])) {
+        for (int i = 0; i < 4; ++i) if (hovered && hovered == root->GetID(labels[i])) {
             if (spans[i].first < 0) spans[i].first = x;
             spans[i].last = x;
         }
@@ -284,7 +269,7 @@ void gate_row_spacing(float dpi) {
     check(text.find("Writes are enabled while this is ticked; untick for read-only.") != std::string::npos
         && text.find("I2C changes can persist through a reboot: use Reset or power off.") != std::string::npos,
         "Unlock controls carries 1.9.1's tooltip");
-    text = hover_text((spans[4].first + spans[4].last) / 2);
+    text = hover_text((spans[3].first + spans[3].last) / 2);
     check(text.find("The four things done by hand at the start of every") != std::string::npos
         && text.find("Undo last write puts them back.") != std::string::npos
         && text.find("UNDO RELEASES THE HOLD FIRST.") != std::string::npos,
@@ -293,9 +278,9 @@ void gate_row_spacing(float dpi) {
     const auto gap = [&](int a, int b) { return spans[b].first - (spans[a].last + 1); };
     const auto width = [&](int i) { return spans[i].last + 1 - spans[i].first; };
     check(std::abs(gap(0, 1) - 40 * dpi) <= 1.6f, "Unlock controls is followed by 1.9.1's 24 px spacer");
-    check(std::abs(gap(2, 3) - 32 * dpi) <= 1.6f, "Reset controls follows a 16 px spacer at this DPI");
-    check(std::abs(gap(3, 4) - 28 * dpi) <= 1.6f, "Max it follows a 12 px spacer");
-    check(std::abs(width(3) - 150 * dpi) <= 1.6f && std::abs(width(4) - 290 * dpi) <= 1.6f, "Reset and Max it keep 1.9.1's widths");
+    check(std::abs(gap(1, 2) - 32 * dpi) <= 1.6f, "Reset controls follows a 16 px spacer at this DPI");
+    check(std::abs(gap(2, 3) - 28 * dpi) <= 1.6f, "Max it follows a 12 px spacer");
+    check(std::abs(width(2) - 150 * dpi) <= 1.6f && std::abs(width(3) - 290 * dpi) <= 1.6f, "Reset and Max it keep 1.9.1's widths");
     check(state.commands.empty(), "hovering the gate row dispatches nothing");
 }
 void default_window_placement() {

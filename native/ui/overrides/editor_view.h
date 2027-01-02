@@ -31,7 +31,8 @@ struct EditorActions {
 void draw_editor(Editor& editor, EditorActions& actions);
 // The short table of limits.h with the same actions. Reads the fields by itself the first time it is
 // drawn for a GPU. compact: for a wide and low panel, with the rows in blocks beside each other.
-void draw_bios_limits(Editor& editor, EditorActions& actions, bool compact = false);
+// boost_only: without the table, for a generation of which only Temp Boost is understood.
+void draw_bios_limits(Editor& editor, EditorActions& actions, bool compact = false, bool boost_only = false);
 
 // Asked after Reset controls while BIOS or driver setting changes are still active: whether to undo all of
 // them too, which restarts the GPU. receipt is the active one; the answer makes it null. The question is

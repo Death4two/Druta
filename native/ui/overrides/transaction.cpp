@@ -1008,7 +1008,7 @@ Json prepare_layer(dc_gpu* gpu, const Json& below, const Bytes& image, const Jso
     const Json changes = {{kBoostLock, true}}, inspection = inspect_bios(image),
                planned = layer_plan(image, inspection, below.at("after"));
     receipt["changes"] = changes;
-    if (temperature_only) receipt[kTemperatureOnly] = true;
+    if (temperature_only || member(field_of(inspection, kBoostLock), kBoostOnly) == true) receipt[kTemperatureOnly] = true;
     receipt["plan"] = planned.at("plan");
     receipt["verify_bios"] = true;
     receipt["architecture"] = below.at("architecture");
@@ -1094,6 +1094,8 @@ Json prepare(dc_gpu* gpu, const Json& edit, Host& host) {
         }
         base.image.inspection = inspect_bios(base.image.bytes);
         digest = sha256(base.image.bytes);
+        if (changes.contains(kBoostLock) && member(field_of(base.image.inspection, kBoostLock), kBoostOnly) == true)
+            receipt[kTemperatureOnly] = true;
         if (!changes.empty()) base.image.inspection["edited_power_sets"] = edited_power_sets(host, target);
     }
     if (!file.empty()) {

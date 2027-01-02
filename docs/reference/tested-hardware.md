@@ -20,6 +20,7 @@ in this state; another board of the same model can differ.
 | GTX 745 | GM107 | Maxwell | DDR3 | Dell OEM |
 | GTX 770 | GK104 | Kepler | GDDR5 | PNY reference |
 | GTX 690 | GK104 | Kepler | GDDR5 | EVGA reference |
+| RX 7900 XTX | Navi 31 | RDNA 3 | GDDR6 | Sapphire; what was tested is in [Radeon cards](technical.md#radeon-cards) |
 
 [Drivers and adapters](driver-compatibility.md) shows what was tried on each of them.
 

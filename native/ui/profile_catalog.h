@@ -5,7 +5,7 @@
 #include <optional>
 #include <vector>
 namespace druta::ui {
-enum class ProfileScope {daily,curve,scoped,timing,icx,python_tuning,python_rails,python_power,fan,legacy_timing,voltage_policy,power_integral,voltage_tables,voltage_limits,power_saving,clock_gating,python_full_tune,combined,full_tune,unsupported};
+enum class ProfileScope {daily,curve,scoped,timing,icx,python_tuning,python_rails,python_power,fan,legacy_timing,voltage_policy,power_integral,voltage_tables,voltage_limits,power_saving,clock_gating,python_full_tune,combined,full_tune,radeon_tune,unsupported};
 struct ProfileDescription {
     ProfileScope scope=ProfileScope::unsupported;bool valid=false;
     std::string summary,error;
@@ -19,6 +19,8 @@ struct ProfileDescription {
 };
 struct ProfileComponent {std::string name;ProfileJson document;};
 const char* profile_scope_name(ProfileScope scope);
+// Save... captures everything of the card; what comes out of it has the scope of that card's own format.
+inline ProfileScope capture_scope(ProfileScope scope){return scope==ProfileScope::python_full_tune||scope==ProfileScope::radeon_tune?ProfileScope::full_tune:scope;}
 ProfileDescription inspect_profile(const ProfileJson& document);
 // Throws for malformed/unsupported components, incompatible identities,
 // duplicate targets (even identical values), or nested collections.

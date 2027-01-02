@@ -42,24 +42,24 @@ std::wstring string_property(Setup& a,HDEVINFO h,SP_DEVINFO_DATA& d,DWORD prop){
  auto p=reinterpret_cast<const wchar_t*>(b.data());size_t n=b.size()/sizeof(wchar_t);if(p[n-1]!=0)throw std::runtime_error("Unterminated device string");size_t length=0;while(length<n && p[length])++length;return std::wstring(p,length);}
 DWORD number(Setup& a,HDEVINFO h,SP_DEVINFO_DATA& d,DWORD prop){auto b=property(a,h,d,prop,REG_DWORD);if(b.size()!=4)throw std::runtime_error("Malformed PCI address property");DWORD v;std::memcpy(&v,b.data(),4);return v;}
 std::wstring instance(Setup& a,HDEVINFO h,SP_DEVINFO_DATA& d){DWORD n=0;a.instance(h,&d,nullptr,0,&n);if(GetLastError()!=ERROR_INSUFFICIENT_BUFFER||n<2||n>32768)throw std::runtime_error("Device instance unavailable");std::vector<wchar_t> b(n);if(!a.instance(h,&d,b.data(),n,&n)||b.back()!=0)throw std::runtime_error("Device instance unreadable");return b.data();}
-bool nvidia_ids(const std::vector<BYTE>& b){if(b.size()<2*sizeof(wchar_t)||b.size()%sizeof(wchar_t))throw std::runtime_error("Malformed hardware ID list");
+bool gpu_ids(const std::vector<BYTE>& b){if(b.size()<2*sizeof(wchar_t)||b.size()%sizeof(wchar_t))throw std::runtime_error("Malformed hardware ID list");
  auto p=reinterpret_cast<const wchar_t*>(b.data());size_t n=b.size()/sizeof(wchar_t);if(p[n-1]||p[n-2])throw std::runtime_error("Unterminated hardware ID list");
- static const std::wregex re(L"^PCI\\\\VEN_10DE&DEV_[0-9A-F]{4}(&[A-Z0-9_]+)*$",std::regex_constants::icase);
+ static const std::wregex re(L"^PCI\\\\VEN_(10DE|1002)&DEV_[0-9A-F]{4}(&[A-Z0-9_]+)*$",std::regex_constants::icase);
  for(size_t i=0;i<n&&p[i];){std::wstring s(p+i);if(std::regex_match(s,re))return true;i+=s.size()+1;}return false;}
 struct Candidate {DeviceRestartTarget target;SP_DEVINFO_DATA data;};
 std::vector<Candidate> candidates(Setup& a,List& list){std::vector<Candidate> out;
  for(DWORD i=0;;++i){SP_DEVINFO_DATA d{};d.cbSize=sizeof(d);if(!a.enumerate(list.h,i,&d)){if(GetLastError()==ERROR_NO_MORE_ITEMS)break;throw std::runtime_error("Display enumeration failed");}
   const auto enumerator=string_property(a,list.h,d,SPDRP_ENUMERATOR_NAME);if(_wcsicmp(enumerator.c_str(),L"PCI"))continue;
-  std::vector<BYTE> ids;try{ids=property(a,list.h,d,SPDRP_HARDWAREID,REG_MULTI_SZ);}catch(...){throw std::runtime_error("PCI display hardware identity unavailable");}if(!nvidia_ids(ids))continue;
+  std::vector<BYTE> ids;try{ids=property(a,list.h,d,SPDRP_HARDWAREID,REG_MULTI_SZ);}catch(...){throw std::runtime_error("PCI display hardware identity unavailable");}if(!gpu_ids(ids))continue;
   auto bus=number(a,list.h,d,SPDRP_BUSNUMBER),address=number(a,list.h,d,SPDRP_ADDRESS);unsigned dev=address>>16,fun=address&0xffff;
-  if(bus>255||dev>31||fun>7)throw std::runtime_error("NVIDIA PCI address is not understood");char slot[16];std::snprintf(slot,sizeof(slot),"0000:%02x:%02x.%u",unsigned(bus),dev,fun);
+  if(bus>255||dev>31||fun>7)throw std::runtime_error("The PCI address of a graphics card is not understood");char slot[16];std::snprintf(slot,sizeof(slot),"0000:%02x:%02x.%u",unsigned(bus),dev,fun);
   Candidate c;c.data=d;c.target.slot=slot;c.target.instance_id=instance(a,list.h,d);try{c.target.name=string_property(a,list.h,d,SPDRP_FRIENDLYNAME);}catch(...){c.target.name=string_property(a,list.h,d,SPDRP_DEVICEDESC);}if(c.target.name.empty()||c.target.instance_id.empty())throw std::runtime_error("Incomplete NVIDIA display identity");out.push_back(std::move(c));
  }return out;}
 std::wstring quote(const std::wstring& s){std::wstring out=L"\"";size_t slash=0;for(wchar_t c:s){if(c==L'\\'){++slash;continue;}if(c==L'"'){out.append(slash*2+1,L'\\');out+=c;}else{out.append(slash,L'\\');out+=c;}slash=0;}out.append(slash*2,L'\\');return out+L"\"";}
 }
 DeviceRestartTarget resolve_restart_target(const std::string& requested,const std::vector<DeviceRestartTarget>& rows){const auto slot=parse(requested);const DeviceRestartTarget* found=nullptr;
- for(const auto& row:rows){if(parse(row.slot).canonical!=slot.canonical)continue;if(row.instance_id.empty()||row.name.empty())throw std::runtime_error("Incomplete selected display identity");if(found)throw std::runtime_error("Multiple NVIDIA display devices claim selected slot");found=&row;}
- if(!found)throw std::runtime_error("No NVIDIA display device at selected slot");return *found;}
+ for(const auto& row:rows){if(parse(row.slot).canonical!=slot.canonical)continue;if(row.instance_id.empty()||row.name.empty())throw std::runtime_error("Incomplete selected display identity");if(found)throw std::runtime_error("Multiple display devices claim selected slot");found=&row;}
+ if(!found)throw std::runtime_error("No graphics card at selected slot");return *found;}
 std::vector<DeviceRestartTarget> enumerate_restart_targets(){Setup api;List list(api);auto c=candidates(api,list);std::vector<DeviceRestartTarget> out;for(auto& v:c)out.push_back(std::move(v.target));return out;}
 DeviceRestartResult restart_device(const DeviceRestartTarget& target,const DeviceRestartApi& api,uint32_t timeout_ms){DeviceRestartResult r;bool dispatched=false;
  try{if(!api.enumerate||!api.launch_child||!api.started||!timeout_ms||timeout_ms>120000)throw std::runtime_error("Restart callbacks or timeout unavailable");

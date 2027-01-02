@@ -30,6 +30,7 @@
 #include "classic_layout.h"
 #include "window_placement.h"
 #include "session.h"
+#include "radeon_backend.h"
 #include "session_journal.h"
 #include "safety_log.h"
 #include "i2c_view.h"
@@ -235,6 +236,7 @@ struct App {
     void configure_startup() {
         if (!view.startup_profile_request) return;
         const bool enable = *view.startup_profile_request;
+        if (enable && session->snapshot()->busy) return; // a profile that was just loaded; the request waits
         view.startup_profile_request.reset();
         try {
             if (enable) {
@@ -830,6 +832,7 @@ struct App {
             bar.apply = ViewState::ClassicProfileBar::ApplyState::idle;
             bar.status.clear();
             if (result.slots) view.quick_profiles = *result.slots;
+            if (result.slots) druta::ui::follow_startup_profile(view); // the card has these settings now
             view.toolbar_save_status = "Saved " + result.entry.name;
             if (result.slots) view.toolbar_save_status += " to slot " + std::to_string(pending.request.slot + 1);
             if (!result.notice.empty()) view.toolbar_save_status += "; " + result.notice;
@@ -992,6 +995,7 @@ struct App {
                 } else if(pending.from_toolbar) {
                     bar.apply=ok?ApplyState::applied:ApplyState::failed;
                     bar.status=std::move(message);
+                    if (ok) follow_startup_profile(view);
                 } else record_profile_catalog_preflight(workspace,pending.generation,pending.document,
                     pending.operation==Command::Operation::preflight_catalog_profile && ok,message);
                 if(pending.operation==Command::Operation::apply_catalog_profile)refresh_profile_library();
@@ -1687,7 +1691,7 @@ struct App {
     }
     druta::ui::overrides::Json boost_lock_receipt(const druta::ui::SessionSnapshot& current) {
         using namespace druta::ui;
-        if (current.data.clock_architecture == 10u) try {
+        if (current.data.clock_architecture == 10u || current.data.clock_architecture == DC_ARCH_TURING) try {
             overrides::WindowsHost host;
             return overrides::active_change(host, current.selected_slot, overrides::kBoostLock);
         } catch (const std::exception&) {}  // the editor reports what it cannot read
@@ -1770,7 +1774,8 @@ struct App {
         override_actions.held_max = held ? std::optional(overrides::HeldMaximum{held->freq_mhz, held->volt_mv, current->data.tuning.steady}) : std::nullopt;
         override_actions.keep_steady = steady_clock;
         if (shown == OverrideView::editor) overrides::draw_editor(overrides, override_actions);
-        else overrides::draw_bios_limits(overrides, override_actions, shown == OverrideView::compact_limits);
+        else overrides::draw_bios_limits(overrides, override_actions, shown == OverrideView::compact_limits,
+                                         current && current->data.clock_architecture == DC_ARCH_TURING);
     }
     void connect_overrides() {
         using namespace druta::ui;
@@ -2286,7 +2291,17 @@ struct App {
         }
         view.commands.clear();
         // The rest of an interrupted start (gates, sign-in profile, BIOS clocks) goes first.
-        if (view.i2c_auto_command && !closing && !mode_restore && !bios_clock_resume && !startup_launch.pending()) {
+        const bool start_finished = !closing && !mode_restore && !bios_clock_resume && !startup_launch.pending();
+        bool limits_settled = true;
+        if (start_finished && !tune_resume && !tune_ratio && weight_initial_receipt.empty() && !view.select_slot) {
+            const auto current = session->snapshot();
+            if (const auto command = view.limits.next(*current); command && !session->submit(*command, current->generation, true))
+                view.limits.refused(*command);
+            limits_settled = view.limits.settled(*session->snapshot());
+            if (const auto command = view.direct_access.next(*current); command && !session->submit(*command, current->generation, true))
+                view.direct_access.refused();
+        }
+        if (view.i2c_auto_command && start_finished && limits_settled) {
             const auto current = session->snapshot();
             if (view.live && !current->busy && !current->opening && current->data.connected && current->generation == view.live->generation &&
                 session->submit(*view.i2c_auto_command, current->generation, true)) view.i2c_auto_generation = current->generation;
@@ -2951,6 +2966,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     if (!options.preview && options.smoke_dir.empty()) {
         try { app.view.appearance.restore(appearance_path()); }
         catch (const std::exception&) { app.view.appearance.error = "Could not read appearance settings."; }
+        app.view.limits.set(app.view.appearance.limits == druta::ui::Appearance::Limits::on, false);
+        app.view.direct_access.set(app.view.appearance.radeon_direct_access, false);
     }
     if (options.theme_given) { if (options.neon) app.view.appearance.use_neon(); else app.view.appearance.use_default(); }
     druta::ui::apply_theme(app.scale); ImGui::GetStyle().FontScaleDpi = app.scale;
@@ -2970,9 +2987,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     app.view.hotkey_available = RegisterHotKey(app.window, restore_hotkey, MOD_CONTROL | MOD_SHIFT, VK_F11) != FALSE;
     if (!options.preview) {
-        auto backend = druta::ui::create_core_backend(app.state_directory.empty() ? nullptr :
+        auto nvidia = druta::ui::create_core_backend(app.state_directory.empty() ? nullptr :
             std::make_shared<druta::ui::HeadroomMarkers>(app.state_directory / L"vf-headroom-active"), app.state_directory.empty() ? nullptr :
             std::make_shared<druta::ui::SteadyRecords>(app.state_directory / L"steady-clock-active"));
+        auto backend = druta::ui::create_gpu_backend(std::move(nvidia), druta::ui::create_radeon_backend(druta::ui::system_radeon_host()));
         app.view.planner_api = backend->planner_api(); // pure calls
         app.session = std::make_unique<druta::ui::Session>(std::move(backend),
             [window = app.window] { PostMessageW(window, session_update_message, 0, 0); },
@@ -3062,7 +3080,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             if (smoke.finished) { success = smoke.passed; break; }
         }
         const double now = now_seconds();
-        if(app.view.advanced_view.rail_gate_flash_until>ImGui::GetTime() || app.view.advanced_view.xoc_gate_flash_until>ImGui::GetTime() || app.view.i2c_gate_flash_until>ImGui::GetTime())
+        if(app.view.advanced_view.gate_flash_until>ImGui::GetTime())
             app.policy.note_activity(now);
         // Also while monitoring is off: a refresh or the read after an action uses them too.
         if (app.session && !app.closing && !app.startup_hidden) {

@@ -72,6 +72,12 @@ it. Profiles leave it out, so it is never applied at startup. The slider's 0.8 t
 editing range, not a limit the card reported. Druta checks that the driver stored the
 request; whether XBAR follows is for you to see on the XBAR tile.
 
+## L2 on RTX 20
+
+There is no L2 row. The BIOS of an RTX 2080 Ti lists ten clocks: core, XBAR, memory, SYS, HUB, video, PWR, DISP, PCIe
+and HOST. None of them is L2, so the XBAR offset is most likely the control for the cache as well. This has not been
+measured on a card.
+
 ## L2, HOST, HUB and PWR on RTX 50
 
 - **L2 cache** has no control of its own. The driver's firmware uses the XBAR clock for it,
@@ -222,8 +228,8 @@ limits. The last Tesla chips (GT215 to GT218) have clocks only. Checked on the B
 2. Press **Review clock changes** (**Review BIOS changes** if a limit is among them) and read the list.
 3. Press **Apply and refresh selected GPU**. Druta closes, restarts the GPU,
    checks the loaded image, removes its temporary registry records and reopens.
-   Other tuning is cleared. XOC, Rail limits and I2C rail are ticked again if
-   they were ticked before.
+   Other tuning is cleared. XOC, the rail limits and I2C are turned on again if
+   they were on before.
 
 **Restore original clocks and refresh GPU** returns to the state before the first
 Apply. Any other restart of the driver does the same.

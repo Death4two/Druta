@@ -78,7 +78,7 @@ in P0 while GPU-Z showed 1.1 V.
 
 ### Rail limits
 
-Tick **Rail limits** to change the limits themselves. For each rail Druta shows
+Turn on **XOC + Rail + I2C** to change the limits themselves. For each rail Druta shows
 the fields the card reports:
 
 | Field | Meaning |
@@ -122,7 +122,7 @@ Focused's V/F curve window switch this off; the margin can be 6.25 to 100 mV.
   lock, the raise is removed.
 - If Druta ends while a raise is active, the next start tells you and offers to
   restart the GPU. **Clocks > Restore raised limits now** (Classic) puts them back by hand.
-- Headroom does not need the **Rail limits** box. A held point must already be
+- Headroom does not need the **XOC + Rail + I2C** switch. A held point must already be
   within the present limit.
 
 ## Max it

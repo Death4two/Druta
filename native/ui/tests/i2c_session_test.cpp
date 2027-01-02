@@ -306,7 +306,7 @@ int main() {
     auto board_select=command(Command::Operation::i2c_select); board_select.i2c_family=I2cFamily::asus_rog; board_select.i2c_route=I2cRoute{1,0x2c};
     CHECK(board.execute(board_select).ok && board.data().controller.fields.size()==4 && !board.data().controller.live.empty());
     { I2cSession fresh(board_api,reinterpret_cast<dc_gpu*>(1),identity); auto look=command(Command::Operation::i2c_scan); look.i2c_family=I2cFamily::asus_rog;
-      const auto found=fresh.execute(look); CHECK(found.ok && fresh.data().selected && found.message.find("erify")==std::string::npos && found.message.find("I2C rail")!=std::string::npos); // it has no Verify step
+      const auto found=fresh.execute(look); CHECK(found.ok && fresh.data().selected && found.message.find("erify")==std::string::npos && found.message.find("XOC + Rail + I2C")!=std::string::npos); // it has no Verify step
       CHECK(fresh.execute(early_gate).ok && fresh.data().message.find("choose")==std::string::npos); }
     fail_reads=1000000; CHECK(board.execute(command(Command::Operation::i2c_read)).ok);
     CHECK(board.data().controller.stale && !board.data().controller.live.empty() && board.data().controller.live[1].stale && board.data().controller.live[1].mv);

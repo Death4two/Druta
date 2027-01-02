@@ -1,0 +1,68 @@
+The minimum core clock is above the maximum	O clock mínimo do núcleo está acima do máximo	核心最低频率高于最高频率	核心最低時脈高於最高時脈
+Core clock maximum	Clock máximo do núcleo	核心最高频率	核心最高時脈
+The highest core clock that the card may ask for. Power, voltage and temperature can keep it lower.	O maior clock do núcleo que a placa pode pedir. Energia, tensão e temperatura podem mantê-lo mais baixo.	显卡可以请求的最高核心频率。功耗、电压和温度可能使其更低。	顯示卡可以要求的最高核心時脈。功耗、電壓和溫度可能使其更低。
+Core clock minimum	Clock mínimo do núcleo	核心最低频率	核心最低時脈
+The lowest core clock under load.	O menor clock do núcleo sob carga.	负载下的最低核心频率。	負載下的最低核心時脈。
+Memory clock maximum	Clock máximo da memória	显存最高频率	顯示記憶體最高時脈
+The real memory clock. GDDR6 moves eight bits per pin with each clock: 2500 MHz are 20 Gbps.	O clock real da memória. A GDDR6 transfere oito bits por pino a cada ciclo: 2500 MHz são 20 Gbps.	显存的实际频率。GDDR6 每个时钟每引脚传输 8 位：2500 MHz 即 20 Gbps。	顯示記憶體的實際時脈。GDDR6 每個時脈每接腳傳輸 8 位元：2500 MHz 即 20 Gbps。
+Core voltage	Tensão do núcleo	核心电压	核心電壓
+Current limit (TDC)	Limite de corrente (TDC)	电流限制 (TDC)	電流限制 (TDC)
+How far the limit of the sustained core current is from the card's own.	Quanto o limite de corrente contínua do núcleo difere do original da placa.	核心持续电流限制与显卡默认值的差距。	核心持續電流限制與顯示卡預設值的差距。
+Fan speed (%)	Velocidade da ventoinha (%)	风扇转速 (%)	風扇轉速 (%)
+Temperature (C)	Temperatura (C)	温度 (C)	溫度 (C)
+The fans stand still while the card is cool.	As ventoinhas ficam paradas enquanto a placa está fria.	显卡温度较低时风扇停转。	顯示卡溫度較低時風扇停轉。
+Zero RPM below	Zero RPM abaixo de	停转温度低于	停轉溫度低於
+The fans stop below this temperature.	As ventoinhas param abaixo desta temperatura.	低于此温度时风扇停转。	低於此溫度時風扇停轉。
+Automatic fan curve	Curva de ventoinha automática	自动风扇曲线	自動風扇曲線
+Druta knows these requests for RDNA 3 graphics cards (RX 7000) only.	O Druta conhece estes pedidos apenas para placas RDNA 3 (RX 7000).	Druta 仅了解 RDNA 3 显卡 (RX 7000) 的这些请求。	Druta 僅了解 RDNA 3 顯示卡 (RX 7000) 的這些要求。
+Restart Druta as administrator first.	Primeiro reinicie o Druta como administrador.	请先以管理员身份重新启动 Druta。	請先以系統管理員身分重新啟動 Druta。
+Power controller firmware	Firmware do controlador de energia	电源控制器固件	電源控制器韌體
+The settings could not be read again; these are the last ones.	Não foi possível ler os ajustes novamente; estes são os últimos.	无法再次读取设置；此处为上次的数值。	無法再次讀取設定；此處為上次的數值。
+Reading the settings of this card...	Lendo os ajustes desta placa...	正在读取此显卡的设置...	正在讀取此顯示卡的設定...
+Automatic tuning is on in AMD's software. It can replace the values above.	O ajuste automático está ativado no software da AMD. Ele pode substituir os valores acima.	AMD 软件中已开启自动调校，可能会替换上面的数值。	AMD 軟體中已開啟自動調校，可能會取代上面的數值。
+Fast timing	Tempos rápidos	快速时序	快速時序
+The sets of memory timings in AMD's driver. The driver offers no single timings to set.	Os conjuntos de tempos de memória do driver da AMD. O driver não oferece tempos individuais para ajustar.	AMD 驱动中的显存时序组。驱动不提供单项时序设置。	AMD 驅動程式中的顯示記憶體時序組。驅動程式不提供單項時序設定。
+Apply changes	Aplicar alterações	应用更改	套用變更
+automatic	automático	自动	自動
+Automatic	Automático	自动	自動
+Range of this card	Faixa desta placa	此显卡的范围	此顯示卡的範圍
+Asked for	Pedido	已请求	已要求
+minimum	mínimo	最低	最低
+nothing by Druta yet	nada pelo Druta ainda	Druta 尚未请求	Druta 尚未要求
+Apply limits	Aplicar limites	应用限制	套用限制
+Druta tunes RDNA 3 graphics cards (RX 7000). It only shows the values of this one.	O Druta ajusta placas RDNA 3 (RX 7000). Desta, ele só mostra os valores.	Druta 可调校 RDNA 3 显卡 (RX 7000)。对此显卡仅显示数值。	Druta 可調校 RDNA 3 顯示卡 (RX 7000)。對此顯示卡僅顯示數值。
+The driver did not say which generation this card is, so Druta only shows its values.	O driver não informou a geração desta placa, por isso o Druta só mostra os valores.	驱动未说明此显卡属于哪一代，因此 Druta 仅显示其数值。	驅動程式未說明此顯示卡屬於哪一代，因此 Druta 僅顯示其數值。
+Each fan point needs a higher temperature than the one before it	Cada ponto da curva precisa de uma temperatura maior que a do anterior	每个风扇点的温度必须高于前一个点	每個風扇點的溫度必須高於前一個點
+A fan point cannot be slower than the one before it	Um ponto da curva não pode ser mais lento que o anterior	风扇点的转速不能低于前一个点	風扇點的轉速不能低於前一個點
+This page is for NVIDIA cards.	Esta página é para placas NVIDIA.	此页面仅适用于 NVIDIA 显卡。	此頁面僅適用於 NVIDIA 顯示卡。
+this puts every setting of this page back to AMD's default - press again to confirm	isto devolve todos os ajustes desta página ao padrão da AMD - pressione novamente para confirmar	这会将本页所有设置恢复为 AMD 默认值 - 再次按下以确认	這會將本頁所有設定還原為 AMD 預設值 - 再次按下以確認
+Memory temperature	Temperatura da memória	显存温度	顯示記憶體溫度
+The voltage at the top of the curve. A lower one is an undervolt: it leaves more of the power limit for clocks, and too low a one crashes. AMD's driver ignores anything above the end of this range.	A tensão no topo da curva. Uma menor é um undervolt: deixa mais do limite de energia para os clocks, e uma baixa demais trava. O driver da AMD ignora tudo acima do fim desta faixa.	曲线顶端的电压。调低即降压：为频率留出更多功耗余量，过低则会崩溃。AMD 驱动会忽略高于此范围上限的任何值。	曲線頂端的電壓。調低即降壓：為頻率留出更多功耗餘裕，過低則會當機。AMD 驅動程式會忽略高於此範圍上限的任何值。
+While it is loaded, every program on this PC can reach physical memory through it. Windows refuses it while Memory integrity is on.	Enquanto ele está carregado, todo programa deste PC pode acessar a memória física por meio dele. O Windows o recusa enquanto a Integridade da memória está ligada.	加载期间，此电脑上的任何程序都可以通过它访问物理内存。开启内存完整性时 Windows 会拒绝加载。	載入期間，此電腦上的任何程式都可以透過它存取實體記憶體。開啟記憶體完整性時 Windows 會拒絕載入。
+You can type a clock above the range, but the power controller decides: its highest clock is in a table that AMD signs. AMD's driver uses the same controller and can replace these limits. They end with a restart of the graphics driver.	Você pode digitar um clock acima da faixa, mas o controlador de energia decide: o clock mais alto está em uma tabela assinada pela AMD. O driver da AMD usa o mesmo controlador e pode substituir estes limites. Eles terminam com um reinício do driver de vídeo.	可以输入高于范围的频率，但由电源控制器决定：其最高频率写在由 AMD 签名的表中。AMD 驱动使用同一控制器，可能会替换这些限制。重启显卡驱动后限制失效。	可以輸入高於範圍的頻率，但由電源控制器決定：其最高頻率寫在由 AMD 簽署的表中。AMD 驅動程式使用同一控制器，可能會取代這些限制。重新啟動顯示驅動程式後限制失效。
+The minimum cannot be below the range of this card or above the maximum.	O mínimo não pode ficar abaixo da faixa desta placa nem acima do máximo.	最小值不能低于此显卡的范围，也不能高于最大值。	最小值不能低於此顯示卡的範圍，也不能高於最大值。
+The card took	A placa adotou	显卡采用了	顯示卡採用了
+Timing set	Conjunto de tempos	时序组	時序組
+AMD's driver offers no memory timings for this card.	O driver da AMD não oferece tempos de memória para esta placa.	AMD 驱动未为此显卡提供显存时序。	AMD 驅動程式未為此顯示卡提供顯示記憶體時序。
+How far the power limit is from the card's own. Voltage regulator below can go further.	Quanto o limite de energia difere do original da placa. O regulador de tensão abaixo pode ir além.	功耗限制与显卡默认值的差距。下方的稳压器可以设得更高。	功耗限制與顯示卡預設值的差距。下方的穩壓器可以設得更高。
+AMD's driver has no setting for these two clocks. Druta can ask the card's power controller itself.	O driver da AMD não tem ajuste para estes dois clocks. O Druta pode pedir diretamente ao controlador de energia da placa.	AMD 驱动没有这两个频率的设置。Druta 可以直接请求显卡的电源控制器。	AMD 驅動程式沒有這兩個頻率的設定。Druta 可以直接請求顯示卡的電源控制器。
+Turn on direct access first	Ligue primeiro o acesso direto	请先启用直接访问	請先啟用直接存取
+Try again	Tentar de novo	重试	重試
+Druta knows the voltage regulators of RDNA 3 graphics cards (RX 7000) only.	O Druta conhece apenas os reguladores de tensão das placas RDNA 3 (RX 7000).	Druta 仅支持 RDNA 3 显卡 (RX 7000) 的稳压器。	Druta 僅支援 RDNA 3 顯示卡 (RX 7000) 的穩壓器。
+Voltage offsets and a higher power limit, beyond what AMD's driver allows. They are set in the card's voltage regulator chips, not in the power table that AMD signs.	Offsets de tensão e um limite de energia maior, além do que o driver da AMD permite. Eles são definidos nos chips reguladores de tensão da placa, não na tabela de energia assinada pela AMD.	电压偏移和更高的功耗限制，超出 AMD 驱动允许的范围。它们设置在显卡的稳压器芯片中，而不是 AMD 签名的电源表中。	電壓偏移和更高的功耗限制，超出 AMD 驅動程式允許的範圍。它們設定在顯示卡的穩壓器晶片中，而不是 AMD 簽署的電源表中。
+Power and current limit	Limite de energia e corrente	功耗和电流限制	功耗和電流限制
+At 150 per cent the regulators report a third less current than there is, so a power limit of 300 W lets the card draw up to about 450 W. 150 per cent is a common start.	Em 150 por cento, os reguladores informam um terço a menos de corrente do que a real; assim, um limite de 300 W deixa a placa consumir até cerca de 450 W. 150 por cento é um começo comum.	设为 150％时，稳压器报告的电流比实际少三分之一，因此 300 W 的功耗限制允许显卡最多消耗约 450 W。通常从 150％开始。	設為 150％時，穩壓器回報的電流比實際少三分之一，因此 300 W 的功耗限制允許顯示卡最多消耗約 450 W。通常從 150％開始。
+offset	offset	偏移	偏移
+The core voltage.	A tensão do núcleo.	核心电压。	核心電壓。
+The voltage of the SoC part: fabric, display and memory controller logic.	A tensão da parte SoC: fabric, vídeo e lógica do controlador de memória.	SoC 部分的电压：Fabric、显示和内存控制器逻辑。	SoC 部分的電壓：Fabric、顯示和記憶體控制器邏輯。
+The USR rail of the regulator. Its use on the card is not documented.	O trilho USR do regulador. Seu uso na placa não é documentado.	稳压器的 USR 电压轨。其在显卡上的用途没有文档说明。	穩壓器的 USR 電壓軌。其在顯示卡上的用途沒有文件說明。
+The voltage of the memory chips.	A tensão dos chips de memória.	显存芯片的电压。	顯示記憶體晶片的電壓。
+The voltage of the memory interface in the GPU.	A tensão da interface de memória na GPU.	GPU 内显存接口的电压。	GPU 內顯示記憶體介面的電壓。
+Too much voltage or power can destroy the card. Above 100 per cent the power readings are too low by the same factor.	Tensão ou energia demais pode destruir a placa. Acima de 100 por cento, as leituras de energia ficam baixas demais pelo mesmo fator.	过高的电压或功耗可能损坏显卡。高于 100％时，功耗读数会按相同倍数偏低。	過高的電壓或功耗可能損壞顯示卡。高於 100％時，功耗讀數會按相同倍數偏低。
+The chips have this power and current limit in their own storage, saved there by another program	Os chips têm este limite de energia e corrente na própria memória, salvo por outro programa	芯片自身的存储中已有此功耗和电流限制，由其他程序保存	晶片本身的儲存空間中已有此功耗和電流限制，由其他程式儲存
+An offset is added to the voltage that the card asks for. What Druta sets stays after a restart of Windows. After the PC was off and without power, the chips have their stored values again.	Um offset é somado à tensão que a placa pede. O que o Druta define permanece após reiniciar o Windows. Depois que o PC ficou desligado e sem energia, os chips voltam aos valores armazenados.	偏移会加到显卡请求的电压上。Druta 的设置在重启 Windows 后仍然保留。电脑关机并断电后，芯片会恢复其存储的值。	偏移會加到顯示卡要求的電壓上。Druta 的設定在重新啟動 Windows 後仍然保留。電腦關機並斷電後，晶片會恢復其儲存的值。
+Voltage regulators	Reguladores de tensão	稳压器	穩壓器
+Direct access	Acesso direto	直接访问	直接存取
+Turn on Direct access at the top of the window for this.	Para isso, ligue o Acesso direto no topo da janela.	请在窗口顶部启用“直接访问”。	請在視窗頂端啟用「直接存取」。
+Opens the voltage regulators, SOCCLK and FCLK. For this Druta loads a small register driver (InpOut) while this is on. Druta keeps the setting and turns it on again at the next start.\nTurning it off unloads the driver. What is set on the card stays.	Abre os reguladores de tensão, SOCCLK e FCLK. Para isso, o Druta carrega um pequeno driver de registradores (InpOut) enquanto isto estiver ligado. O Druta guarda a escolha e liga de novo na próxima vez que abrir.\nDesligar descarrega o driver. O que está definido na placa permanece.	启用稳压器、SOCCLK 和 FCLK 的控制。为此，启用期间 Druta 会加载一个小型寄存器驱动 (InpOut)。Druta 会保存此设置，并在下次启动时再次启用。\n关闭后会卸载该驱动。显卡上已设置的值保持不变。	啟用穩壓器、SOCCLK 和 FCLK 的控制。為此，啟用期間 Druta 會載入一個小型暫存器驅動程式 (InpOut)。Druta 會儲存此設定，並在下次啟動時再次啟用。\n關閉後會卸載該驅動程式。顯示卡上已設定的值保持不變。
+Runs now at	Agora em	当前运行于	目前執行於

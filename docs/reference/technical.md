@@ -1032,6 +1032,7 @@ Tried and not offered: `EnableCoreVoltage=0` did not change the flag it names;
 | Fan coolers, policies | +0x58, +0x5C | Duty as percent, loaded as Q16; PWM frequency in Hz, 24 bits; temperatures in 1/32 °C, loaded as Q8. Policy INFO byte 13: 1 duty mode, 0 RPM mode |
 | Thermal | +0x50 | Maximum operating temperature in whole °C, checked through NVML |
 | Voltage rails, equations | +0x68, +0x20 | See [Voltage equations](#voltage-equations) |
+| Clocks, clock programming | BIT C +8, +0xC | Turing: version `0x35`, see [Temp Boost on RTX 20](#temp-boost-on-rtx-20) |
 | Factory clocks | +0x98 | Array A holds the factory offsets of core and memory, array B the rated base and boost clock. A core offset also moves XBAR where the driver links them |
 | Clock controllers, policies | +0xA8, +0xAC | |
 | Idle power index | +0x74 | Which entry each P-state uses |
@@ -1050,6 +1051,23 @@ the power, fan and clock tables are adapted from
 Right after a restart some driver tables differ for a few seconds and then settle. A check
 therefore reads several times; it never writes twice.
 
+### Temp Boost on RTX 20
+
+Turing has no object directory as Blackwell has, so `bios_fields_core_curve_v35.cpp` follows the tables themselves:
+the clock table (BIT C +8) names a row of the clock programming table (BIT C +0xC) for each clock, that row names a V/F
+equation, and the equation table (BIT P +0x20) holds the formula. The layouts agree with the headers of NVIDIA's nvgpu
+driver and with the BIOS of an MSI RTX 2080 Ti.
+
+The formula of the core clock is a sum of terms of which some take the GPU temperature, and some the product of the
+temperature and another value. For one fixed temperature a term of the first kind is a constant, and one of the second
+kind is the other value with a scaled factor. Druta writes exactly that and leaves the temperature variable alone,
+because the voltage limits use it too. The fixed temperature is the lowest at which the formula no longer holds the
+clock back for a cold chip: 35 °C in that BIOS. Druta makes the change only if no other clock and no rail limit uses an
+equation that it would change, and if it knows every term of the formula.
+
+An independent calculation of the changed BIOS gave the factory curve at 35 °C to within 0.00002 MHz for all voltages,
+temperatures and speedo values tried. The change was never run on a card.
+
 ## What Druta does not do
 
 - It does not flash a VBIOS.
@@ -1059,3 +1077,97 @@ therefore reads several times; it never writes twice.
   nvtune's separate kernel driver after you started it.
 - It does not decide by driver version. The driver numbers in this document say where
   something was measured.
+
+## Radeon cards
+
+`radeon_backend.cpp` is a second backend beside the NVIDIA one; a router opens the one whose list
+has the chosen slot.
+
+**Settings and readings** use ADL (`atiadlxx.dll`): Overdrive 8 for the settings, PMLog for the
+readings. Druta loads the copy in the folder of the driver in use and only then the one in
+System32. Installing an older driver over a newer one leaves the newer library in System32, which
+lists the card but refuses every request about it. Writes need the RDNA 3 chip family (145) from
+`ADL2_GcnAsicInfo_Get`. The number of fields comes from the driver at each read (77 and 76 in the
+two lists of Adrenalin 25.10.2).
+
+**SOCCLK and FCLK** use the mailbox of the SMU, C2PMSG 66, 82 and 90, at offsets 0x58A08 (message),
+0x58A48 (argument) and 0x58A68 (answer) of the register block. Messages 0x19 and 0x1A set the soft
+minimum and maximum, 0x1D and 0x1E read the range; SOCCLK is clock 1, FCLK is clock 3. The registers,
+the two set messages and the clock numbers were read from `amdkmdag.sys` of Adrenalin 25.10.2, whose
+own interface for programs reaches neither clock. They agree with AMD's headers for Linux
+(`smu_v13_0_0_ppsmc.h`, `smu_v13_0_7_ppsmc.h`), which the two range messages come from. The driver uses
+the mailbox too, without a lock that another program could take. Druta waits for an answered mailbox
+before it sends, reads the message back after the answer, and repeats a request that was overtaken.
+
+The argument register then holds the clock that the firmware took. On an RX 7900 XTX (firmware
+0.78.129.0) requests for 2327, 2352 and 2402 MHz on FCLK were answered with 2301, and 1526, 1551 and
+1601 MHz on SOCCLK with 1500; those are the ends that 0x1E reports. The hard maximum (0x1C) gave 2301
+for FCLK and refused SOCCLK. The ends come from the power table. The driver gets that one from the
+firmware ("not applicable since scpm mode is allowed! Must query pptable from PMFW instead"), so a
+changed table from a program or the registry is not used.
+
+**Running SOCCLK and FCLK.** Where PMLog lacks sensors 3 and 44, as on the RX 7900 XTX with 25.10.2, Druta takes them
+from the firmware's metrics (`SmuMetrics_t`, table 5), which the driver has written to card memory for each of its own sensor
+readings. Druta sends nothing: it watches messages 0x0E, 0x0F and 0x12 for the place and reads the table there. The edge, hotspot
+and memory temperatures in it have to match the driver's, or the clocks are not shown.
+
+**Clock generators, read only.** On that card the clock blocks can be read. FCLK has its own PLL in CLK4 (dword 0x1B037: 80.04 times
+50 MHz, divided by 2, is 2001 MHz, and its counter at 0x1B0C9 says the same). The 1285 MHz of SOCCLK fit 4500 MHz in CLK0 divided by 3.5
+(0x16C6C). Whether these registers take writes from the PC was not tried. The firmware changes them together with the voltage, and
+a wrong clock can stop the whole PC, so Druta does not write them.
+
+**Core voltage** ends at Overdrive 8's own range, 700 to 1150 mV on that card: ADL answered 1155 and
+1200 mV with success, and the setting stayed at the value before.
+
+**Voltage regulators** (`radeon_regulator.cpp`) are an MP2857 at I2C address 0x22 (VDDGFX) and MP2856 chips
+at 0x24 (VDDSOC on page 0, VDDUSR on page 1) and 0x26 (VMEM, VDDCI), on bus 0 of the SMU. The places of the
+values, the offset ranges and the meaning of the gain are from fpsflow's `rdna3e.sh` and `rdna3p.sh` for Linux:
+
+| Page | Register | Content |
+| --- | --- | --- |
+| any | 0x00 | Page; Druta leaves 0 |
+| 0 | 0x9A | Identity: 0x5702 is MP2857, 0x5602 is MP2856 |
+| 0, 1 | 0x23 | Offset in bits 0 to 8, two's complement, 5 mV per step |
+| 2 | 0x08, 0x18 | Current gain in bits 0 to 10 for the two rails; a lower gain reports less current |
+| 0x2A | 0x08, 0x18 | The stored gain, which the chip starts with |
+| 0x2A | 0x28, 0x38 | The original gain, which 100 % is |
+
+Other bits are kept. Druta never sends the command that stores values.
+
+- *Write.* `ADL2_Send` with escape 0xC000AD hands an I2C write to the driver, which gives it to the SMU as
+  table 9 (`SwI2cRequest_t`). `ADL2_Display_WriteAndReadSMUI2C` always takes bus 1, where these chips are not.
+  The word at offset 36 of `ADL2_Send`'s packet must be 0, or the library refuses the call.
+- *Read.* The driver has no request for a write, a repeated start and a read, which these chips need.
+  After each transfer it waits 3 ms while it holds its lock for the SMU. Druta uses that pause of a harmless
+  page selection: it finds the request of the driver in card memory through the addresses in messages 0x0E
+  and 0x0F, checks that it is byte for byte the one just made, puts its own read there and sends message
+  0x13 again. Two reads with different fillings must agree. If the pause is missed, Druta tries again.
+- *Check.* Before a write Druta reads the identity and the page again; afterwards it reads the value
+  back. If one rail fails, the ones already written return to their values from before.
+
+The message and table numbers are the same in AMD's headers for SMU 13.0.0 and 13.0.7. The engine registers of
+the I2C bus (CKSVII2C0) can be read, but writes from the PC have no effect.
+
+**Register access** uses InpOut's driver `inpoutx64.sys` without its DLL: device `\\.\inpoutx64`, request
+0x9C40201C maps physical memory and 0x9C402020 unmaps it, both with 32 bytes (section handle, size,
+physical address, address of the view). Druta maps the one page with the mailbox. It installs the file as
+service `DrutaInpOut`, started on demand, and removes both when the port closes. A copy of the driver
+that runs already is used and left alone. Only that second way was tested; the installation was not.
+
+**The ends of SOCCLK and FCLK** come from the power table, which AMD signs. AMD's overclocking table for RDNA 3 has no
+field for either clock. The driver can load another table, but checks for a signed one; the two signed tables inside
+Adrenalin 25.10.2 are for Navi 33 and end at 1500 and 2300 MHz as well.
+
+**Profiles** (`radeon_profile.cpp`, format `druta-radeon-tune`) hold the Overdrive 8 fields by name, the last requested
+SOCCLK and FCLK limits, and the regulator offsets and current scale. A load goes: checks without a write, offsets that rise,
+driver settings, clock limits, offsets that fall and the current scale. After a failed step the earlier ones are
+taken back in reverse order.
+
+**Tested** on one RX 7900 XTX with Adrenalin 25.10.2: all readings and settings, writes of the power
+limit and the core voltage, the mailbox with limits for both clocks, and all reads of the voltage
+regulators (they agree with a separate program). A gain of 100 % on all rails was
+written and confirmed. `druta-ui-radeon-test --live-offset` moved VDDGFX by 5 mV at idle, four rounds of about 60
+samples each: the output that the MP2857 measures (register 0x8B, steps of 3.9 mV) was 684.5 mV at -5 mV,
+691.6 mV at 0 and 694.2 mV at +5 mV, with the same voltage command. Larger offsets, the offsets of the other
+rails, and cards whose memory is wholly visible to the PC (Resizable BAR) were tested against a stand-in only. What a limit does to
+performance was not measured. The other writes are tested against stand-ins only.

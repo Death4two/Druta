@@ -6,6 +6,7 @@
 #include "monitor_model.h"
 #include "clock_monitor_model.h"
 #include "i2c_catalog.h"
+#include "radeon_backend.h"
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -94,7 +95,7 @@ DeviceReport selected_device_report(const SessionSnapshot& s) {
         << "\nNvAPI: " << (id.nvapi_ok?"available":"unavailable") << "; NVML: " << (id.nvml_ok?"available":"unavailable")
         << "\nNVML source: " << known(id.nvml_path) << "\nPairing error: " << (id.pairing_error[0]?id.pairing_error:"none reported")
         << "\nNvAPI error: " << known(id.nvapi_error) << "\nNVML error: " << known(id.nvml_error)
-        << "\nAdministrator: " << (id.size>=sizeof(id) && (id.nvapi_ok || id.nvml_ok)?(id.admin?"yes":"no"):"unavailable / identity not established")
+        << "\nAdministrator: " << (id.size>=sizeof(id) && (id.nvapi_ok || id.nvml_ok || d.radeon)?(id.admin?"yes":"no"):"unavailable / identity not established")
         << "\n\nConfigured requests (not physical measurements)\n";
     const char* names[]{"Core offset","Memory offset","Board power","Fan policy duty","Voltage boost"};
     for(size_t i=0;i<d.controls.size();++i)control(out,names[i],d.controls[i]);
@@ -107,6 +108,16 @@ DeviceReport selected_device_report(const SessionSnapshot& s) {
         out << "  Captured base estimate: " << value(r.estimated_base_mv) << " mV; not a factory default\n";
     }
     if(d.rail_controls.empty())out << "Rail controls: unavailable in this snapshot\n";
+    if(d.radeon) {
+        out << "\nRadeon: family " << value(d.radeon->family) << "; tuning=" << d.radeon->tuning << "; stale=" << d.radeon->stale << "; " << d.radeon->note << '\n';
+        for(const auto& [field,row]:d.radeon->settings)out << "  Overdrive field " << field << " (" << radeon_field_name(field) << "): " << row.current
+            << ", range " << row.low << " to " << row.high << ", default " << row.stock << '\n';
+        for(const auto& c:d.radeon->clocks)if(c.range)out << "  " << smu_clock_name(c.clock) << ": range " << c.range->low << " to " << c.range->high
+            << " MHz; requested by Druta: " << (c.requested?value(c.requested->low)+" / "+value(c.requested->high):"nothing") << '\n';
+        out << "  Voltage regulators: " << (d.radeon->regulators_ready?d.radeon->regulator_chips:"not reached") << "; " << d.radeon->regulators_note << '\n';
+        for(size_t i=0;i<radeon_rails.size();++i){const auto& r=d.radeon->rails[i];if(r.offset||r.gain)out << "  " << rail_name(radeon_rails[i]) << ": offset " << value(r.offset)
+            << " mV; current gain " << value(r.gain) << ", original " << value(r.original_gain) << ", stored " << value(r.stored_gain) << '\n';}
+    }
     out << "\nCurve: " << d.curve.size() << " points; stale=" << s.curve_stale << "; writable=" << d.curve_writable
         << "; step=" << (d.curve_step_khz?std::to_string(d.curve_step_khz):"unavailable")
         << " kHz; wire divisor=" << (d.curve_freq_div?std::to_string(d.curve_freq_div):"unavailable") << "\nCurve detail: " << d.curve_error

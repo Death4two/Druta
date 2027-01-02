@@ -4,3 +4,4 @@ implot/** -text -whitespace linguist-vendored
 json/** -text -whitespace linguist-vendored
 SHA256SUMS.txt text eol=lf
 README.md text eol=lf
+inpout/** -text -whitespace linguist-vendored

@@ -78,6 +78,7 @@ std::string classic_secondary(const SessionSnapshot& s,const char* key){
 }
 }
 std::string draw_clock_secondary(const SessionSnapshot& s,const char* key,bool classic){
+    if(s.data.radeon)return {};
     if(classic)return classic_secondary(s,key);
     if(!s.data.clock_monitor){ImGui::TextDisabled(tr("B: not read yet"));return {};}
     const auto& data=*s.data.clock_monitor;

@@ -22,7 +22,6 @@
 namespace druta::ui {
 namespace {
 float u(float v) { return v * ImGui::GetFontSize() / 18.0f; }
-ImVec4 color(RiskColor c) { return {c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1}; }
 // Released 1.9.1 WARN, DIM and GOOD.
 const ImVec4 classic_warn{255 / 255.0f, 203 / 255.0f, 71 / 255.0f, 1};
 const ImVec4 classic_dim{139 / 255.0f, 144 / 255.0f, 153 / 255.0f, 1};
@@ -207,7 +206,7 @@ void row(uint64_t key, const char* label, const ControlState& c, const char* sto
     const bool stacked = slider && !verbose && width <= u(190);
     bool editing = false;
     // A soft-gated row's widgets and Initial are live, so only its Apply (below) flashes the gate.
-    const auto flash_gate = [&] { if (!gate && !soft_gate && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) (xoc_gate ? state.xoc_gate_flash_until : state.rail_gate_flash_until) = ImGui::GetTime() + 0.8; };
+    const auto flash_gate = [&] { if (!gate && !soft_gate && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) state.gate_flash_until = ImGui::GetTime() + 0.8; };
     ImGui::BeginDisabled(!gate && !soft_gate);
     if (slider) {
         ImGui::SetNextItemWidth(verbose || stacked ? -1 : width - entry_width - ImGui::GetStyle().ItemSpacing.x);
@@ -264,7 +263,7 @@ void row(uint64_t key, const char* label, const ControlState& c, const char* sto
     ImGui::BeginDisabled(!ready(snapshot) || !unlocked || (!c.writable && !refused_by_gate) || (!gate && !soft_gate) || !d.initialized || !std::isfinite(d.value) || hold);
     if (primary_button(tr_label("Apply"), ImVec2(-1, 0), !verbose && d.dirty)) {
         // Python apply_vlim: with the gate off nothing is written; the gate flashes.
-        if (!gate) (xoc_gate ? state.xoc_gate_flash_until : state.rail_gate_flash_until) = ImGui::GetTime() + 0.8;
+        if (!gate) state.gate_flash_until = ImGui::GetTime() + 0.8;
         else {
             // The number in the row is the clock the card will run.
             if (action.advanced && action.advanced->kind == AdvancedKind::clock_domain && c.step && *c.step > 1) d.value = std::floor(d.value / *c.step) * *c.step;
@@ -561,17 +560,6 @@ LiveCell core_current_live(const SessionSnapshot& s, const PowerPolicy& p) {
     return live;
 }
 }
-RiskAssessment session_risk(const LiveData& data) {
-    auto flag = [](bool known, bool enabled) { return !known ? RiskFlag::unknown : enabled ? RiskFlag::active : RiskFlag::inactive; };
-    RiskGates gates;
-    gates.xoc_enabled = flag(data.xoc_known, data.xoc_enabled);
-    gates.rail_limits_enabled = flag(data.rail_mode_known, data.rail_mode_enabled);
-    gates.rail_limits_writable = flag(data.rail_writable_known, data.rail_writable);
-    const bool owned = data.i2c.status.owned || data.i2c.status.recovery_pending;
-    gates.i2c_enabled = data.i2c.gate || owned ? RiskFlag::active : RiskFlag::inactive;
-    gates.i2c_controller_writable = data.i2c.status.capable || owned ? RiskFlag::active : RiskFlag::inactive;
-    return assess_risk(gates);
-}
 namespace {
 const char* rail_name(uint32_t rail) { return rail == 0 ? "NVVDD" : rail == 1 ? "MSVDD" : "rail"; }
 using RailJson = nlohmann::ordered_json;
@@ -692,56 +680,18 @@ std::string rail_limit_diagnostics(const SessionSnapshot& s) {
     }
     return report.dump(2, ' ', false, RailJson::error_handler_t::replace);
 }
-void draw_mode_bar(const SessionSnapshot& s, bool& unlocked, bool administrator, std::vector<Command>& commands,
-    bool classic, const std::function<void()>& i2c_gate, AdvancedViewState* view) {
+void draw_unlock_switch(bool& unlocked, bool administrator, bool nvidia_classic) {
     ImGui::BeginDisabled(!administrator);
     gate_switch(tr_label("Unlock controls"), &unlocked);
     ImGui::EndDisabled();
     // Released 1.9.1 unlock tooltip.
-    if (classic && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+    if (nvidia_classic && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip(tr("Writes are enabled while this is ticked; untick for read-only.\n"
             "I2C changes can persist through a reboot: use Reset or power off."));
     ImGui::SameLine();
     // Released 1.9.1 gate row: a horizontal group (item spacing between every
-    // item) with a 24 px spacer between Unlock and XOC.
-    if (classic) { ImGui::Dummy(ImVec2(classic_px(24), 0)); ImGui::SameLine(); }
-    bool xoc = s.data.xoc_enabled;
-    const bool xoc_flashing = view && view->xoc_gate_flash_until > ImGui::GetTime();
-    if (xoc_flashing) { ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.95f,0.55f,0.08f,1)); ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(1,1,1,1)); }
-    ImGui::BeginDisabled(!ready(s) || !s.data.xoc_known || (!unlocked && !xoc));
-    if (gate_switch("XOC", &xoc)) { Command c; c.operation = Command::Operation::set_xoc; c.enabled = xoc; commands.push_back(c); }
-    ImGui::EndDisabled(); if (xoc_flashing) ImGui::PopStyleColor(2); hint(tr("Expand software request ranges and enable experimental MSVDD/additional-memory requests. Firmware limits remain independent."));
-    if (i2c_gate) { ImGui::SameLine(); i2c_gate(); }
-    else if (classic) {
-        ImGui::SameLine(); ImGui::BeginDisabled(); bool i2c = false;
-        ImGui::Checkbox(tr_label("I2C rail"), &i2c); ImGui::EndDisabled();
-        hint("Native I2C controller workflow pending.");
-    }
-    ImGui::SameLine(); bool rails = s.data.rail_mode_enabled;
-    const bool flashing = view && view->rail_gate_flash_until > ImGui::GetTime();
-    if (flashing) { ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.95f, 0.55f, 0.08f, 1)); ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(1, 1, 1, 1)); }
-    ImGui::BeginDisabled(!ready(s) || !s.data.rail_mode_known || (!unlocked && !rails));
-    if (gate_switch(tr_label("Rail limits"), &rails)) { Command c; c.operation = Command::Operation::set_rail_mode; c.enabled = rails; commands.push_back(c); }
-    ImGui::EndDisabled(); if (flashing) ImGui::PopStyleColor(2); hint(tr("Enable explicit per-rail limit requests. Displayed absolute voltages are estimates from this adapter's captured reference."));
-    if (classic) return;
-    ImGui::SameLine();
-    draw_mode_bar_risk(s, unlocked);
-}
-void draw_mode_bar_risk(const SessionSnapshot& s, bool unlocked) {
-    const auto risk = session_risk(s.data);
-    if (!unlocked && risk.band == RiskBand::green) ImGui::TextDisabled(tr("LOCKED"));
-    else ImGui::TextColored(color(risk.color), "%s / %u %s%s", tr(risk.name.c_str()), risk.score,
-        risk.score == 1 ? tr("pt") : tr("pts"), risk.incomplete ? tr(" / incomplete") : "");
-    std::string reasons;
-    for (size_t start = 0; start < risk.reason.size();) {
-        const auto end = risk.reason.find("; ", start);
-        if (start) reasons += "; ";
-        reasons += tr(risk.reason.substr(start, end - start).c_str());
-        if (end == std::string::npos) break;
-        start = end + 2;
-    }
-    hint(reasons + tr(". XOC +1; Rail limits +2; I2C +3. Green 0, yellow 1, amber 2, red 3, crimson 4+. "
-        "The score describes enabled control modes, not measured hardware safety. Locking edits does not release an active controller request."));
+    // item) with a 24 px spacer after Unlock.
+    if (nvidia_classic) { ImGui::Dummy(ImVec2(classic_px(24), 0)); ImGui::SameLine(); }
 }
 void focused_control_columns() {
     const float available = ImGui::GetContentRegionAvail().x;

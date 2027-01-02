@@ -13,8 +13,11 @@ constexpr char neon_id[] = "builtin:neon"; // a colon cannot be in a file name, 
 std::map<std::string, std::string> choices(const Appearance& prefs) {
     std::map<std::string, std::string> values{{"language", languages[static_cast<unsigned>(prefs.language)].code},
                                               {"theme", prefs.neon ? neon_id : prefs.skin_path.u8string()},
-                                              {"i2c_auto_connect", prefs.i2c_auto_connect ? "on" : "off"}};
+                                              {"i2c_auto_connect", prefs.i2c_auto_connect ? "on" : "off"},
+                                              {"radeon_direct_access", prefs.radeon_direct_access ? "on" : "off"},
+                                              {"startup_follow_last", prefs.startup_follow_last ? "on" : "off"}};
     if (prefs.focused) values["layout"] = *prefs.focused ? "focused" : "classic";
+    if (prefs.limits != Appearance::Limits::unasked) values["xoc_rail_i2c"] = prefs.limits == Appearance::Limits::on ? "on" : "off";
     return values;
 }
 }
@@ -43,6 +46,10 @@ void Appearance::restore(const std::filesystem::path& preferences) {
     language = language_from_code(document.value("language", ""));
     if (const auto layout = document.value("layout", ""); !layout.empty()) focused = layout == "focused";
     i2c_auto_connect = document.value("i2c_auto_connect", "") == "on";
+    radeon_direct_access = document.value("radeon_direct_access", "") == "on";
+    startup_follow_last = document.value("startup_follow_last", "") == "on";
+    const auto saved_limits = document.value("xoc_rail_i2c", "");
+    limits = saved_limits == "on" ? Limits::on : saved_limits == "off" ? Limits::off : Limits::unasked;
     const auto path = document.value("theme", "");
     if (path == neon_id) use_neon();
     else if (!path.empty()) {

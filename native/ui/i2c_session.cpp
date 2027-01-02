@@ -326,7 +326,7 @@ ActionResult I2cSession::scan(const Command& command) {
     ActionResult action;action.ok=true;
     if(data_.candidates.size()==1 && select(static_cast<I2cFamily>(data_.candidates[0].family),data_.candidates[0].route))
         action.message=!board_selected()?"One controller selected; read and verify this control method before Apply":
-            data_.gate?"Controller connected":"Controller connected. Tick I2C rail to change a voltage";
+            data_.gate?"Controller connected":"Controller connected. Turn on XOC + Rail + I2C to change a voltage";
     else if(data_.candidates.empty() && automatic)
         action.message="Auto connect: no "+std::string(i2c_family_name(scope))+" controller answered. Connect / Scan searches for the others too.";
     else if(data_.candidates.empty()) {
@@ -719,7 +719,7 @@ ActionResult I2cSession::preflight_board(const ProfileJson& document,I2cProfileP
     ActionResult action;action.ok=true;
     if(!data_.gate || !api_.controller_write || (!data_.selected && saved.board_settings_only())) {
         if(!saved.board_settings_only() || owned())
-            return failure("This profile sets voltages over I2C ("+saved.name+"). Turn on I2C rail and load it again");
+            return failure("This profile sets voltages over I2C ("+saved.name+"). Turn on XOC + Rail + I2C and load it again");
         auto idle=plan();idle->idle=true;out.state=std::move(idle);
         action.message="No I2C voltage to set";return action;
     }

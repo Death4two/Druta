@@ -343,15 +343,6 @@ Dock back	Reencaixar	停靠	停駐
 Same GPU session; shared drafts. Close also docks this page.	Mesma sessão e rascunhos. Fechar também reencaixa esta página.	共享同一 GPU 会话和草稿。关闭时此页也会重新停靠。	共用相同 GPU 工作階段與草稿。關閉時此頁也會重新停駐。
 Druta is not elevated. Administrator approval is needed for GPU writes and device recovery.	Druta precisa de permissão de administrador para gravar na GPU e recuperar dispositivos.	Druta 未以管理员身份运行。写入 GPU 和恢复设备需要管理员权限。	Druta 未以系統管理員身分執行。寫入 GPU 與復原裝置需要系統管理員權限。
  (risk\s	 (risco\s	（风险\s	（風險\s
-A software envelope has been removed. Requests still go through the driver, so the GPU's own reliability ceiling is still underneath you.	Uma proteção de software foi removida. Os pedidos passam pelo driver e continuam sujeitos ao limite de confiabilidade da GPU.	已移除一道软件限制。请求仍通过驱动，受 GPU 自身可靠性上限约束。	已移除一道軟體限制。請求仍透過驅動程式，受 GPU 本身可靠性上限約束。
-A write on this path reaches hardware with no firmware clamp on it, or two software envelopes are off at once.	Uma gravação chega ao hardware sem limite de firmware ou duas proteções de software estão desativadas ao mesmo tempo.	写入可绕过固件限幅直达硬件，或两道软件限制已同时关闭。	寫入可略過韌體限幅直達硬體，或兩道軟體限制已同時關閉。
-NOTHING MEANINGFUL IS BETWEEN THESE SLIDERS AND YOUR HARDWARE. A wrong number here kills the card.	ESTES CONTROLES ATUAM DIRETAMENTE NO HARDWARE. Um valor errado pode destruir a placa.	这些滑块与硬件之间几乎没有保护。数值错误会损坏显卡。	這些滑桿與硬體之間幾乎沒有保護。數值錯誤會損壞顯示卡。
-I2C: direct board-controller writes bypass the GPU's voltage request limits. Register readback is not a physical rail-voltage measurement; changes may persist through a reboot.	I2C: Gravações diretas no controlador da placa ignoram os limites de tensão da GPU. A leitura do registrador não mede a tensão física. Mudanças podem persistir após reiniciar.	I2C：直接写入板载控制器会绕过 GPU 电压请求上限。寄存器回读不是供电轨电压实测值，更改可能在重启后保留。	I2C：直接寫入板上控制器會略過 GPU 電壓請求上限。暫存器讀回值不是供電軌電壓實測值，變更可能在重新啟動後保留。
-RAIL LIMITS: the driver-held per-rail voltage ceilings are being written directly. EXPERIMENTAL.	LIMITES DE TENSÃO: Gravação direta dos limites de cada linha no driver. EXPERIMENTAL.	供电轨上限：直接写入驱动管理的各轨电压上限。实验功能。	供電軌上限：直接寫入驅動程式管理的各軌電壓上限。實驗功能。
-XOC: expanded voltage and clock ranges; current limits use the API ceilings. Supported GPUs also expose live extended power requests; the\s	XOC: Faixas maiores de tensão e clock. A corrente usa limites da API. GPUs compatíveis aceitam pedidos estendidos de potência. O teto de\s	XOC：扩展电压和频率范围，电流采用 API 上限。受支持 GPU 可实时请求扩展功耗。软件请求上限\s	XOC：擴充電壓與時脈範圍，電流採用 API 上限。受支援 GPU 可即時請求擴充功耗。軟體請求上限\s
- W software request cap does not raise firmware limits. Native policy limits can wrap at high requests.	 W no software não aumenta os limites do firmware. Valores altos podem causar estouro nos limites das políticas nativas.	 W 不会提高固件上限。请求值过高可能使原生策略上限溢出。	 W 不會提高韌體上限。請求值過高可能使原生原則上限溢位。
-Some control states are unknown.	Alguns estados de controle são desconhecidos.	部分控制状态未知。	部分控制狀態未知。
-XOC +1; Rail limits +2; I2C +3. Green 0, yellow 1, amber 2, red 3, crimson 4+. The score describes enabled control modes, not measured hardware safety. Locking edits does not release an active controller request.	XOC +1, limites de tensão +2, I2C +3. Verde 0, amarelo 1, âmbar 2, vermelho 3, carmesim 4+. A pontuação indica os modos ativos. Ela não mede a segurança do hardware. Bloquear edições não libera pedidos ativos do controlador.	XOC +1，供电轨上限 +2，I2C +3。绿色 0，黄色 1，琥珀色 2，红色 3，深红色 4 以上。分数表示启用的控制模式，不能衡量硬件安全性。锁定编辑不会解除当前控制器请求。	XOC +1，供電軌上限 +2，I2C +3。綠色 0，黃色 1，琥珀色 2，紅色 3，深紅色 4 以上。分數表示啟用的控制模式，不能衡量硬體安全性。鎖定編輯不會解除目前控制器請求。
 Max it  (fan + power + volts + curve)	Máx. (fan + potência + tensão + curva)	最大化（风扇 + 功耗 + 电压 + 曲线）	最大化（風扇 + 功耗 + 電壓 + 曲線）
 Max it (fan + power + volts + curve)	Máx. (fan + potência + tensão + curva)	最大化（风扇 + 功耗 + 电压 + 曲线）	最大化（風扇 + 功耗 + 電壓 + 曲線）
 Reset controls	Redefinir controles	重置控制	重設控制
@@ -391,19 +382,7 @@ Policy requests or limits changed; preview again.	Pedidos ou limites mudaram. Co
 Policy %u: %lld -> %lld %s	Política %u: %lld -> %lld %s	策略 %u：%lld -> %lld %s	原則 %u：%lld -> %lld %s
 Policy %u skipped: %s	Política %u ignorada: %s	已跳过策略 %u：%s	已略過原則 %u：%s
 Apply reviewed maxima	Aplicar máximos revisados	应用已检查的最大值	套用已檢查的最大值
-GREEN	VERDE	绿色	綠色
-YELLOW	AMARELO	黄色	黃色
-AMBER	ÂMBAR	琥珀色	琥珀色
-RED	VERMELHO	红色	紅色
-CRIMSON	CARMESIM	深红色	深紅色
 UNKNOWN	DESCONHECIDO	未知	未知
-pt	pt	分	分
-pts	pts	分	分
-No expanded-control modes reported	Nenhum modo de controle ampliado ativo	未报告扩展控制模式	未回報擴充控制模式
-Direct board-controller writes bypass GPU voltage request limits	Gravações diretas no controlador ignoram os limites de tensão da GPU	直接写入板载控制器会绕过 GPU 电压请求上限	直接寫入板上控制器會略過 GPU 電壓請求上限
-Rail voltage limits can be written directly	Os limites de tensão podem ser gravados diretamente	可直接写入供电轨电压上限	可直接寫入供電軌電壓上限
-XOC expands software request ranges	XOC amplia as faixas de pedidos	XOC 会扩大软件请求范围	XOC 會擴大軟體請求範圍
-Some control states are unknown	Alguns estados de controle são desconhecidos	部分控制状态未知	部分控制狀態未知
  Using the bundled profiles.	 Usando os perfis incluídos.	 使用内置配置。	 使用內建設定檔。
  Keeping the last successful update.	 Mantendo a última atualização válida.	 保留上次成功更新的配置。	 保留上次成功更新的設定檔。
 Save selected voltage requests	Salvar pedidos de tensão selecionados	保存所选电压请求	儲存選取的電壓請求

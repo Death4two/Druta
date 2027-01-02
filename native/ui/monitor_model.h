@@ -50,6 +50,8 @@ BoardPower board_power(const SessionSnapshot& snapshot);
 // clock (XBAR2CLK and others up to GTX 10) are halved.
 struct RealClock { std::optional<double> mhz; MonitorFreshness freshness = MonitorFreshness::unavailable; };
 RealClock real_clock(const SessionSnapshot& snapshot, std::initializer_list<const char*> names);
+// SOCCLK and FCLK of an AMD card (pmlog::soc_clock, pmlog::fabric_clock); unset where they are not reported.
+RealClock radeon_clock(const SessionSnapshot& snapshot, int sensor);
 // classic: the MEM CLOCK tile follows Python mem_fmt (memory_clock_text); groups[0]
 // holds exactly Python's seven BARS (GPU, Board, TDP used, GPU/FB/VID/BUS util) and
 // the other power readings lead groups[2] (State & sensors).

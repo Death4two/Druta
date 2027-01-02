@@ -111,13 +111,18 @@ bool neon_navigation_entry(const char* label, const char* name, bool selected, b
     return pressed;
 }
 
+bool radeon_open(const ViewState& state) { return !state.preview && state.live && state.live->data.radeon; }
+// The controls of a Radeon card are all on Daily tuning; the other pages are about NVIDIA's interfaces.
+bool page_shown(const ViewState& state, Page page) { return !radeon_open(state) || page == Page::daily || page == Page::monitor; }
+
 void navigation(ViewState& state, bool horizontal) {
     struct Entry { Page page; const char* label; const char* icon; };
-    const Entry entries[] = {
+    std::vector<Entry> entries{
         {Page::daily, tr("Daily tuning"), glyph::sliders}, {Page::rails, tr("Voltage"), glyph::bolt}, {Page::bios, "BIOS", glyph::chip},
         {Page::advanced, tr("Advanced"), glyph::tools}, {Page::monitor, tr("Monitor"), glyph::pulse}, {Page::timings, tr("Timings"), glyph::stopwatch}
     };
-    const int count = static_cast<int>(std::size(entries)); // V/F opens in its own window from Daily.
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const auto& e) { return !page_shown(state, e.page); }), entries.end());
+    const int count = static_cast<int>(entries.size()); // V/F opens in its own window from Daily.
     const float width = horizontal ? (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * (count - 1)) / count : 0.0f;
     if (!horizontal) {
         ImGui::TextColored(secondary, "%s", tr("WORKSPACE"));
@@ -927,6 +932,8 @@ std::vector<HeaderReading> header_readings(const ViewState& state) {
     clock("XBAR", real_clock(s, {"XBAR", "XBAR2CLK", "Crossbar"}));
     clock("SYS", real_clock(s, {"SYSCLK", "SYS2CLK", "SYS"}));
     clock("LTC (L2)", real_clock(s, {"L2C2CLK"}));
+    clock("SOCCLK", radeon_clock(s, pmlog::soc_clock));
+    clock("FCLK", radeon_clock(s, pmlog::fabric_clock));
     return out;
 }
 
@@ -1042,7 +1049,7 @@ bool top_bar(ViewState& state) {
         if (t.present & DC_T_CLK_LOCK)
             std::snprintf(lock, sizeof(lock), tr("Clock lock: %u-%u MHz%s"), t.clk_lock_min_mhz, t.clk_lock_max_mhz, stale(DC_T_CLK_LOCK));
     }
-    const char* status = *hold ? hold : tr("Hold state: unverified");
+    const char* status = radeon_open(state) ? "" : *hold ? hold : tr("Hold state: unverified");
     const auto status_color = !*hold ? muted : hold_stale ? amber : secondary;
 
     const auto name_font = [&] {
@@ -1063,7 +1070,7 @@ bool top_bar(ViewState& state) {
         char widest[2][160]{};
         std::snprintf(widest[0], sizeof(widest[0]), tr("V/F lock entries: %u%s"), 100u, "");
         std::snprintf(widest[1], sizeof(widest[1]), tr("Clock lock: %u-%u MHz%s"), 2000u, 2000u, "");
-        status_width = std::max({ImGui::CalcTextSize(widest[0]).x, ImGui::CalcTextSize(widest[1]).x, ImGui::CalcTextSize(tr("Hold state: unverified")).x});
+        status_width = radeon_open(state) ? 0 : std::max({ImGui::CalcTextSize(widest[0]).x, ImGui::CalcTextSize(widest[1]).x, ImGui::CalcTextSize(tr("Hold state: unverified")).x});
         ImGui::PopFont();
         used += status_width + gap;
         const float count = static_cast<float>(readings.size());
@@ -1402,6 +1409,7 @@ std::pair<std::string, bool> hold_text(const SessionSnapshot& snapshot) {
 // beside: on the line of the item before, where it fits. A line of its own would move what is below
 // each time a hold comes or goes.
 void hold_status(const SessionSnapshot& snapshot, bool beside = false) {
+    if (snapshot.data.radeon) return;
     const auto [text, warn] = hold_text(snapshot);
     if (text.empty()) return;
     if (beside && fits_same_line(ImGui::CalcTextSize(text.c_str()).x)) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); }
@@ -1688,7 +1696,7 @@ void bios_page_note(const char* what) {
 // No V/F curve exists before Pascal.
 bool has_vf_curve(const ViewState& state) {
     const auto& data = state.live->data;
-    return !data.curve.empty() || !data.clock_architecture || !DC_ARCH_BEFORE_PASCAL(*data.clock_architecture);
+    return !data.radeon && (!data.curve.empty() || !data.clock_architecture || !DC_ARCH_BEFORE_PASCAL(*data.clock_architecture));
 }
 void open_curve_button(ViewState& state) {
     if (!primary_button(tr("Open V/F curve"))) return;
@@ -1773,6 +1781,7 @@ void focused_rails(ViewState& state) {
 }
 
 bool show_bios_limits(const ViewState& state);
+bool temp_boost_only(const ViewState& state);
 void preview_daily(ViewState& state) {
     const float available = ImGui::GetContentRegionAvail().x, gap = u(10);
     const bool wide = available >= u(1190);
@@ -1792,8 +1801,36 @@ void preview_daily(ViewState& state) {
     });
     ImGui::EndGroup();
 }
+void radeon_part(ViewState& state, RadeonPart part) {
+    const auto& s = *state.live;
+    RadeonViewOutput out;
+    draw_radeon_part(state.radeon_view, {*s.data.radeon, s.busy || s.opening || !s.data.connected, state.controls_unlocked,
+        state.app_actions.administrator}, part, out);
+    state.commands.insert(state.commands.end(), out.commands.begin(), out.commands.end());
+}
+void focused_radeon(ViewState& state) {
+    const float gap = u(10), available = ImGui::GetContentRegionAvail().x;
+    const bool wide = available >= u(1100);
+    const float left = wide ? std::floor((available - gap) * 0.5f) : available, right = wide ? available - left - gap : available;
+    ImGui::BeginGroup();
+    focused_panel("radeon-clocks", left, [&] {
+        focused_heading(tr("Clocks and limits"), tr("Undo hardware write"), glyph::gauge, tr("Revert local drafts"));
+        focused_draft_buttons(state);
+        radeon_part(state, RadeonPart::clocks);
+    });
+    focused_panel("radeon-regulators", left, [&] { focused_heading(tr("Voltage regulator"), nullptr, glyph::gauge); radeon_part(state, RadeonPart::regulators); });
+    ImGui::EndGroup();
+    if (wide) ImGui::SameLine(0, gap);
+    ImGui::BeginGroup();
+    focused_panel("radeon-fan", right, [&] { focused_heading(tr("Fan")); radeon_part(state, RadeonPart::fan); });
+    focused_panel("radeon-timings", right, [&] { focused_heading(tr("Memory timings"), nullptr, glyph::stopwatch); radeon_part(state, RadeonPart::timings); });
+    focused_panel("radeon-fabric", right, [&] { focused_heading("SOCCLK / FCLK", nullptr, glyph::arrows); radeon_part(state, RadeonPart::fabric); });
+    ImGui::EndGroup();
+}
+
 void focused_daily(ViewState& state) {
     if (state.preview) { preview_daily(state); return; }
+    if (radeon_open(state)) { focused_radeon(state); return; }
     queue_front_pascal_clock_read(state);
     // Leave space for both action buttons and the clock table's numeric steppers.
     // Use one page scrollbar and keep the same panel IDs at either breakpoint.
@@ -1819,8 +1856,8 @@ void focused_daily(ViewState& state) {
     else power(right);
     // The whole width: the rows of the table stand in blocks beside each other.
     if (show_bios_limits(state)) focused_panel("focused-bios-limits", available, [&] {
-        focused_heading(tr("BIOS limits"), nullptr, glyph::chip);
-        hint(tr("The most used BIOS limits. Preview, then apply: the GPU restarts with the new values and keeps them until "
+        focused_heading(tr(temp_boost_only(state) ? "Temp Boost" : "BIOS limits"), nullptr, glyph::chip);
+        if (!temp_boost_only(state)) hint(tr("The most used BIOS limits. Preview, then apply: the GPU restarts with the new values and keeps them until "
                 "you restore. The BIOS chip is not written."));
         state.draw_bios_limits(true);
     });
@@ -2639,6 +2676,7 @@ void live_identity(const SessionSnapshot& snapshot, bool lines) {
     item(tr("Driver: %s"), identity.driver);
     item("VBIOS: %s", identity.vbios);
     item("UUID: %s", identity.uuid);
+    if (snapshot.data.radeon) return;
     item("NVAPI: %s", identity.nvapi_ok ? tr("available") : tr("unavailable"));
     item("NVML: %s", identity.nvml_ok ? tr("available") : tr("unavailable"));
     if (identity.nvapi_error[0]) ImGui::TextWrapped("NVAPI: %s", identity.nvapi_error);
@@ -3312,9 +3350,12 @@ void live_timings(ViewState& state) {
     state.timing_load_profile_requested |= out.load_profile;
 }
 
-// The short table knows the BIOS layout of the RTX 50 generation.
+// The short table knows the BIOS layout of the RTX 50 generation. Of RTX 20 and GTX 16 only Temp Boost is known.
+bool temp_boost_only(const ViewState& state) {
+    return state.live && state.live->data.clock_architecture == DC_ARCH_TURING;
+}
 bool show_bios_limits(const ViewState& state) {
-    return state.draw_bios_limits && state.live && state.live->data.clock_architecture == 10u;
+    return state.draw_bios_limits && state.live && (state.live->data.clock_architecture == 10u || temp_boost_only(state));
 }
 
 // Everything that comes from the BIOS of this card: its limits, clocks and memory timings, and the
@@ -3564,7 +3605,7 @@ void live_history_plot(const SessionSnapshot& snapshot, const char* id, const ch
     const size_t start = snapshot.history.size() - count;
     for (size_t i = 0; i < count; ++i) {
         const auto& sample = snapshot.history[start + i];
-        auto value = channel == 0 ? sample.core_mhz : channel == 1 ? sample.temp_c : sample.power_w;
+        auto value = channel == 0 ? sample.core_mhz : channel == 1 ? sample.temp_c : channel == 2 ? sample.power_w : channel == 3 ? sample.soc_mhz : sample.fabric_mhz;
         if(channel==2 && correction && correction->valid && correction->active)value=correction->apply(value);
         time[i] = sample.time - snapshot.history.back().time;
         values[i] = value.value_or(std::numeric_limits<double>::quiet_NaN());
@@ -3582,6 +3623,9 @@ void live_history_plot(const SessionSnapshot& snapshot, const char* id, const ch
 void monitor_history(const SessionSnapshot& snapshot,const ShuntViewState& shunt) {
     label(tr("CORE CLOCK"));
     live_history_plot(snapshot, "##live_clock_history", "MHz", 0, accent);
+    const auto reported = [&](auto member) { return std::any_of(snapshot.history.begin(), snapshot.history.end(), [&](const auto& sample) { return (sample.*member).has_value(); }); };
+    if (reported(&HistorySample::soc_mhz)) { label("SOCCLK"); live_history_plot(snapshot, "##live_soc_history", "MHz", 3, accent); }
+    if (reported(&HistorySample::fabric_mhz)) { label("FCLK"); live_history_plot(snapshot, "##live_fabric_history", "MHz", 4, accent); }
     label(tr("TEMPERATURE"));
     live_history_plot(snapshot, "##live_temp_history", "C", 1, teal);
     const auto& correction=shunt.monitor_correction();
@@ -3824,7 +3868,7 @@ void classic_tabs(ViewState& state) {
     const auto selected_page = state.page;
     if (ImGui::BeginTabBar("legacy-tabs", ImGuiTabBarFlags_NoTooltip)) {
         for (int index = 0; index < 4; ++index) {
-            if (state.classic_floating[index]) continue;
+            if (state.classic_floating[index] || !page_shown(state, classic_pages[index])) continue;
             const auto& tab = tabs[index];
             const bool active = ImGui::BeginTabItem(tab.second, nullptr,
                 tab.first == selected_page ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
@@ -3961,9 +4005,33 @@ void classic_control_summary(const SessionSnapshot& s) {
     ImGui::Separator();
 }
 
+void classic_log(const ViewState& state);
+void classic_radeon(ViewState& state) {
+    const auto& s = *state.live;
+    if (ImGui::CollapsingHeader(tr("Clocks and limits"), ImGuiTreeNodeFlags_DefaultOpen)) radeon_part(state, RadeonPart::clocks);
+    ImGui::Dummy(ImVec2(0, classic_px(8)));
+    if (ImGui::CollapsingHeader(tr("Voltage regulator"), ImGuiTreeNodeFlags_DefaultOpen)) radeon_part(state, RadeonPart::regulators);
+    ImGui::Dummy(ImVec2(0, classic_px(8)));
+    if (ImGui::CollapsingHeader(tr("Fan"), ImGuiTreeNodeFlags_DefaultOpen)) radeon_part(state, RadeonPart::fan);
+    ImGui::Dummy(ImVec2(0, classic_px(8)));
+    if (ImGui::CollapsingHeader(tr("Memory timings"), ImGuiTreeNodeFlags_DefaultOpen)) radeon_part(state, RadeonPart::timings);
+    ImGui::Dummy(ImVec2(0, classic_px(8)));
+    if (ImGui::CollapsingHeader("SOCCLK / FCLK", ImGuiTreeNodeFlags_DefaultOpen)) radeon_part(state, RadeonPart::fabric);
+    ImGui::Dummy(ImVec2(0, classic_px(8)));
+    classic_log(state);
+    ImGui::BeginDisabled(!state.has_draft());
+    if (ImGui::Button(tr("Revert local drafts"))) state.revert_draft();
+    ImGui::EndDisabled();
+    ImGui::SameLine(); ImGui::BeginDisabled(!state.controls_unlocked || !s.data.undo_available || !s.data.connected || s.busy || s.opening);
+    if (ImGui::Button(tr("Undo hardware write"))) state.commands.push_back({Command::Operation::undo, ControlId::memory, 0});
+    ImGui::EndDisabled();
+    if (!s.data.undo_label.empty()) hint(s.data.undo_label.c_str());
+}
+
 void classic_daily(ViewState& state) {
     if (!state.live) { ImGui::TextUnformatted(tr("Opening adapter...")); return; }
     const auto& s = *state.live;
+    if (s.data.radeon) { classic_radeon(state); return; }
     queue_front_pascal_clock_read(state);
     classic_control_summary(s);
     // Small monitors and detached Control windows may have less than the
@@ -4052,7 +4120,7 @@ void classic_daily(ViewState& state) {
     }
     ImGui::EndChild();
     if (show_bios_limits(state)) {
-        if (ImGui::CollapsingHeader(tr("BIOS limits"))) state.draw_bios_limits(false);
+        if (ImGui::CollapsingHeader(tr(temp_boost_only(state) ? "Temp Boost" : "BIOS limits"))) state.draw_bios_limits(false);
         ImGui::Dummy(ImVec2(0, classic_px(8)));
     }
     // Python ui_sections.section: the I2C and V/F sections are level-0 sections
@@ -4154,6 +4222,7 @@ void classic_page_content(ViewState& state, Page page) {
         return;
     }
     if (!state.live) { ImGui::TextUnformatted(tr("Waiting for the first session snapshot...")); return; }
+    if (!page_shown(state, page)) { ImGui::TextUnformatted(tr("This page is for NVIDIA cards.")); return; }
     if (page == Page::daily) classic_daily(state);
     else if (page == Page::advanced) classic_advanced(state);
     else if (page == Page::monitor) classic_monitor(*state.live, state.shunt);
@@ -4219,7 +4288,7 @@ bool ViewState::has_draft() const {
     if (!preview) {
         for (const auto& draft : drafts) if (draft.dirty) return true;
         for (const auto& entry : advanced_view.drafts) if (entry.second.dirty) return true;
-        return !pascal_clock_view.drafts.empty() || !firmware_timings.changes.empty();
+        return !pascal_clock_view.drafts.empty() || !firmware_timings.changes.empty() || radeon_view.dirty();
     }
     return core_offset_mhz != 0.0f || memory_offset_mhz != 0.0f
         || power_limit_w != 310.0f || fan_percent != 30.0f;
@@ -4232,6 +4301,7 @@ void ViewState::revert_draft() {
         }
         for (auto& entry : advanced_view.drafts) entry.second.dirty = entry.second.editing = false;
         pascal_clock_view.discard();
+        radeon_view.revert();
         firmware_timings.changes.clear();
         firmware_timings.reviewing = false;
         return;
@@ -4374,6 +4444,16 @@ void draw(ViewState& state) {
     if (!classic || !state.live) state.classic_reset_deadline = 0;
     if (classic && (state.page == Page::rails || state.page == Page::i2c)) state.page = Page::daily;
     if (classic && state.page == Page::bios) state.page = Page::advanced;
+    const bool radeon = radeon_open(state);
+    if (radeon) sync_radeon_view(state.radeon_view, *state.live->data.radeon, state.live->generation);
+    if (!page_shown(state, state.page)) state.page = Page::daily;
+    if (radeon) { // requests to open a panel that this card does not have: they must not wait for the next card
+        state.open_voltage_policy_requested = state.open_power_integral_requested = state.open_voltage_tables_requested = false;
+        state.open_voltage_limits_requested = state.open_power_saving_requested = state.open_clock_gating_requested = false;
+        state.open_power_weights_requested = state.open_board_maximum_requested = state.open_bios_timings_requested = false;
+        state.open_pascal_clocks_requested = false;
+        state.profile_catalog_view.open = state.scoped_profile_view.open = false;
+    }
     unsigned classic_colors = 0;
     if (classic) {
         classic_colors = push_classic_palette();
@@ -4436,55 +4516,12 @@ void draw(ViewState& state) {
         if (state.limited_deflatten_ready) classic_stage_curve_plan(state, CurvePlanKind::deflatten);
     }
     if (!state.preview && state.live) {
-        if (classic) {
-            // 1.9.1 risk_banner: above the gate row while the score is above zero,
-            // in the band's text colour, wrapped at the knob-table width:
-            // "<BAND> (risk N) - " + RISK_BAND_TEXT + RISK_FEATURE_TEXT per live
-            // feature, heaviest first, joined by two spaces. The native weights
-            // and bands stay (approved); each native band covers the same feature
-            // sets as one 1.9.1 band (yellow = XOC, amber = Rail limits: one
-            // software envelope off, 1.9.1 AMBER; red = I2C, or XOC with Rail
-            // limits: 1.9.1 RED; crimson = I2C with anything: 1.9.1 CRIMSON), so
-            // the sentence is keyed by native band. A known adapter that leaves a
-            // mode state unknown keeps that visible here.
-            const auto risk = session_risk(state.live->data);
-            const bool unknown = risk.band == RiskBand::unknown && state.live->data.connected && !state.live->opening;
-            if (risk.score || unknown) {
-                std::string banner = std::string(tr(risk.name.c_str())) + tr(" (risk ") + std::to_string(risk.score) + ") - ";
-                const char* band_text = risk.band == RiskBand::yellow || risk.band == RiskBand::amber
-                    ? tr("A software envelope has been removed. Requests still go through the driver, so the GPU's own reliability ceiling is still underneath you.")
-                    : risk.band == RiskBand::red
-                    ? tr("A write on this path reaches hardware with no firmware clamp on it, or two software envelopes are off at once.")
-                    : risk.band == RiskBand::crimson
-                    ? tr("NOTHING MEANINGFUL IS BETWEEN THESE SLIDERS AND YOUR HARDWARE. A wrong number here kills the card.")
-                    : "";
-                std::string parts = band_text;
-                const auto part = [&](const std::string& text) { parts += (parts.empty() ? "" : "  ") + text; };
-                if (risk.i2c == RiskFlag::active)
-                    part(tr("I2C: direct board-controller writes bypass the GPU's voltage request limits. Register readback is not "
-                        "a physical rail-voltage measurement; changes may persist through a reboot."));
-                if (risk.rail_limits == RiskFlag::active)
-                    part(tr("RAIL LIMITS: the driver-held per-rail voltage ceilings are being written directly. EXPERIMENTAL."));
-                if (risk.xoc == RiskFlag::active) {
-                    // The cap is the core's own XOC request envelope (1.9.1 POWER_LIMIT_XOC_MAX_MW).
-                    char cap[32]{}; std::snprintf(cap, sizeof(cap), "%g", DC_PL_XOC_MAX_MW / 1000.0);
-                    part(std::string(tr("XOC: expanded voltage and clock ranges; current limits use the API ceilings. Supported GPUs "
-                        "also expose live extended power requests; the ")) + cap + tr(" W software request cap does not raise firmware "
-                        "limits. Native policy limits can wrap at high requests."));
-                }
-                if (risk.incomplete) part(tr("Some control states are unknown."));
-                banner += parts;
-                ImGui::AlignTextToFramePadding();
-                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + classic_px(720));
-                ImGui::TextColored(rgb(risk.color.r, risk.color.g, risk.color.b), "%s", banner.c_str());
-                ImGui::PopTextWrapPos();
-                hint(tr("XOC +1; Rail limits +2; I2C +3. Green 0, yellow 1, amber 2, red 3, crimson 4+. "
-                    "The score describes enabled control modes, not measured hardware safety. Locking edits does not release an active controller request."));
-            }
-        }
-        draw_classic_profile_bar(state, recovery ? recovery_controls_width() : 0, recovery);
-        draw_mode_bar(*state.live, state.controls_unlocked, state.app_actions.administrator, state.commands,
-            classic, [&] { draw_i2c_gate(state); }, &state.advanced_view);
+        // The limit modes and Max it are requests of NVIDIA's interfaces.
+        if (!radeon || state.live->data.radeon->tunable()) draw_classic_profile_bar(state, recovery ? recovery_controls_width() : 0, recovery);
+        else if (recovery) recovery();
+        draw_unlock_switch(state.controls_unlocked, state.app_actions.administrator, classic && !radeon);
+        if (radeon) draw_direct_access_switch(*state.live, state.controls_unlocked, state.appearance, state.direct_access);
+        else draw_limits_switch(*state.live, state.controls_unlocked, state.appearance, state.limits, state.advanced_view.gate_flash_until);
         {
             const auto& s=*state.live;
             // 1.9.1 gate row: horizontal-group spacing round 16 / 12 px spacers,
@@ -4496,7 +4533,7 @@ void draw(ViewState& state) {
             if (classic) spacer(16);
             else {
                 const auto& style = ImGui::GetStyle();
-                const float actions = ImGui::CalcTextSize(tr("Reset controls")).x + ImGui::CalcTextSize(max_label).x
+                const float actions = radeon ? ImGui::CalcTextSize(tr("Reset controls")).x + 2 * style.FramePadding.x : ImGui::CalcTextSize(tr("Reset controls")).x + ImGui::CalcTextSize(max_label).x
                     + ImGui::CalcTextSize(tr("Release hold (Ctrl+H)")).x + 6 * style.FramePadding.x + 2 * style.ItemSpacing.x;
                 const float x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - actions;
                 if (ImGui::GetItemRectMax().x + style.ItemSpacing.x <= ImGui::GetWindowPos().x + x)
@@ -4516,7 +4553,8 @@ void draw(ViewState& state) {
                     // says so in the log; nothing is added under the gate row.
                     state.classic_reset_deadline = std::numeric_limits<double>::infinity();
                     state.classic_reset_generation = s.generation; state.classic_reset_slot = s.selected_slot;
-                    classic_log_line(state, tr("this zeroes offsets + voltage boost, restores the default power limit, releases the clock lock, "
+                    classic_log_line(state, radeon ? tr("this puts every setting of this page back to AMD's default - press again to confirm")
+                        : tr("this zeroes offsets + voltage boost, restores the default power limit, releases the clock lock, "
                         "returns fans to auto and resets the V/F curve - press again to confirm"), false);
                 }
             }
@@ -4530,8 +4568,9 @@ void draw(ViewState& state) {
                 }
                 ImGui::EndPopup();
             }
-            if (classic) hint(tr("First press arms; press again to reset offsets, voltage boost, power, fan and V/F curve, and release owned holds/I2C requests. "
+            if (classic && !radeon) hint(tr("First press arms; press again to reset offsets, voltage boost, power, fan and V/F curve, and release owned holds/I2C requests. "
                 "BIOS and driver setting changes need a GPU restart, so Druta asks about them afterwards. Unticking Unlock controls, changing card, or Cancel reset in this button's right-click menu cancels the arm."));
+            if (!radeon) {
             if (classic) spacer(12); else ImGui::SameLine();
             // 1.9.1: an adapter with legacy-P0 support gets Lock P0 and max fan
             // and Release P0 in Max it's place (the Frequency locks window keeps
@@ -4639,14 +4678,14 @@ void draw(ViewState& state) {
                 hint(tr("Copy the rail-limit detection details for support. Nothing is written."));
                 // 1.9.1 tear_hint_marker: the tab drag-off help sits here rather
                 // than on the tab labels, whose tooltip would fire over the page.
-                // The risk score is the banner above the row.
                 spaced_if_fits("(?)");
                 ImGui::TextColored(py_dim, "(?)");
                 classic_tooltip(tr("Drag a Control, Advanced, Monitor or Timings tab off the selector to float that page in this window.\n"
                     "Dock back returns it. Right-click a tab for Float page."));
             }
+            }
             const auto& io = ImGui::GetIO();
-            if (!io.AppFocusLost && !io.WantTextInput && !ImGui::IsAnyItemActive()
+            if (!radeon && !io.AppFocusLost && !io.WantTextInput && !ImGui::IsAnyItemActive()
                 && ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow)
                 && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)
                 && io.KeyCtrl && !io.KeyAlt && !io.KeySuper && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_H, false)) {

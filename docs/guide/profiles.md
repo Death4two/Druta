@@ -6,12 +6,15 @@ versions in `%LOCALAPPDATA%\Thermetery\Druta\profiles`.
 
 Saving reads what is applied to the card, not your staged edits. Loading checks
 every item against the card before the first write, keeps one common undo for the
-whole profile and reports each result. A profile never ticks XOC, Rail limits or
-I2C rail for you. If a load fails, the reason stands below the profile bar.
+whole profile and reports each result. A profile that you load by hand never turns on **XOC + Rail + I2C**
+for you. If a load fails, the reason stands below the profile bar.
 
 A full profile also holds settings that a card reports but cannot change, such as power
 policies on a BIOS without a power limit. They are left alone while they still match, and
 the result names them. If one differs, nothing is applied.
+
+A core offset between two clock steps is applied as the step below. The points of the V/F curve that would round up
+beside it go down with it, so the card does not run one step above what the slider shows.
 
 A core or memory offset above the card's present limit is lowered to that limit, and the result says so. That happens
 when the limit was raised in the BIOS limits while the profile was saved: on GTX 16, RTX 20 and newer cards a profile does
@@ -47,6 +50,9 @@ The selector shows all profiles of this card and changes what a slot holds.
 the daily settings only: power, memory, core, boost, fan, clock and voltage offsets. Load
 other profile files with **Profile catalog... > Choose profile files...**.
 
+Radeon cards have the same bar and slots. What their profiles hold is under
+[Radeon cards](radeon.md#profiles).
+
 ## Apply on startup
 
 Select a profile and tick **Apply on startup** while Druta runs as administrator.
@@ -58,6 +64,9 @@ Click its icon to open the window.
   that others use too, keep Druta in a folder that only administrators can change.
 - The copy does not follow later changes. Clear and tick the box again to update
   it, and also after you move the Druta folder.
+- To have it follow you instead, turn on **Profile actions > Start with the last loaded slot**. From then on the slot
+  that you last loaded with **Apply**, or saved with **Save...**, is what loads at the next sign-in. Profiles outside
+  the slots, and settings that you change but do not save, do not count. Clearing **Apply on startup** ends this too.
 - After a crash, a power loss or an unclean shutdown the profile is skipped for
   that start of Windows, so a bad overclock cannot lock you out. You can still
   load it by hand.

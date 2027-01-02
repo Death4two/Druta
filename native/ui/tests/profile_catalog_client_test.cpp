@@ -112,6 +112,18 @@ static void full_tune_tests(){
  // The curve already matches and only the reported core offset differs: it is set, and the points stay as saved.
  delta=1000;delta2=2000;applied=client->execute(catalog_command(doc));CHECK(applied.ok&&core_value==12&&delta==1000&&delta2==2000);
  CHECK(client->execute(undo).ok&&core_value==30&&delta==1000&&delta2==2000);
+ // A core offset saved between two clock steps goes to the step below, and so do the points that would round up
+ // beside it: the card then runs what the slider shows. Points that round down and points on a step stay.
+ {auto between=doc;test_clock_step=15000;
+  const auto load=[&](double core,int a,int b){between["core_off_mhz"]=core;between["vf_deltas"]={{"3",a*curve_div},{"4",b*curve_div}};
+   const auto r=client->execute(catalog_command(between));if(!r.ok)std::fprintf(stderr,"Between steps: %s\n",r.message.c_str());return r.ok;};
+  CHECK(load(100,100000,120000)&&core_value==90&&delta==90000*curve_div&&delta2==120000*curve_div);
+  CHECK(load(100,100000,120000)&&core_value==90&&delta==90000*curve_div); // a second load ends the same
+  CHECK(client->execute(undo).ok);if(client->read(false).undo_available)CHECK(client->execute(undo).ok);CHECK(core_value==30&&delta==1000&&delta2==2000);
+  CHECK(load(-50,-50000,-55000)&&core_value==-60&&delta==-60000*curve_div&&delta2==-55000*curve_div);CHECK(client->execute(undo).ok&&core_value==30);
+  CHECK(load(90,100000,90000)&&core_value==90&&delta==100000*curve_div);CHECK(client->execute(undo).ok&&core_value==30); // on a step: exactly as saved
+  core_value=100;CHECK(load(100,100000,90000)&&core_value==100&&delta==100000*curve_div);CHECK(client->execute(undo).ok&&core_value==100);
+  core_value=30;test_clock_step=1000;}
  // A curve that fails after the offset was sent leaves one Undo for both.
  delta=123;delta2=456;curve_failure=1;auto half=client->execute(catalog_command(doc));CHECK(!half.ok&&half.may_have_changed);curve_failure=0;
  CHECK(client->execute(undo).ok&&core_value==30&&delta==123&&delta2==456&&!client->read(false).undo_available);

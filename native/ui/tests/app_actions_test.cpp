@@ -5,6 +5,7 @@
 #include "app_actions.h"
 #include "ui_view.h"
 #include "session.h"
+#include "radeon_backend.h"
 #include "clock_monitor_model.h"
 #include "imgui_internal.h"
 #include "implot.h"
@@ -568,7 +569,7 @@ void classic_device_and_help_menus(){
     v.app_actions.about_open=false;frame(v);
     live->devices.clear();device=open_menu(v,"Device");
     if(device){ImGui::ActivateItemByID(device->GetID("Open a second window on"));text=frame(v);text=frame(v);}
-    check(has(text,"no NVIDIA GPU enumerated"),"an empty enumeration says so");
+    check(has(text,"no GPU enumerated"),"an empty enumeration says so");
     close_menus(v);
     auto* help=open_menu(v,"Help");text=frame(v);
     check(help!=nullptr&&has(text,"Licences")&&!has(text,"Licences / bundled sources")&&has(text,"About")&&!has(text,"About Druta")
@@ -818,6 +819,46 @@ void classic_quick_profiles(Presentation layout){
     check(v.startup_profile_request==false&&v.profile_catalog_intents.empty()&&v.commands.empty(),
         "the currently bound profile can disable its startup application while controls are locked");
     v.startup_profile_request.reset();
+    // The last loaded slot as the sign-in profile.
+    const auto action=[&](const char* label) {
+        if(auto* actions=open_profile_popup(v)){ImGui::ActivateItemByID(actions->GetID(label));frame(v);}
+        close_menus(v);
+    };
+    v.controls_unlocked=true;
+    check(!follow_startup_profile(v)&&!v.startup_profile_request,"a loaded slot is not the sign-in profile until the user wants that");
+    action("Start with the last loaded slot");
+    check(v.appearance.startup_follow_last&&v.appearance.changed&&v.startup_profile_request==true,
+        "turning it on takes the slot that is loaded now");
+    v.startup_profile_request.reset();
+    v.classic_profile_bar.selected->id=ordinary.id;
+    check(!follow_startup_profile(v)&&!v.startup_profile_request,"a profile outside the slots is not followed");
+    v.classic_profile_bar.selected->id=second.id;
+    check(follow_startup_profile(v)&&v.startup_profile_request==true,"the next loaded slot is");
+    v.startup_profile_request.reset();
+    v.classic_profile_bar.selected->id=first.id;
+    click("Apply on startup");
+    check(v.startup_profile_request==false&&!v.appearance.startup_follow_last,"turning startup off ends following too");
+    v.startup_profile_request.reset();
+    v.classic_profile_bar.apply=ViewState::ClassicProfileBar::ApplyState::idle;
+    action("Start with the last loaded slot");
+    check(v.appearance.startup_follow_last&&!v.startup_profile_request&&!v.startup_profile_status.empty(),
+        "a slot that is only selected is not what the card runs");
+    action("Start with the last loaded slot");
+    check(!v.appearance.startup_follow_last&&!v.startup_profile_request,"turning it off keeps the sign-in profile");
+    // A Radeon card has the same bar, without the entries for NVIDIA cards.
+    auto radeon=std::make_shared<RadeonData>();
+    live->data.radeon=radeon;
+    check(!has(frame(v),"Save..."),"a card that Druta only reads has no profiles");
+    radeon->clocks_offered=radeon->tuning=true;
+    auto bar=frame(v);
+    check(has(bar,"Save...")&&has(bar,"Apply on startup")&&!has(bar,"Expert profiles"),"the profile bar of a Radeon card");
+    if(auto* actions=open_profile_popup(v)){
+        bar=frame(v);
+        check(has(bar,"Load profile...")&&has(bar,"Start with the last loaded slot")&&!has(bar,"Undo from history..."),"its actions");
+        (void)actions;
+    }
+    close_menus(v);
+    live->data.radeon.reset();
     ++live->generation;
     click("Apply on startup");
     check(!v.startup_profile_request,"an adapter change clears the selection before a startup request");

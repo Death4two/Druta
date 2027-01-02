@@ -118,18 +118,34 @@ void classic_file_menu(ViewState& state){
     if(ImGui::MenuItem(tr("Exit")))actions.exit_requested=true;
     ImGui::EndMenu();
 }
+void request_startup(ViewState& state, bool on) {
+    state.startup_profile_request = on;
+    state.startup_profile_status.clear();
+    // Otherwise the next load would turn it on again.
+    if (!on && state.appearance.startup_follow_last) { state.appearance.startup_follow_last = false; state.appearance.changed = true; }
+}
+void set_startup_follow(ViewState& state, bool on) {
+    state.appearance.startup_follow_last = on;
+    state.appearance.changed = true;
+    state.startup_profile_status.clear();
+    if (!on) return;
+    if (state.classic_profile_bar.apply == ViewState::ClassicProfileBar::ApplyState::applied && follow_startup_profile(state)) return;
+    state.startup_profile_status = tr("The next slot that you load or save will start with Windows.");
+}
 void classic_profile_actions(ViewState& state){
     const auto snapshot=state.live;
+    const bool radeon=snapshot&&snapshot->data.radeon; // the catalog, its history and the rail profiles are for NVIDIA cards
     const bool ready=!state.preview&&snapshot&&snapshot->data.connected&&!snapshot->busy&&!snapshot->opening;
     if(ImGui::MenuItem(tr("Save profile..."),nullptr,false,ready))state.save_profile_requested=true;
     classic_menu_hint(tr("Capture current requests to a file you select. Saving does not apply tuning."));
     if(ImGui::MenuItem(tr("Load profile..."),nullptr,false,ready&&state.controls_unlocked))state.load_profile_requested=true;
     classic_menu_hint(tr("Select a saved profile to apply explicitly in this session. Unlock tuning controls first."));
+    if (ImGui::MenuItem(tr("Start with the last loaded slot"), nullptr, state.appearance.startup_follow_last, ready && state.controls_unlocked))
+        set_startup_follow(state, !state.appearance.startup_follow_last);
+    classic_menu_hint(tr("Druta starts with Windows in the notification area and loads the slot that you loaded or saved last. Each new load changes it."));
     if (!state.startup_profile_id.empty()) {
-        if (ImGui::MenuItem(tr("Disable startup profile"), nullptr, false, !state.startup_profile_request.has_value())) {
-            state.startup_profile_request = false;
-            state.startup_profile_status.clear();
-        }
+        if (ImGui::MenuItem(tr("Disable startup profile"), nullptr, false, !state.startup_profile_request.has_value()))
+            request_startup(state, false);
         classic_menu_hint(tr("Stop applying the configured profile at sign-in"));
     }
     ImGui::Separator();
@@ -143,6 +159,7 @@ void classic_profile_actions(ViewState& state){
     // no snapshot of its own (it consumes the entry), so that line is not ported.
     ImGui::TextColored(classic_dim,tr("restores the snapshot taken automatically\nimmediately before the most recent write."));
     ImGui::Separator();
+    if(radeon)return;
     if(ImGui::MenuItem(tr("Profile catalog...")))state.profile_catalog_view.open=true;
     ImGui::BeginDisabled(state.preview||!snapshot);
     if(ImGui::MenuItem(tr("Undo from history..."))){
@@ -158,7 +175,7 @@ void classic_device_menu(ViewState& state){
     auto& actions=state.app_actions;
     const auto snapshot=state.live;
     if(ImGui::BeginMenu(tr("Open a second window on"))){
-        if(!snapshot||snapshot->devices.empty())ImGui::TextColored(ImVec4(1,92/255.0f,92/255.0f,1),tr("no NVIDIA GPU enumerated"));
+        if(!snapshot||snapshot->devices.empty())ImGui::TextColored(ImVec4(1,92/255.0f,92/255.0f,1),tr("no GPU enumerated"));
         else for(const auto& device:snapshot->devices){
             // 1.9.1 opens a second window on any listed card. The selected card
             // goes with its verified session identity, another card with its
@@ -295,10 +312,6 @@ const ProfileLibraryEntry* native_profile_with_stem(const ViewState& state, cons
     return entry == library.end() ? nullptr : &*entry;
 }
 
-ProfileScope capture_scope(const ProfileLibraryEntry& entry) {
-    return entry.description.scope == ProfileScope::python_full_tune ? ProfileScope::full_tune : entry.description.scope;
-}
-
 bool same_capture_gpu(const ProfileLibraryEntry& entry, const SessionSnapshot& live) {
     return entry.document && entry.error.empty() && entry.description.valid &&
         same_card(entry.description, live.data.identity.uuid, live.selected_slot);
@@ -314,7 +327,7 @@ void save_to_slot(ViewState& state, std::size_t slot) {
     const auto* held = named_profile(state, request.expected_slot_id);
     if (held && (held->source != "Native" || !same_capture_gpu(*held, *state.live))) held = nullptr;
     std::string name = held ? held->name : "Profile " + std::to_string(slot + 1);
-    if (held && capture_scope(*held) == request.scope) {
+    if (held && capture_scope(held->description.scope) == request.scope) {
         request.replace_id = held->id;
         request.replace_document = held->document;
     } else {
@@ -328,7 +341,15 @@ void save_to_slot(ViewState& state, std::size_t slot) {
     draft = {};
 }
 }
+bool follow_startup_profile(ViewState& state) {
+    const auto& selected = state.classic_profile_bar.selected;
+    const auto& slots = state.quick_profiles.ids;
+    if (!state.appearance.startup_follow_last || !state.controls_unlocked || !selected || std::find(slots.begin(), slots.end(), selected->id) == slots.end()) return false;
+    state.startup_profile_request = true;
+    return true;
+}
 void draw_classic_profile_bar(ViewState& state, float end_width, const std::function<void()>& draw_end) {
+    const bool radeon = state.live && state.live->data.radeon;
     auto& catalog = state.profile_catalog_view;
     auto& bar = state.classic_profile_bar;
     using ApplyState = ViewState::ClassicProfileBar::ApplyState;
@@ -405,7 +426,7 @@ void draw_classic_profile_bar(ViewState& state, float end_width, const std::func
     const char* save = tr("Save...");
     const float save_width = ImGui::CalcTextSize(save).x + 2 * style.FramePadding.x;
     const float actions_width = ImGui::CalcTextSize(actions).x + 2 * style.FramePadding.x;
-    const float expert_width = expert_button_width();
+    const float expert_width = radeon ? 0 : expert_button_width(); // those profiles are for NVIDIA cards
     const float startup_width = ImGui::CalcTextSize(startup).x + gate_switch_width() + style.ItemInnerSpacing.x;
     const float slot_width = std::max(classic_px(28), ImGui::CalcTextSize("5").x + 2 * style.FramePadding.x);
     const float quick_space = static_cast<float>(slots.size()) * (slot_width + spacing);
@@ -418,7 +439,7 @@ void draw_classic_profile_bar(ViewState& state, float end_width, const std::func
     const float end_space = draw_end ? spacing + result_width + spacing + end_width : 0;
     bool end_fits = false;
     float reserved = 0;
-    for (float group : {quick_space, actions_space, expert_width + spacing, startup_width + spacing, end_space}) {
+    for (float group : {quick_space, actions_space, radeon ? 0 : expert_width + spacing, startup_width + spacing, end_space}) {
         if (available - reserved < minimum_combo + group) { end_fits = false; break; }
         reserved += group; end_fits = true;
     }
@@ -556,8 +577,10 @@ void draw_classic_profile_bar(ViewState& state, float end_width, const std::func
         ImGui::EndPopup();
     }
 
-    same_line_if_fits(expert_width);
-    draw_expert_button(state);
+    if (!radeon) {
+        same_line_if_fits(expert_width);
+        draw_expert_button(state);
+    }
     same_line_if_fits(startup_width);
     const bool has_identity = live && live->data.identity.uuid[0] && !live->selected_slot.empty();
     const auto* startup_entry = bar.selected ? find_profile(bar.selected->id) : nullptr;
@@ -574,8 +597,7 @@ void draw_classic_profile_bar(ViewState& state, float end_width, const std::func
     ImGui::BeginDisabled(!ready || bar.apply == ApplyState::running || !startup_reason.empty()
         || state.startup_profile_request.has_value());
     if (gate_switch(startup, &startup_enabled)) {
-        state.startup_profile_request = startup_enabled;
-        state.startup_profile_status.clear();
+        request_startup(state, startup_enabled);
     }
     ImGui::EndDisabled();
     classic_menu_hint(startup_reason.empty()
@@ -614,6 +636,7 @@ void draw_app_actions_menu(ViewState& state) {
     const bool classic=state.presentation==Presentation::classic;
     if(classic)classic_file_menu(state);
     else if(ImGui::BeginMenu(tr("File"))) {
+        if(!(state.live&&state.live->data.radeon)) { // for NVIDIA cards
         ImGui::BeginDisabled(state.preview || !state.live);
         if(ImGui::MenuItem(tr("Profile catalog...")))state.profile_catalog_view.open=true;
         if(ImGui::MenuItem(tr("Undo from history..."))){
@@ -623,6 +646,7 @@ void draw_app_actions_menu(ViewState& state) {
         if(ImGui::MenuItem(tr("Rail / power profiles...")))state.scoped_profile_view.open=true;
         ImGui::EndDisabled();
         ImGui::Separator();
+        }
         if(!state.preview&&!actions.administrator && ImGui::MenuItem(tr("Restart as administrator")))actions.elevation_requested=true;
         if(ImGui::MenuItem(tr("Exit")))actions.exit_requested=true;
         ImGui::EndMenu();
@@ -656,7 +680,7 @@ void draw_app_actions_menu(ViewState& state) {
         ImGui::BeginDisabled(!restart||bool(state.select_slot)||actions.recovery_preparing);if(ImGui::MenuItem(tr("Restart selected GPU (PnP)")))actions.restart_device=restart;ImGui::EndDisabled();
         ImGui::EndMenu();
     }
-    if(ImGui::BeginMenu(tr("Clocks"))) {
+    if(!(state.live&&state.live->data.radeon)&&ImGui::BeginMenu(tr("Clocks"))) {
         if(classic)classic_clocks_body(state);
         const auto* live = state.live.get();
         if (live && live->verifying_clock_offsets) {

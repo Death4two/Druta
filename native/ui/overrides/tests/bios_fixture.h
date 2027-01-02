@@ -271,6 +271,91 @@ inline Bytes core_curve_bios(float maximum = 105, float difference = FLT_MAX, bo
     return image;
 }
 
+// An RTX 20 BIOS: no object directory, clock tables of version 0x35 and a core clock in three steps of its
+// equation graph. Equation 0 decides by the voltage between a constant, 1, and the smaller (2) of a constant, 3,
+// and the sum 4 to 9. 5 and 9 follow the temperature, variable 1: 9 takes clock away below 35 degrees. 7 and 8
+// follow its product with the speedo, variable 3, and with the voltage, variable 4. Equation 10 is the voltage
+// the memory needs, which reads the same temperature, and 11 a voltage limit.
+inline constexpr std::size_t kTuringEquations = 12, kTuringVariables = 6;
+constexpr std::size_t turing_variable_at(std::size_t index) { return kVfe + 9 + 25 * index; }
+constexpr std::size_t turing_equation_at(std::size_t index) {
+    return turing_variable_at(kTuringVariables) + 24 * index;
+}
+constexpr std::size_t turing_program_at(std::size_t row) { return kClockProgramming + 10 + (13 + 6 + 1 + 2) * row; }
+inline constexpr std::size_t kTuringRail = 0x980;
+struct Quadratic {
+    std::uint8_t variable, next;
+    float low, high, coefficients[3];
+    std::uint8_t output = 1;
+};
+inline void quadratic(Bytes& image, std::size_t index, const Quadratic& one) {
+    const std::size_t at = turing_equation_at(index);
+    image[at] = 1, image[at + 1] = one.variable, image[at + 2] = one.next, image[at + 23] = one.output;
+    put_f32(image, at + 3, one.low);
+    put_f32(image, at + 7, one.high);
+    for (std::size_t i = 0; i < 3; ++i) put_f32(image, at + 11 + 4 * i, one.coefficients[i]);
+}
+inline Bytes turing_bios() {
+    Bytes clocks = header(9 + 11 * 4, {0x35, 9, 11, 4, 3});
+    const std::uint8_t rows[][3] = {{1, 0, 0}, {2, 2, 2}, {1, 1, 1}, {2, 2, 2}};  // core, crossbar, memory, SYS
+    for (std::size_t i = 0; i < 4; ++i) std::copy(rows[i], rows[i] + 3, clocks.begin() + static_cast<std::ptrdiff_t>(9 + 11 * i));
+    Bytes programs = header(10 + 22 * 3, {0x35, 10, 13, 3, 3, 2, 1, 1, 2, 1});
+    const std::uint8_t entries[][8] = {  // kind, two shares of the core clock, equation
+        {0xA0, 1, 0x60, 0, 3, 0x64, 0, 0}, {1, 1, 2, 0, 0xFF, 0, 0, 10}, {2, 0xFF, 0, 0, 0xFF, 0, 0, 0xFF}};
+    for (std::size_t i = 0; i < 3; ++i) {
+        const std::size_t at = 10 + 22 * i;
+        programs[at] = entries[i][0];
+        std::copy(entries[i] + 1, entries[i] + 8, programs.begin() + static_cast<std::ptrdiff_t>(at + 13));
+        programs[at + 20] = programs[at + 21] = 0xFF;
+    }
+    Bytes rail = header(5 + 14, {0x10, 5, 14, 1, 0});
+    const std::uint8_t selectors[] = {11, 11, 11, 0, 11, 11, 0xFF, 1, 0x10, 6};
+    std::copy(std::begin(selectors), std::end(selectors), rail.begin() + 9);
+    const Bytes vfe = header(9 + 25 * kTuringVariables + 24 * kTuringEquations,
+                             {0x30, 9, 25, kTuringVariables, 24, kTuringEquations, 200});
+    Bytes image = Rom().add(kPointersC + 0x08, 0, kClocks, clocks)
+                      .add(kPointersC + 0x0C, 0, kClockProgramming, programs)
+                      .add(kPointersP + 0x68, 0, kTuringRail, rail)
+                      .add(kPointersP + 0x20, 0, kVfe, vfe)
+                      .bytes();
+    image[0x2000 + 0x700 + 20] = 0x70;  // what follows the EFI image is no signed metadata
+    const auto variable = [&](std::size_t index, std::uint8_t kind, float low, float high, std::uint8_t a = 0, std::uint8_t b = 0) {
+        const std::size_t at = turing_variable_at(index);
+        image[at] = kind, image[at + 9] = a, image[at + 10] = b;
+        put_f32(image, at + 1, low);
+        put_f32(image, at + 5, high);
+    };
+    variable(0, 4, 1900, 2400);
+    variable(1, 3, 0, 105);
+    variable(2, 2, 450000, 1243750);
+    variable(3, 5, -FLT_MAX, FLT_MAX, 0, 1);
+    variable(4, 5, -FLT_MAX, FLT_MAX, 1, 2);
+    variable(5, 3, 0, 105);
+    const auto choice = [&](std::size_t index, std::uint8_t kind, std::uint8_t of) {
+        const std::size_t at = turing_equation_at(index);
+        image[at] = kind, image[at + 1] = of, image[at + 2] = 0xFF, image[at + 23] = 1;
+        put_f32(image, at + 3, -FLT_MAX);
+        put_f32(image, at + 7, FLT_MAX);
+        return at + 11;
+    };
+    const std::size_t compared = choice(0, 3, 2);
+    put_f32(image, compared, 500000);
+    image[compared + 4] = 2, image[compared + 5] = 1, image[compared + 6] = 1;
+    const std::size_t smaller = choice(2, 2, 0);
+    image[smaller] = 3, image[smaller + 1] = 4;
+    quadratic(image, 1, {0, 0xFF, 405, 405, {405, 0, 0}});
+    quadratic(image, 3, {0, 0xFF, -FLT_MAX, FLT_MAX, {2100, 0, 0}});
+    quadratic(image, 4, {0, 5, -FLT_MAX, FLT_MAX, {-9000, 1.25f, 0}});
+    quadratic(image, 5, {1, 6, -FLT_MAX, FLT_MAX, {0, 7.125f, 0.0009765625f}});
+    quadratic(image, 6, {2, 7, -FLT_MAX, FLT_MAX, {0, 0.0078125f, 0}});
+    quadratic(image, 7, {3, 8, -FLT_MAX, FLT_MAX, {0, -0.001953125f, 0}});
+    quadratic(image, 8, {4, 9, -FLT_MAX, FLT_MAX, {3, -0.00000762939453125f, 0}});
+    quadratic(image, 9, {1, 0xFF, -60, 0, {-60, 1.7142857f, 0}});
+    quadratic(image, 10, {1, 0xFF, 0, 75000, {50000, -714.2857f, 0}, 2});
+    quadratic(image, 11, {5, 0xFF, 1068750, 1068750, {1068750, 0, 0}, 2});
+    return image;
+}
+
 // Two channels with their own curves, and one curve (policy 4) for both.
 inline Rom fan_rom(Rom base = {}) {
     Bytes cooler = header(9 + 26 * 4, {0x10, 9, 26, 4, 0, 1, 0xFF, 0xFF});

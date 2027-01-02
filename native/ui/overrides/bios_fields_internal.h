@@ -109,6 +109,7 @@ private:
     void gp10x_voltage(std::size_t rail);
     void voltage_devices();
     void core_curve();
+    bool core_curve_v35();  // whether the image has the clock tables of that version
 
     const BiosImage& image_;
     Json fields_ = Json::array(), tables_ = Json::array(), diagnostics_ = Json::array(), constraints_ = Json::array();

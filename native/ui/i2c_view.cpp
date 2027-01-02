@@ -20,7 +20,7 @@ bool ready(const ViewState& state) { return state.live && state.live->data.conne
 bool idle(const ViewState& state) { return state.live && !state.live->busy && !state.live->opening; }
 void flash_gate_attempt(ViewState& state,bool gated) {
     if (gated && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-        state.i2c_gate_flash_until=ImGui::GetTime()+0.8;
+        state.advanced_view.gate_flash_until=ImGui::GetTime()+0.8;
 }
 Command command(const ViewState& state, Command::Operation op, double value = 0) {
     Command c; c.operation=op; c.value=value;
@@ -192,7 +192,7 @@ void draw_live(ViewState& state,const I2cViewData& data) {
     ImGui::PushID("i2c-live");
     ImGui::TextUnformatted(tr("Live voltages")); ImGui::SameLine();
     const bool monitoring_off=state.live && state.live->paused;
-    ImGui::TextDisabled("%s",!data.gate?tr("paused: I2C rail is off"):monitoring_off?tr("Monitoring is off; displayed readings are last known."):tr("measured by the board, once a second"));
+    ImGui::TextDisabled("%s",!data.gate?tr("paused: XOC + Rail + I2C is off"):monitoring_off?tr("Monitoring is off; displayed readings are last known."):tr("measured by the board, once a second"));
     int column=0;
     for (const auto& voltage : live) {
         if (column) ImGui::SameLine();
@@ -454,19 +454,6 @@ void snap_i2c_value(double& value,const I2cField& field) {
     if (step && *step>0) value=std::round(value / *step) * *step;
     if (field.minimum && field.maximum) value=std::clamp(value,*field.minimum,*field.maximum);
 }
-void draw_i2c_gate(ViewState& state) {
-    bool enabled=state.live && state.live->data.i2c.gate;
-    const bool flashing=state.i2c_gate_flash_until>ImGui::GetTime();
-    if (flashing) {
-        const float pulse=0.45f+0.35f*float(std::sin(ImGui::GetTime()*25));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(1.0f,0.48f,0.05f,pulse));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,ImVec4(1.0f,0.58f,0.12f,0.9f));
-    }
-    ImGui::BeginDisabled(!ready(state) || (!state.controls_unlocked && !enabled));
-    if (gate_switch(tr_label("I2C rail"),&enabled)) { auto c=command(state,Command::Operation::i2c_gate); c.enabled=enabled; state.commands.push_back(c); }
-    ImGui::EndDisabled();
-    if (flashing) ImGui::PopStyleColor(2);
-}
 void set_nct3933_display_file(std::filesystem::path file) { nct_display_file=std::move(file); }
 void request_i2c_auto_connect(ViewState& state) {
     state.i2c_auto_command.reset();
@@ -516,7 +503,7 @@ void draw_i2c_panel(ViewState& state,bool compact) {
     if (classic && data.available && !data.selected && data.candidates.empty() && !data.discovery.running
         && !data.discovery.cancelled && !data.discovery.total) {
         ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(ImVec4(1.0f,203/255.0f,71/255.0f,1.0f),tr("Enable I2C rail, choose an IC, then press Connect / Scan."));
+        ImGui::TextColored(ImVec4(1.0f,203/255.0f,71/255.0f,1.0f),tr("Turn on XOC + Rail + I2C, choose an IC, then press Connect / Scan."));
     }
     ImGui::BeginDisabled(!can || owned);
     if (compact) same_line_input_if_fits(dpi_px(225),tr("IC to scan"));
@@ -531,7 +518,7 @@ void draw_i2c_panel(ViewState& state,bool compact) {
         state.appearance.changed=true; state.i2c_auto_generation.reset();
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",tr("When a card opens, look for the controller Druta remembers for it,\nor else the one known for its board maker, and connect.\n"
-        "This only reads. Changing a voltage still needs I2C rail.\nDruta remembers this choice."));
+        "This only reads. Changing a voltage still needs XOC + Rail + I2C.\nDruta remembers this choice."));
     ImGui::BeginDisabled(!can || owned);
     char selected_label[160]{};
     if (data.selected) std::snprintf(selected_label,sizeof(selected_label),tr("%s / port %u, 0x%02X"),i2c_family_name(data.family),data.selected->port,data.selected->addr7);

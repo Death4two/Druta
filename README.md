@@ -1,7 +1,8 @@
 # Druta
 
 A monitor and tuner for NVIDIA cards from Tesla (GeForce 8) to Blackwell,
-driven through NVAPI/NVML private interfaces. Available controls depend on the
+driven through NVAPI/NVML private interfaces, and for AMD's RDNA 3 cards
+([Radeon RX 7000](docs/guide/radeon.md)). Available controls depend on the
 generation and the current adapter's runtime capabilities. It edits supported V/F curves
 with planners built around how the boost arbiter actually behaves, and reads and
 writes the framebuffer-partition memory timing registers.
@@ -35,6 +36,8 @@ voltage/frequency curve beside the tuning controls.
 - An NVIDIA card from Tesla (GeForce 8) to Blackwell (RTX 50), with NVIDIA's driver
   installed. Tesla (GeForce 8 to 300) and Fermi (GTX 400 and 500) support was built from the
   drivers and BIOS files and has not run on a card yet.
+- Or an AMD RDNA 3 card (Radeon RX 7000) with AMD's driver. It has its own, smaller set of
+  controls: see [Radeon cards](docs/guide/radeon.md).
 - 64-bit Windows. Druta is tested on Windows 10 and 11. The build also targets Windows 8.1, 7
   SP1, Vista SP2 and XP Professional x64 SP2; for those only its imports are checked. See
   [Older Windows](docs/guide/getting-started.md#older-windows).
@@ -52,6 +55,7 @@ voltage/frequency curve beside the tuning controls.
 | Move XBAR, SYS or VIDEO clocks | [Per-domain clocks](docs/guide/per-domain-clocks.md) |
 | Edit the voltage/frequency curve | [V/F curve editor](docs/guide/vf-curve.md) |
 | Edit memory timings | [Memory timings](docs/guide/timings.md) |
+| Tune a Radeon RX 7000, with SOCCLK, FCLK, voltage offsets and a higher power limit | [Radeon cards](docs/guide/radeon.md) |
 | Control a voltage regulator over I2C | [I2C controllers](docs/guide/i2c.md) |
 | Save a tune or load it at sign-in | [Profiles](docs/guide/profiles.md) |
 | Use or share an expert tune | [Using a tune](native/ui/README.md#expert-profiles) · [Sharing yours](expert-profiles/README.md) |
@@ -121,11 +125,12 @@ The GPL grants no rights in them: you may redistribute and fork the code, but
 not use these names to brand a derivative.
 
 **DRUTA IS AN INDEPENDENT, UNOFFICIAL TOOL. IT IS *NOT* AFFILIATED WITH,
-SPONSORED BY, OR ENDORSED BY NVIDIA CORPORATION, ASUSTEK COMPUTER INC., GIGA-BYTE TECHNOLOGY CO., LTD., 
+SPONSORED BY, OR ENDORSED BY NVIDIA CORPORATION, ADVANCED MICRO DEVICES, INC., ASUSTEK COMPUTER INC., GIGA-BYTE TECHNOLOGY CO., LTD., 
 MANLI TECHNOLOGY GROUP LTD. DELL TECHNOLOGIES INC., GALAXY MICROSYSTEMS, PNY TECHNOLOGIES INC., OR
 MICRO-STAR INTERNATIONAL CO., LTD.**
 
 **NVIDIA, GEFORCE, RTX, QUADRO AND TITAN ARE TRADEMARKS OF NVIDIA CORPORATION.
+AMD AND RADEON ARE TRADEMARKS OF ADVANCED MICRO DEVICES, INC.
 ASUS AND STRIX ARE TRADEMARKS OF ASUSTEK COMPUTER INC. AFTERBURNER IS A
 TRADEMARK OF MICRO-STAR INTERNATIONAL CO., LTD. AORUS IS A TRADEMARK OF GIGA-BYTE TECHNOLOGY CO., LID. 
 MANLI IS A TRADEMARK OF MANLI TECHNOLOGY GROUP Ltd. GALAX IS A TRADEMARK OF GALAXY MICROSYSTEMS, AND PNY IS A 

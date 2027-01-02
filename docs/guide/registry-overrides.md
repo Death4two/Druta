@@ -75,7 +75,7 @@ understand is missing or read-only.
 | Relationship weights | How strongly one limit counts in another; 1 is neutral |
 | Linked base current | The base value one policy passes to another |
 | Clock offsets | Range of the offset sliders |
-| Core clock curve | Boost Lock+, for RTX 50 cards whose BIOS has a layout Druta knows |
+| Core clock curve | Boost Lock+ for RTX 50 and Temp Boost for RTX 20 and RTX 50, if the BIOS has a layout Druta knows |
 | Factory clocks | The factory core and memory offset, base and boost clock |
 | Base / Boost clock override | A separate stored replacement of the rated clocks |
 | Clock controllers | Parameters of the clock controllers |
@@ -134,6 +134,14 @@ GPU restart then loads both. After a restart of Windows only the other changes a
 
 **Temp Boost** beside it makes only the temperature change. It holds no clock and no voltage, and the card still goes
 into its idle states. It ends in the same ways. To change from one to the other, turn it off first.
+
+**RTX 20** cards have Temp Boost alone. Their BIOS also lowers the core, crossbar and SYS clocks as the GPU gets warmer,
+and holds them back a little when it is very cold. Druta rewrites the clock formulas so that they always give the
+value of the temperature at which neither happens; it reads that temperature from the card's BIOS. In the BIOS of an
+MSI RTX 2080 Ti it is 35 °C, and at 1050 mV the change is worth about 33 MHz at 50 °C, 65 MHz at 65 °C and 98 MHz at
+80 °C. These numbers are calculated from that BIOS; nobody has run it on a card yet. Below that temperature, and at
+very low voltages, the clock can be a little lower than before. The voltages keep their own formulas, and
+temperature readings are not touched.
 
 - It messes with temperature readings and makes them inaccurate.
 - A hot GPU gets a higher clock than NVIDIA planned for it. If it becomes unstable, lower the core offset.

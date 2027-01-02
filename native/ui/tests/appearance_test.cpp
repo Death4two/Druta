@@ -57,6 +57,26 @@ int wmain(int argc, wchar_t** argv) {
         Appearance loaded;
         loaded.restore(file);
         expect(loaded.i2c_auto_connect == on, "Auto connect round trip");
+        expect(!loaded.radeon_direct_access, "direct access is off until the user turns it on");
+        for (const bool direct : {true, false}) {
+            loaded.radeon_direct_access = direct; loaded.save(file);
+            Appearance next; next.restore(file);
+            expect(next.radeon_direct_access == direct, "direct access round trip");
+            expect(!next.startup_follow_last, "the sign-in profile stays the chosen one until the user wants the last slot");
+            next.startup_follow_last = true; next.save(file);
+            Appearance last; last.restore(file);
+            expect(last.startup_follow_last && last.radeon_direct_access == direct, "last slot round trip");
+            last.startup_follow_last = false; last.save(file);
+        }
+    }
+    using Limits = Appearance::Limits;
+    expect(prefs.limits == Limits::unasked && !read_profile(file.wstring()).contains("xoc_rail_i2c"), "nothing is saved before the user agrees");
+    for (const auto choice : {Limits::on, Limits::off}) {
+        prefs.limits = choice;
+        prefs.save(file);
+        Appearance loaded;
+        loaded.restore(file);
+        expect(loaded.limits == choice, "the answer is kept, also when the switch is off");
     }
     {
         Appearance first, second;

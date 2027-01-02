@@ -22,7 +22,7 @@ Profile catalog...	Catálogo de perfis...	配置目录...	設定檔目錄...
 Undo from history...	Desfazer pelo histórico...	从历史记录撤销...	從歷程記錄復原...
 Rail / power profiles...	Perfis de linhas / potência...	供电轨 / 功耗配置...	供電軌 / 功耗設定檔...
 Open a second window on	Abrir em uma segunda janela	在第二个窗口中打开	在第二個視窗開啟
-no NVIDIA GPU enumerated	Nenhuma GPU NVIDIA detectada	未检测到 NVIDIA GPU	未偵測到 NVIDIA GPU
+no GPU enumerated	Nenhuma GPU detectada	未检测到 GPU	未偵測到 GPU
 for watching both at once, or holding\na lock on one while tuning the other	Monitore as duas GPUs ao mesmo tempo ou mantenha\numa travada enquanto ajusta a outra.	可同时监控两张卡，或在锁定一张卡频率时\n调校另一张卡。	可同時監控兩張卡，或鎖定一張卡的時脈，\n再調校另一張卡。
 Device report...	Relatório do dispositivo...	设备报告...	裝置報告...
 Copy device report	Copiar relatório do dispositivo	复制设备报告	複製裝置報告
@@ -144,3 +144,6 @@ Close any other Druta window before restarting.	Feche qualquer outra janela do D
 Restart GPU device (PnP)	Reiniciar GPU (PnP)	重启 GPU 设备 (PnP)	重新啟動 GPU 裝置 (PnP)
 Keep them for now	Manter por enquanto	暂时保留	暫時保留
 needs Druta running as administrator	requer o Druta em execução como administrador	需要以管理员身份运行 Druta	需要以系統管理員身分執行 Druta
+Start with the last loaded slot	Iniciar com o último slot carregado	启动时加载上次使用的快捷位	啟動時載入上次使用的快捷欄位
+Druta starts with Windows in the notification area and loads the slot that you loaded or saved last. Each new load changes it.	O Druta inicia com o Windows na área de notificação e carrega o último slot que você carregou ou salvou. Cada novo carregamento muda isso.	Druta 随 Windows 启动并停留在通知区域，加载您上次加载或保存的快捷位。每次加载都会更新。	Druta 隨 Windows 啟動並停留在通知區域，載入您上次載入或儲存的快捷欄位。每次載入都會更新。
+The next slot that you load or save will start with Windows.	O próximo slot que você carregar ou salvar iniciará com o Windows.	您下次加载或保存的快捷位将随 Windows 启动。	您下次載入或儲存的快捷欄位將隨 Windows 啟動。

@@ -60,19 +60,23 @@ Restore the window from the taskbar or with **Ctrl+Shift+F11**. Old readings
 stay marked as stale until fresh ones arrive. A held V/F point is still
 checked about once a second while Monitoring is off or Druta is minimized.
 
-## Session gates and the risk colour
+## The XOC + Rail + I2C switch
 
-Three checkboxes enable riskier groups of controls for the current session only:
+One switch beside **Unlock controls** enables three groups of controls:
 
-| Checkbox | What it enables | Risk score |
-| --- | --- | --- |
-| **XOC** | Wider power, voltage and controller ranges | 1 |
-| **Rail limits** | Writes to the per-rail voltage limits | 2 |
-| **I2C rail** | Voltage controller access over I2C | 3 |
+| Part | What it enables |
+| --- | --- |
+| XOC | Wider power, voltage and controller ranges |
+| Rail limits | Writes to the per-rail voltage limits |
+| I2C | Voltage controller access over I2C |
 
-The scores add up, and the text beside the checkboxes (Classic: above them) shows the
-sum in its colour: 0 green, 1 yellow, 2 amber, 3 red, 4 and more crimson. Ticking a box writes nothing. Clearing it does not undo what
-is already applied.
+The first time you turn it on, a window says what it does and asks for your agreement. After that Druta does not
+ask again. The setting is in `%LOCALAPPDATA%\Druta\appearance.json`, so it also holds for new versions and other cards:
+when a card opens, Druta turns on the parts that the card has. Point at the switch to see what is missing.
+
+Turning it on writes no value. Turning it off does not undo what is already applied, except for voltages set over I2C:
+those go back to what Druta found. Where this guide says that something needs **XOC**, **Rail limits** or **I2C rail**,
+it means this switch.
 
 ## Undo and reset
 
@@ -82,7 +86,7 @@ cannot save it, it does not write, except for an explicit **Stock** or **Auto**.
 in the profile library. **Undo from history...** picks an older one.
 
 **Reset controls** takes the ordinary controls back to stock. Classic asks for a second
-press; Focused resets at once. With **I2C rail** on, it also resets the connected
+press; Focused resets at once. With **XOC + Rail + I2C** on, it also resets the connected
 board's voltages: offsets to zero, a core voltage back to the GPU, everything else to
 what Druta found when it connected. Single-chip controllers return to what Druta found.
 **Undo** afterwards brings back the clocks, not the I2C voltages. If BIOS or driver setting changes such as

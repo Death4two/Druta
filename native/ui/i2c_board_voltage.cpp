@@ -660,7 +660,7 @@ class Board final : public ControllerDriver {
                 const double mv = (v & 0xfff) * scales[s]; return mv >= 200 && mv <= 2500 ? Mv(mv) : Mv{};
             };
             r.blocked = [=]() -> std::string { uint32_t s; if (!scale(s)) return "The controller's voltage scale is unreadable"; return s == 1 ? "" : "The size of an offset step is only known for this controller's 5 mV scale"; };
-            r.unread = [this]() -> std::string { return io.may_select() ? "" : "Tick I2C rail to read this voltage"; };
+            r.unread = [this]() -> std::string { return io.may_select() ? "" : "Turn on XOC + Rail + I2C to read this voltage"; };
             return r;
         };
         auto core = page_rail(0); core.gpu_rail = 0; ranges(core, "core", "Core offset (NVVDD)", 5, -50, 100, -600, 600); rails.push_back(std::move(core));
@@ -1139,7 +1139,7 @@ public:
             const auto& c = done[n]; const auto& rail = rails[c.rail]; const State before = returnable(rail, c.before); State now;
             if (!present_board() || !stable(rail, now)) return {false, changed, recovery, named(rail, "could not be read; try again")};
             if (now == before) continue;
-            if (!context.gate) return {false, changed, recovery, "Turn on I2C rail first"};
+            if (!context.gate) return {false, changed, recovery, "Turn on XOC + Rail + I2C first"};
             if (recovery) return {false, changed, true, "Use Release to restore the controller first"};
             if (slots[c.rail].initial ? !known(slots[c.rail], now) : now != c.target) return {false, changed, false, named(rail, "was changed by another program")};
             const auto back = carry_out({c.rail, rail.decode(before), now, before}, rail.label + " restored"); changed = changed || back.may_have_changed;
@@ -1186,7 +1186,7 @@ public:
             changes.push_back({i, {}, before, std::move(target)});
             if (rail.key == "core") core_lowers = lowers(rail, changes.back());
         }
-        if (!changes.empty() && !context.gate) return {false, changed, recovery, "Turn on I2C rail first"};
+        if (!changes.empty() && !context.gate) return {false, changed, recovery, "Turn on XOC + Rail + I2C first"};
         // The order is fixed before the first write, because a write changes what lowers() goes by.
         std::vector<std::pair<int, Change>> ordered; for (auto& c : changes) { const int at = rank(c, core_lowers); ordered.emplace_back(at, std::move(c)); }
         std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
